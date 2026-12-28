@@ -65,13 +65,15 @@ into `NE_EXPORT_NAME` 192 bytes by `ne_export_component`:
 
 `xe_root_ok` requires a root equal to `/mnt/mmc` or starting `/mnt/mmc/`, rejects any `..`
 component and trims trailing `/`; any other root is refused. `type` is case-insensitively one of
-`mp3`, `flac`, `m4a` and is written lower-case. The builder returns 0 (and empties all outputs) if
-the type is unknown or any combined path is 512 bytes or longer (or does not fit `cap`).
+`mp3`, `flac`, `m4a` and is written lower-case. The builder returns 0 without changing the outputs
+when the type is unknown or the root is refused; if the path build itself fails (a combined path of
+512 bytes or longer or one that does not fit `cap`) it returns 0 and empties all three outputs.
 
 All three sibling names are per directory: songs of the same sanitized artist/album share one
 `cover.jpg`; the first exported song that has a cover creates it and later songs leave the existing
 cover untouched (they still embed their own cover in their audio tag). An existing destination
-audio file or `.lrc` is never overwritten: the song fails with **File exists** before any write.
+audio file or `.lrc` is never overwritten: the song fails with **File exists** before any write,
+and the final commit repeats the check atomically before replacing only this worker's reservation.
 The audio tag writer is `patch/netag.c`; a destination collision caused by sanitizing two distinct
 names into the same component is therefore reported as File exists rather than resolved.
 
@@ -89,8 +91,9 @@ UTF-8 BOM; all text is UTF-8.
 
 - **MP3 (ID3v2.4):** replaces a leading ID3v2 tag (version 2..4; a malformed/truncated or past-EOF
   tag is refused), resynchronizes to the first MPEG frame after an old tag, and copies the audio
-  bytes from there; with no leading tag the audio is copied from offset 0. New frames: `TIT2`,
-  `TPE1`, `TPE2`, `TALB` (encoding 3 = UTF-8), `TRCK`/`TPOS` as `<n>/0`, `TDRC` as the year,
+  bytes from there. With no leading tag, offset 0 must hold a plausible MPEG frame sync; empty or
+  non-frame input is refused (`NT_EFORMAT`) so corrupt cache data is not exported as MP3. New
+  frames: `TIT2`, `TPE1`, `TPE2`, `TALB` (encoding 3 = UTF-8), `TRCK`/`TPOS` as `<n>/0`, `TDRC` as the year,
   `USLT` (encoding 3, language `eng`), and `APIC` front cover (type 3, `image/jpeg`, empty
   description) when a cover exists. The cover is read whole. The old tag and other metadata are
   discarded; audio-only bytes are preserved.
@@ -102,26 +105,33 @@ UTF-8 BOM; all text is UTF-8.
   6): front cover (3), MIME `image/jpeg`, empty description, dimensions 0, depth 24, size from the
   file. Audio frames follow unchanged. Existing comments and pictures are replaced; block sizes must
   fit FLAC's 24-bit length (cover <= `NT_FLAC_MAX - 42`).
-- **M4A/MP4:** parses top-level boxes and requires `ftyp`, one `moov` and at least one `mdat`;
+- **M4A/MP4:** parses top-level boxes and requires `ftyp`, exactly one `moov` and exactly one
+  `mdat` (split/multiple-`mdat` layouts are refused as unsupported so chunk offsets cannot drift);
   supports 32-bit, 64-bit (`size == 1`) and to-EOF boxes. It copies all non-`moov` boxes, rebuilds
   `moov` without its old `udta`/`meta` children, and appends a new `udta`/`meta` (4-byte version
   header, `hdlr` handler `mdir` with manufacturer/brand `appl`)/`ilst` containing `©nam`, `©ART`,
   `aART`, `©alb`, `©lyr`, `©day`, `trkn` and `disk` (6-byte pair with total 0), and `covr` (data
   kind 13 = JPEG) when a cover exists. `stco`/`co64` chunk offsets inside `moov` are shifted by the
   `moov` growth when `moov` precedes `mdat`; `mdat` bytes are unchanged. Malformed input, a second
-  `moov`, missing `ftyp`/`mdat`, or an `ilst` that cannot fit 32-bit boxes is refused.
+  `moov`, multiple or missing `mdat`, missing `ftyp`, or an `ilst` that cannot fit 32-bit boxes is
+  refused.
 - **Sidecars:** a cached cover path (from `ne_cached_cover_get`, `ne-cache-art/<hash8>.jpg`, 500 px)
   is copied to `cover.jpg`; a cached `.lrc` file (BOM included) is copied to `<title>.lrc`. Sidecars
   are copied through `.m1tmp` files with the same 64 KiB cancel checks.
 
 **Commit order (worker):** validate type/source/existence, create destination directories (0755,
 stopping at `/mnt/mmc`), copy cover temp if a cover exists and `cover.jpg` is absent, write tagged
-audio temp, copy `.lrc` temp, then rename `.lrc`, rename cover (if written), and rename audio last.
-The cache entry is removed only after the UI thread observes worker success (`ne_cache_remove`). On
-any error all temp files are unlinked; if the lrc or cover rename had already succeeded and the
-audio rename fails, those committed sidecars are unlinked (rollback). Existing files are checked
-before work starts; the audio/lrc check and the final rename are not atomic against external
-writers, but the export itself never removes a pre-existing destination.
+audio temp, copy `.lrc` temp, then commit `.lrc`, cover (if written) and audio last. Each commit
+atomically reserves its final name with `open(final, O_WRONLY|O_CREAT|O_EXCL, 0644)`, then renames
+its temp over that own reservation (and unlinks the reservation if the rename fails), so a
+destination created after the initial checks is never overwritten. An `.lrc` or audio reservation
+collision fails the song with **File exists**; a cover reservation collision leaves the existing
+`cover.jpg`, drops the cover temp and continues. Committed flags are set only after this worker's
+rename succeeds. The cache entry is removed only after the UI thread observes worker success; the
+row becomes `Done` only if `ne_cache_remove` succeeds or (with the card mounted) the entry is
+already absent, otherwise it fails with **Cache kept** and is not counted in Moved. On any error or
+cancellation after a sidecar commit, all temp files are unlinked and every sidecar this worker
+already committed is unlinked (rollback); pre-existing files and a kept cover are never removed.
 
 ## API jobs used by export
 
@@ -153,14 +163,14 @@ API (`patch/neexport.h`):
 
 | function | behaviour |
 |---|---|
-| `ne_export_arm(ids, n)` | UI thread; refuses while active. Clears old rows/protection, copies each cached entry (dedupes ids, skips empty/missing cache rows, caps 2048) into waiting rows (`state 0`, title from cache), registers ids with `ne_cache_export_protect`, sets armed; returns accepted count or 0. |
+| `ne_export_arm(ids, n)` | UI thread; refuses while active. Clears old rows/protection, copies each cached entry (dedupes ids, skips empty/missing cache rows, caps 2048) into waiting rows (`state 0`, title from cache), registers ids with `ne_cache_export_protect`; if the row, pointer or protection allocation fails it returns 0 with no rows, armed state or protection; otherwise sets armed and returns accepted count. |
 | `ne_export_disarm()` | armed and not active only: frees rows and clears protection. |
 | `ne_export_begin(target)` | requires armed rows, mounted card and valid `/mnt/mmc` root; captures `ne_auth_gen`, sets active, clears armed, starts its own 50 ms timer (`timer_add`, independent of the NetEase page timer); returns 1, or 0 (re-arms on timer failure). |
 | `ne_export_active()/count()/row(i,&row)` | running flag, row count, copy one row {id,title,state,pct,err} (state 0 wait, 1 moving, 2 done, 3 failed). |
 | `ne_export_fail_count()/warn_count()` | failed rows; done rows that had a cover/lyric warning. |
 | `ne_export_cancel()` | sets cancel; if a worker job exists, sets its cancel flag and returns while cleanup continues asynchronously; otherwise drops the pending request, resets a moving current row to wait, and finishes immediately. On an armed session disarms. |
 | `ne_export_close()` | when not active: frees finished rows, clears armed/request/protection. |
-| `ne_export_err_key(err)` | `EXISTS` -> "File exists", `FORMAT` -> "Unsupported format", `CARD` -> "Card is full", `IO`/`TRY` -> "Try Again"; others NULL. |
+| `ne_export_err_key(err)` | `EXISTS` -> "File exists", `FORMAT` -> "Unsupported format", `CARD` -> "Card is full", `IO`/`TRY` -> "Try Again", `KEPT` -> "Cache kept"; others NULL. |
 | `ne_export_component(in,out,cap)`, `ne_export_paths(...)` | path cleaning/building above. |
 
 The 50 ms timer (`xe_timer_cb`) drives one UI-thread step (`xe_step`), then notifies
@@ -178,22 +188,26 @@ row title. Cover stage polls `ne_cached_cover_get`: return 1 cached -> embed; 0 
 -1/-2 or no cover URL warns immediately. Lyric stage uses an existing cached `.lrc` without a
 request; otherwise tries `ne_api_export_lyric` once, waits for the result, and warns if it fails or
 leaves no cache file. A warning sets the row's warned flag but still moves the song with available
-fields/sidecars (missing cover/lyric); warnings are counted only for done rows. Each failed song
-(state 3) is skipped and the next row continues; completion builds the toast
+fields/sidecars (missing cover/lyric); warnings are counted only for done rows. After a successful
+worker, a failed cache removal (unmounted card or entry still present) marks the row failed with
+`NE_XE_KEPT` (**Cache kept**) rather than Done; an entry already absent while mounted is Done. Each
+failed song (state 3) is skipped and the next row continues; completion builds the toast
 `Moved 1 song` / `Moved %d songs`, appending ` · %d failed` and ` · 1 warning` / ` · %d warnings`
 when non-zero, then finishes (stops timer, clears protection, frees request, notifies pages).
 
 **Cancellation and external stops:** the worker checks `j->cancel` before work, on each 64 KiB
 audio/sidecar chunk (`nt_write_step` callback and `xe_copy_cancel`), and before each rename commit;
 `xe_copy_cancel` checks before/after read and writes whole chunks, fsyncs and unlinks a failed temp.
-A cancelled worker removes all temps and commits no audio; sidecars are rolled back if the audio
-rename did not happen. On the UI step, if the kill switch (`home_off()`) is present or
+A cancelled worker removes all temps and commits no audio; any sidecars it already committed are
+rolled back on any post-sidecar failure or cancellation. On the UI step, if the kill switch (`home_off()`) is present or
 `ne_auth_gen()` differs from the generation captured at begin, it sets cancel, drops the pending
 request and sets the worker cancel flag. Cancellation resets the in-flight row to waiting and keeps
 the cache file; already-completed songs stay moved and removed from the cache.
 
 **Cache protection:** `ne_cache_export_protect(ids, n)` stores a deduped export id set in
-`neaudio.c` (up to `NE_AUDIO_MAX_ENTRIES` 2048); `cache_protected` treats the currently playing id,
+`neaudio.c` (up to `NE_AUDIO_MAX_ENTRIES` 2048) and returns 1 only when every non-empty id is
+stored (0 on allocation failure/overflow clears the set), so `ne_export_arm` fails cleanly unless
+protection is installed; `cache_protected` treats the currently playing id,
 the playback/queue protect set and the export set as protected, so `cache_make_room` never evicts an
 exporting song and refuses when only protected entries could make room. Protection is cleared by
 `ne_cache_export_clear` on disarm, close, finish and each new arm. Removal after a successful move
@@ -205,9 +219,10 @@ song that is playing or queued loses its local/cache slot and needs a fresh URL 
 `NP_MOVE` is pushed as a frame of the NetEase stack (`np_move_push`) when an export is active; it
 exits selection first and shows title **Moving Songs**, no Play/Shuffle/select/card/`...`/Now
 Playing/scan/import/Select All/bar, and the bottom **Cancel** pill (`ne_cancel`) only while active.
-Rows are the export rows: title from the row; sub status `Waiting`, `Moving %d%%` (incremented
-during the 64 KiB audio copy through `xe_audio_step` mapping to 20..65 %, 65 after audio, 80 after
-lrc, 90 before audio rename), `Done`, or `Failed: <key>`/`Failed`. Empty result shows `No Results`.
+Rows are the export rows: title from the row; sub status `Waiting`, `Moving %d%%` (starts at 5,
+15 after the cover temp, then during the 64 KiB audio copy through `xe_audio_step` mapping to
+20..65 %, 65 after audio, 80 after lrc, 90 before audio commit), `Done`, or
+`Failed: <key>`/`Failed`. Empty result shows `No Results`.
 `np_move_sync` (called by the page timer, foreground, and `nemusic_export_changed`) keeps the frame
 rows in sync, pushes it when an export starts while the NetEase window is open, and refreshes the
 cached list when it finishes. Back/Cancel on the progress page (`np_move_leave`/`np_on_cancel`) calls
@@ -239,10 +254,11 @@ toasts once and shows the completed `NP_MOVE` result on return (without repeatin
 **UI assets and strings:** `build_nemusic_page` adds the `ne_move` pill inside `ne_bar` and the
 `ne_cancel` bottom pill; `popup_menu` uses `RM_POPUP_ROWS` 6. New English keys, translated in all 13
 locales (`tools/pod_i18n.py` `_t`, `LOCALES`): `Move Here`, `Move to Folder`, `Moving Songs`,
-`Moving %d`, `Moved 1 song`, `Moved %d songs`, `File exists`, `Unsupported format`, `1 warning`,
-`%d warnings`. `COUNT_PREFIXES` includes `Moving %d` and `Moved %d songs` for the count/format
-checks. Existing keys reused: `Cancel`, `Waiting`, `Done`, `Failed`, `Try Again`, `Card is full`,
-`Storage unavailable` (cache clear toast), `No Results`.
+`Moving %d`, `Moved 1 song`, `Moved %d songs`, `File exists`, `Unsupported format`, `Cache kept`,
+`1 warning`, `%d warnings`. `COUNT_PREFIXES` includes `Moving %d` and `Moved %d songs` for the
+count/format checks. Existing keys reused (including `%d failed` for the toast failure count):
+`Cancel`, `Waiting`, `Done`, `Failed`, `Try Again`, `Card is full`, `Storage unavailable` (cache
+clear toast), `No Results`.
 
 ## Limits and known limitations
 
@@ -260,8 +276,9 @@ checks. Existing keys reused: `Cancel`, `Waiting`, `Done`, `Failed`, `Try Again`
   share the first cover rather than creating unique names. Playing/queued songs can be exported but
   lose their local cache slot and need network to fetch a fresh URL; missing detail silently falls
   back to cached metadata; missing cover/lyrics set a warning but still move the song.
-- Abrupt power loss can leave `.m1tmp` files (normal cancel/error paths clean them); no startup
-  temp sweep exists. Path checks and final renames are not atomic against another writer.
+- Abrupt power loss can leave `.m1tmp` files or a zero-byte `O_EXCL` reservation (normal
+  cancel/error paths clean them); no startup sweep exists. Final commits are atomic no-replace
+  reservations, while a pre-existing destination still fails that song.
 
 ## Possible improvements
 

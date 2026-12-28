@@ -1419,6 +1419,8 @@ class Machine:
             elif p == '/dev/fb0':
                 if self.fb: ret = self.next_fd; self.fds[ret] = [p, fl, 0]; self.next_fd += 1
                 else: ret = -1
+            elif fl & 0x400 and (p in self.fs or p in self.files or p in self.present or p in self.dirs):
+                ret = -1; self.set_errno(17)   # O_EXCL on an existing path (EEXIST; MIPS Linux 0x400)
             elif fl & 0x100 and p.startswith('/mnt/mmc/.m1plus/') and p.rsplit('/', 1)[0] not in self.dirs: ret = -1   # no such directory (the Daily Mix's folder, or the card folder above it)
             elif p in self.dirs: ret = self.next_fd; self.fds[ret] = [p, fl, 0]; self.next_fd += 1
             elif p in self.fs or fl & 0x100:

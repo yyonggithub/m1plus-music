@@ -805,14 +805,14 @@ void ne_cache_export_clear(void) {
     cs.nexport = 0;
 }
 
-void ne_cache_export_protect(const char *const *ids, int n) {
+int ne_cache_export_protect(const char *const *ids, int n) {
     ne_cache_export_clear();
-    if (!ids || n <= 0) return;
+    if (!ids || n <= 0) return 1;
     int cap = n > NE_AUDIO_MAX_ENTRIES ? NE_AUDIO_MAX_ENTRIES : n;
     char (*arr)[NE_ID] = (char (*)[NE_ID])calloc((unsigned)cap, sizeof *arr);
-    if (!arr) return;
+    if (!arr) return 0;
     int k = 0;
-    for (int i = 0; i < n && k < cap; ++i) {
+    for (int i = 0; i < n; ++i) {
         if (!ids[i] || !ids[i][0]) continue;
         int dup = 0;
         for (int j = 0; j < k; ++j)
@@ -821,15 +821,20 @@ void ne_cache_export_protect(const char *const *ids, int n) {
                 break;
             }
         if (dup) continue;
+        if (k >= cap) {
+            free(arr);
+            return 0;
+        }
         c_copy(arr[k], NE_ID, ids[i]);
         if (arr[k][0]) ++k;
     }
     if (!k) {
         free(arr);
-        return;
+        return 1;
     }
     cs.export_ids = arr;
     cs.nexport = k;
+    return 1;
 }
 
 static int cache_protected(const char *id) {

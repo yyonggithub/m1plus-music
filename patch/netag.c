@@ -710,7 +710,7 @@ static int nt_write_m4a(const nt_job_t *j, nt_progress_t *p) {
         goto done;
     }
 
-    int has_ftyp = 0, moovs = 0, has_mdat = 0;
+    int has_ftyp = 0, moovs = 0, mdats = 0;
     long scan = 0;
     while (scan < ssize) {
         nt_box_t b;
@@ -734,12 +734,12 @@ static int nt_write_m4a(const nt_job_t *j, nt_progress_t *p) {
             moov_size = b.size;
             moov_hdr = b.hdr;
         } else if (nt_box_is(b.type, "mdat")) {
-            if (mdat_at < 0) mdat_at = b.off;
-            has_mdat = 1;
+            if (!mdats) mdat_at = b.off;
+            ++mdats;
         }
         scan = b.off + b.size;
     }
-    if (!has_ftyp || moovs != 1 || !has_mdat) {
+    if (!has_ftyp || moovs != 1 || mdats != 1) {
         ret = NT_EFORMAT;
         goto done;
     }
@@ -958,6 +958,9 @@ static int nt_write_mp3(const nt_job_t *j, nt_progress_t *p) {
             ret = NT_EFORMAT;
             goto done;
         }
+    } else if (!nt_sync_at(sfd, ssize, 0)) {
+        ret = NT_EFORMAT;
+        goto done;
     }
 
     if (j->cover_path && j->cover_path[0]) {

@@ -176,6 +176,21 @@ def tag_tests(ctx):
            and b'\xef\xbb\xbf' not in m.fs[NT_DST] and '[00:01.00]你好'.encode() in m.fs[NT_DST],
            'a UTF-8 BOM on the lyrics is not written into USLT')
 
+    no_id3 = b'\xff\xfb' + b'B' * 48
+    m = Machine()
+    m.fs[NT_SRC] = no_id3
+    job = _nt_job(m, NT_SRC, NT_DST, 'mp3', title='No Tag')
+    r = s32(m.call(PSYMS['nt_write'], a0=job, count=2_000_000))
+    expect(r == 0 and bytes(m.fs[NT_DST]).startswith(b'ID3') and bytes(m.fs[NT_DST]).endswith(no_id3),
+           'a no-ID3 MP3 starting with an MPEG frame is exported with its audio bytes unchanged')
+    for label, data in (('empty', b''), ('arbitrary', b'not an mpeg frame')):
+        m = Machine()
+        m.fs[NT_SRC] = data
+        job = _nt_job(m, NT_SRC, NT_DST, 'mp3', title='Bad')
+        r = s32(m.call(PSYMS['nt_write'], a0=job, count=200_000))
+        expect(r == -1 and NT_DST not in m.fs,
+               f'{label} MP3 input without an ID3 tag is refused as NT_EFORMAT and creates no dst')
+
     m = Machine()
     src, dst = '/mnt/mmc/ne-audio/2.ogg', '/mnt/mmc/Music/bad.m1tmp'
     m.fs[src] = b'data'
@@ -268,6 +283,24 @@ def tag_tests(ctx):
     job = _nt_job(m, NT_SRC, NT_DST, 'm4a', title='Song')
     r = s32(m.call(PSYMS['nt_write'], a0=job, count=500_000))
     expect(r == -1 and NT_DST not in m.fs, 'a truncated MP4 returns NT_EFORMAT and creates no dst')
+
+    ftyp = _mp4_box(b'ftyp', b'M4A ' + b'\0' * 4 + b'mp42' + b'isom')
+    mdat1 = _mp4_box(b'mdat', b'ONE!' * 8)
+    mdat2 = _mp4_box(b'mdat', b'TWO!' * 8)
+
+    def split_moov(o1, o2):
+        stco = _mp4_box(b'stco', b'\0' * 4 + struct.pack('>III', 2, o1, o2))
+        trak = _mp4_box(b'trak', _mp4_box(b'mdia', _mp4_box(b'minf', _mp4_box(b'stbl', stco))))
+        return _mp4_box(b'moov', _mp4_box(b'mvhd', b'\0' * 100) + trak)
+
+    probe = split_moov(0, 0)
+    split_src = ftyp + mdat1 + split_moov(len(ftyp) + 8, len(ftyp) + len(mdat1) + len(probe) + 8) + mdat2
+    m = Machine()
+    m.fs[NT_SRC] = split_src
+    job = _nt_job(m, NT_SRC, NT_DST, 'm4a', title='Song')
+    r = s32(m.call(PSYMS['nt_write'], a0=job, count=1_000_000))
+    expect(r == -1 and NT_DST not in m.fs,
+           'a split-mdat MP4 (mdat before and after moov) is refused as NT_EFORMAT and creates no dst')
 
     m = Machine()
     m.fs[NT_SRC] = _mp4_fixture(True)[0]
@@ -399,6 +432,16 @@ def protect_tests(ctx):
     r, cap = download_cap(3000)
     expect(r == 1 and cap == 3000 and lookup('102') == 0 and f'{NE.NE_AUDIO_DIR}/102.flac' not in m.fs,
            f'after ne_cache_export_clear the next request evicts 102 ({r}, {cap})')
+
+    arr = m.alloc(4)
+    m.setword(arr, m.cstr('102'))
+    m.calloc_fail_size = 32
+    r = s32(m.call(PSYMS['ne_cache_export_protect'], a0=arr, a1=1, count=1_000_000))
+    m.calloc_fail_size = 0
+    expect(r == 0, f'ne_cache_export_protect reports failure when its set allocation fails ({r})')
+    r = s32(m.call(PSYMS['ne_cache_export_protect'], a0=arr, a1=1, count=1_000_000))
+    expect(r == 1, f'ne_cache_export_protect reports success when the set is installed ({r})')
+    m.call(PSYMS['ne_cache_export_clear'], count=1_000_000)
 
 
 K_LYRIC, K_DETAIL, K_ALBUM_META, K_XLYRIC = 12, 18, 19, 20
@@ -883,6 +926,7 @@ def flow_tests(ctx):
     expect = ctx.expect
     NE = sibling('netease')
     XE_OK, XE_EXISTS, XE_FORMAT, XE_CARD, XE_IO, XE_TRY, XE_CANCEL = range(7)
+    XE_KEPT = 7
     ROW_SIZE = 172
     MP3_SRC = b'ID3\x03\x00\x00\x00\x00\x00\x00OLD' + b'\xff\xfb' + b'A' * 300
     FLAC_SRC = b'fLaC' + bytes([0x80, 0x00, 0x00, 34]) + bytes(34) + b'\xff\xf8' + b'F' * 300
@@ -1054,6 +1098,16 @@ def flow_tests(ctx):
             if not active(m):
                 return n
             tick(m, cb)
+        raise AssertionError(f'export did not finish in {limit} ticks (active {active(m)}, row {row(m, 0)})')
+
+    def run_calls(m, cb, limit=250):
+        calls = []
+        for _ in range(limit):
+            if not active(m):
+                return calls
+            m.call(cb, a0=0, count=80_000_000)
+            calls += list(m.calls)
+            drain(m)
         raise AssertionError(f'export did not finish in {limit} ticks (active {active(m)}, row {row(m, 0)})')
 
     def err_key(m, err):
@@ -1494,6 +1548,199 @@ def flow_tests(ctx):
     m.call(PSYMS['ne_export_cancel'], count=1_000_000)
     expect(active(m) == 0, 'cancel on an active session with no worker ends it at once')
 
+    # 14. Final commits reserve destinations with O_EXCL: files created during export are never overwritten or rolled back.
+    art91 = 'https://p1.music.126.net/export-91.jpg'
+    m = make_m([{'id': '91', 'type': 'mp3', 'data': MP3_SRC, 'title': 'Race Audio', 'artist': 'Race Artist',
+                 'album': 'Race Album', 'art': art91}],
+               details={'91': {'rc': 0, 'code': 500, 'body': b''}},
+               cached_covers={art91: COVER}, cached_lyrics={'91': '[00:01.00]Race91'})
+    p91 = f'{root}/Race Artist/Race Album/Race Audio.mp3'
+    l91 = lrc_of(p91)
+    c91 = p91.rsplit('/', 1)[0] + '/cover.jpg'
+    seen = []
+
+    def race_audio(p):
+        if p == p91 + '.m1tmp' and not seen:
+            m.fs[p91] = b'EXTERNAL AUDIO'
+            seen.append(p)
+
+    m.on_fsync = race_audio
+    arm(m, ['91']); ok, cb = begin(m); expect(ok == 1 and cb is not None, 'audio-race session starts'); run(m, cb)
+    m.on_fsync = None
+    r91 = row(m, 0)
+    expect(seen and r91['state'] == 3 and r91['err'] == XE_EXISTS and err_key(m, r91['err']) == 'File exists'
+           and m.fs.get(p91) == b'EXTERNAL AUDIO' and l91 not in m.fs and c91 not in m.fs
+           and cache_path('91', 'mp3') in m.fs
+           and m.call(PSYMS['ne_cache_lookup'], a0=m.cstr('91'), a1=0, count=2_000_000) == 1 and no_tmp(m),
+           f'an audio file created during export fails File exists, is not overwritten and rolls back created sidecars ({r91})')
+
+    art92 = 'https://p1.music.126.net/export-92.jpg'
+    m = make_m([{'id': '92', 'type': 'mp3', 'data': MP3_SRC, 'title': 'Race LRC', 'artist': 'Race Artist',
+                 'album': 'Race Album 2', 'art': art92}],
+               details={'92': {'rc': 0, 'code': 500, 'body': b''}},
+               cached_covers={art92: COVER}, cached_lyrics={'92': '[00:01.00]Race92'})
+    p92 = f'{root}/Race Artist/Race Album 2/Race LRC.mp3'
+    l92 = lrc_of(p92)
+    c92 = p92.rsplit('/', 1)[0] + '/cover.jpg'
+    seen = []
+
+    def race_lrc(p):
+        if p == p92 + '.m1tmp' and not seen:
+            m.fs[l92] = b'EXTERNAL LRC'
+            seen.append(p)
+
+    m.on_fsync = race_lrc
+    arm(m, ['92']); ok, cb = begin(m); expect(ok == 1 and cb is not None, 'lrc-race session starts'); run(m, cb)
+    m.on_fsync = None
+    r92 = row(m, 0)
+    expect(seen and r92['state'] == 3 and r92['err'] == XE_EXISTS and err_key(m, r92['err']) == 'File exists'
+           and m.fs.get(l92) == b'EXTERNAL LRC' and p92 not in m.fs and c92 not in m.fs
+           and cache_path('92', 'mp3') in m.fs
+           and m.call(PSYMS['ne_cache_lookup'], a0=m.cstr('92'), a1=0, count=2_000_000) == 1 and no_tmp(m),
+           f'a .lrc file created during export fails File exists and is not overwritten ({r92})')
+
+    art93 = 'https://p1.music.126.net/export-93.jpg'
+    m = make_m([{'id': '93', 'type': 'mp3', 'data': MP3_SRC, 'title': 'Race Cover', 'artist': 'Race Artist',
+                 'album': 'Race Album 3', 'art': art93}],
+               details={'93': {'rc': 0, 'code': 500, 'body': b''}},
+               cached_covers={art93: COVER}, cached_lyrics={'93': '[00:01.00]Race93'})
+    p93 = f'{root}/Race Artist/Race Album 3/Race Cover.mp3'
+    l93 = lrc_of(p93)
+    c93 = p93.rsplit('/', 1)[0] + '/cover.jpg'
+    seen = []
+
+    def race_cover(p):
+        if p == p93 + '.m1tmp' and not seen:
+            m.fs[c93] = b'EXTERNAL COVER'
+            seen.append(p)
+
+    m.on_fsync = race_cover
+    arm(m, ['93']); ok, cb = begin(m); expect(ok == 1 and cb is not None, 'cover-race session starts'); run(m, cb)
+    m.on_fsync = None
+    r93 = row(m, 0)
+    expect(seen and r93['state'] == 2 and r93['err'] == 0
+           and m.fs.get(c93) == b'EXTERNAL COVER' and p93 in m.fs and l93 in m.fs
+           and cache_path('93', 'mp3') not in m.fs
+           and m.call(PSYMS['ne_cache_lookup'], a0=m.cstr('93'), a1=0, count=2_000_000) == 0 and no_tmp(m),
+           f'a cover.jpg created during export is kept, the cover temp is dropped and the song completes ({r93})')
+
+    art94 = 'https://p1.music.126.net/export-94.jpg'
+    m = make_m([{'id': '94', 'type': 'mp3', 'data': MP3_SRC, 'title': 'Old Cover', 'artist': 'Race Artist',
+                 'album': 'Race Album 4', 'art': art94}],
+               details={'94': {'rc': 0, 'code': 500, 'body': b''}}, cached_covers={art94: COVER})
+    p94 = f'{root}/Race Artist/Race Album 4/Old Cover.mp3'
+    c94 = p94.rsplit('/', 1)[0] + '/cover.jpg'
+    m.fs[c94] = b'OLD COVER'
+    arm(m, ['94']); ok, cb = begin(m); expect(ok == 1 and cb is not None, 'old-cover session starts'); run(m, cb)
+    expect(row(m, 0)['state'] == 2 and m.fs.get(c94) == b'OLD COVER' and p94 in m.fs
+           and cache_path('94', 'mp3') not in m.fs and no_tmp(m),
+           'an existing cover.jpg is still left untouched while the song completes')
+
+    # 15. Arm refuses cleanly when its pointer array or cache protection allocation fails; normal arm protects.
+    m = make_m([{'id': '95', 'type': 'mp3', 'data': MP3_SRC, 'title': 'Arm Fail', 'artist': 'Arm Artist',
+                 'album': 'Arm Album'}])
+    m.calloc_fail_size = 4
+    r_ptr = arm(m, ['95'])
+    m.calloc_fail_size = 0
+    ok95, cb95 = begin(m)
+    expect(r_ptr == 0 and m.call(PSYMS['ne_export_count'], count=1_000_000) == 0
+           and ok95 == 0 and cb95 is None and active(m) == 0,
+           'arm returns 0 with no rows, timer or armed state when its pointer array allocation fails')
+    m.calloc_fail_size = 32
+    r_prot = arm(m, ['95'])
+    m.calloc_fail_size = 0
+    ok95, cb95 = begin(m)
+    expect(r_prot == 0 and m.call(PSYMS['ne_export_count'], count=1_000_000) == 0
+           and ok95 == 0 and cb95 is None and active(m) == 0,
+           'arm returns 0 with no rows, timer or armed state when export protection allocation fails')
+    full = 8 << 30
+    size95 = len(MP3_SRC)
+    m.call(PSYMS['ne_cache_set_reserved'], a0=(full - size95) & 0xffffffff, a1=(full - size95) >> 32,
+           count=1_000_000)
+    cap_addr = m.alloc(8)
+    m.u.mem_write(cap_addr, bytes(8))
+    rc = s32(m.call(PSYMS['ne_cache_download_cap'], a0=size95, a1=0, a2=cap_addr, count=5_000_000))
+    expect(rc == 1 and m.call(PSYMS['ne_cache_lookup'], a0=m.cstr('95'), a1=0, count=2_000_000) == 0,
+           f'a failed arm leaves no export protection (the rejected song can be evicted) ({rc})')
+    m2 = make_m([{'id': '96', 'type': 'mp3', 'data': MP3_SRC, 'title': 'Arm Works', 'artist': 'Arm Artist',
+                  'album': 'Arm Album'}])
+    r96 = arm(m2, ['96'])
+    size96 = len(MP3_SRC)
+    m2.call(PSYMS['ne_cache_set_reserved'], a0=(full - size96) & 0xffffffff, a1=(full - size96) >> 32,
+            count=1_000_000)
+    cap_addr2 = m2.alloc(8)
+    m2.u.mem_write(cap_addr2, bytes(8))
+    rc2 = s32(m2.call(PSYMS['ne_cache_download_cap'], a0=size96, a1=0, a2=cap_addr2, count=5_000_000))
+    expect(r96 == 1 and m2.call(PSYMS['ne_export_count'], count=1_000_000) == 1
+           and rc2 == 0 and m2.call(PSYMS['ne_cache_lookup'], a0=m2.cstr('96'), a1=0, count=2_000_000) == 1,
+           f'normal arm still succeeds and installs export protection ({r96}, {rc2})')
+    m2.call(PSYMS['ne_export_disarm'], count=1_000_000)
+
+    # 16. Cache removal outcome: failed/unmounted removal is Cache kept (not Moved); already-absent entries are Done.
+    art97 = 'https://p1.music.126.net/export-97.jpg'
+    m = make_m([{'id': '97', 'type': 'mp3', 'data': MP3_SRC, 'title': 'Keep Cache', 'artist': 'Keep Artist',
+                 'album': 'Keep Album', 'art': art97}],
+               details={'97': {'rc': 0, 'code': 500, 'body': b''}},
+               cached_covers={art97: COVER}, cached_lyrics={'97': '[00:01.00]Keep97'})
+    p97 = f'{root}/Keep Artist/Keep Album/Keep Cache.mp3'
+    m.fail.add(('unlink', cache_path('97', 'mp3')))
+    arm(m, ['97']); ok, cb = begin(m); expect(ok == 1 and cb is not None, 'cache-kept session starts')
+    calls = run_calls(m, cb)
+    toasts = [c[1] for c in calls if c[0] == 'toast']
+    r97 = row(m, 0)
+    expect(r97['state'] == 3 and r97['err'] == XE_KEPT and err_key(m, r97['err']) == 'Cache kept'
+           and s32(m.call(PSYMS['ne_export_fail_count'], count=1_000_000)) == 1
+           and p97 in m.fs and cache_path('97', 'mp3') in m.fs
+           and m.call(PSYMS['ne_cache_lookup'], a0=m.cstr('97'), a1=0, count=2_000_000) == 1
+           and any(t.startswith('Moved 0 songs') and '1 failed' in t for t in toasts) and no_tmp(m),
+           f'a failed cache unlink fails the row Cache kept, keeps the cache and is not counted as Moved ({r97}, {toasts})')
+
+    art98 = 'https://p1.music.126.net/export-98.jpg'
+    m = make_m([{'id': '98', 'type': 'mp3', 'data': MP3_SRC, 'title': 'Gone Cache', 'artist': 'Gone Artist',
+                 'album': 'Gone Album', 'art': art98}],
+               details={'98': {'rc': 0, 'code': 500, 'body': b''}},
+               cached_covers={art98: COVER}, cached_lyrics={'98': '[00:01.00]Gone98'})
+    p98 = f'{root}/Gone Artist/Gone Album/Gone Cache.mp3'
+    sid98 = m.cstr('98')
+    removed = []
+
+    def drop_cached(p):
+        if p == p98 + '.m1tmp' and not removed:
+            removed.append(s32(m.nested(PSYMS['ne_cache_remove'], sid98)))
+
+    m.on_fsync = drop_cached
+    arm(m, ['98']); ok, cb = begin(m); expect(ok == 1 and cb is not None, 'already-absent session starts')
+    calls = run_calls(m, cb)
+    m.on_fsync = None
+    toasts = [c[1] for c in calls if c[0] == 'toast']
+    r98 = row(m, 0)
+    expect(removed == [1] and r98['state'] == 2 and r98['err'] == 0
+           and s32(m.call(PSYMS['ne_export_fail_count'], count=1_000_000)) == 0
+           and p98 in m.fs and cache_path('98', 'mp3') not in m.fs
+           and m.call(PSYMS['ne_cache_lookup'], a0=m.cstr('98'), a1=0, count=2_000_000) == 0
+           and any(t.startswith('Moved 1 song') for t in toasts) and no_tmp(m),
+           f'an entry removed during export while the card is mounted completes Done ({r98}, {toasts})')
+
+    m = make_m([{'id': '99', 'type': 'mp3', 'data': MP3_SRC, 'title': 'No Card', 'artist': 'Card Artist',
+                 'album': 'Card Album'}],
+               details={'99': {'rc': 0, 'code': 500, 'body': b''}})
+    p99 = f'{root}/Card Artist/Card Album/No Card.mp3'
+
+    def unmount_card(p):
+        if p == p99 + '.m1tmp':
+            m.card_mounted = False
+
+    m.on_fsync = unmount_card
+    arm(m, ['99']); ok, cb = begin(m); expect(ok == 1 and cb is not None, 'unmounted-card session starts'); run(m, cb)
+    m.on_fsync = None
+    r99 = row(m, 0)
+    m.card_mounted = True
+    expect(r99['state'] == 3 and r99['err'] == XE_KEPT and err_key(m, r99['err']) == 'Cache kept'
+           and p99 in m.fs and cache_path('99', 'mp3') in m.fs
+           and m.call(PSYMS['ne_cache_lookup'], a0=m.cstr('99'), a1=0, count=2_000_000) == 1
+           and s32(m.call(PSYMS['ne_export_fail_count'], count=1_000_000)) == 1 and no_tmp(m),
+           f'an unmounted card at removal fails the row Cache kept and keeps the cache ({r99})')
+
 
 def cached_select_tests(ctx):
     """Cached Songs three-level selection and Move to Folder entry (patch/nepage.c): popup Select at artist/album/song
@@ -1672,6 +1919,7 @@ def ui_flow_tests(ctx):
     O = NE.O
     ROW_SIZE = 172
     XE_OK, XE_EXISTS, XE_FORMAT, XE_CARD, XE_IO, XE_TRY, XE_CANCEL = range(7)
+    XE_KEPT = 7
     MP3_SRC = b'ID3\x03\x00\x00\x00\x00\x00\x00OLD' + b'\xff\xfb' + b'A' * 120
     COVER = jpeg_header(16) + b'COVER' * 4
     ROOT = '/mnt/mmc/Music'
@@ -1815,12 +2063,12 @@ def ui_flow_tests(ctx):
 
     # Every new key is translated in all 13 languages, and the error keys map to their words.
     for k in ('Moving Songs', 'Moving %d', 'Moved 1 song', 'Moved %d songs', 'File exists', 'Unsupported format',
-              '1 warning', '%d warnings'):
+              'Cache kept', '1 warning', '%d warnings'):
         expect(k in pod_i18n.TEXT and all(pod_i18n.TEXT[k][loc] for loc in pod_i18n.LOCALES),
                f'{k} is translated in all 13 languages')
     m0 = NE.page_m(route, logged=False)
     for e, want in ((XE_EXISTS, 'File exists'), (XE_FORMAT, 'Unsupported format'), (XE_CARD, 'Card is full'),
-                    (XE_TRY, 'Try Again')):
+                    (XE_TRY, 'Try Again'), (XE_KEPT, 'Cache kept')):
         expect(err_key(m0, e) == want, f'ne_export_err_key maps {e} to {want} ({err_key(m0, e)})')
 
     # 1. Progress frame, rows Waiting -> Moving -> Done / Failed: File exists, completion toast with counts,

@@ -12,7 +12,8 @@ enum {
     NE_XE_CARD = 3,
     NE_XE_IO = 4,
     NE_XE_TRY = 5,
-    NE_XE_CANCEL = 6
+    NE_XE_CANCEL = 6,
+    NE_XE_KEPT = 7
 };
 
 typedef struct {

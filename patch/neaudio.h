@@ -56,8 +56,9 @@ void ne_cache_cancel(void);
 int ne_cache_take_saved(char *song_id, unsigned cap);
 /* Protected song ids for eviction: playback set (current playing + active NetEase queue). */
 void ne_cache_protect_set(const char *current_id, const char *const *ids, int n);
-/* Protected song ids for eviction: replace the export set (merged with the playback set); NULL/0 clears. */
-void ne_cache_export_protect(const char *const *ids, int n);
+/* Protected song ids for eviction: replace the export set (merged with the playback set); NULL/0 clears.
+ * Returns 1 when every non-empty id is protected, 0 on allocation failure/overflow (no set installed). */
+int ne_cache_export_protect(const char *const *ids, int n);
 /* Clear the export protection set (playback protection stays). */
 void ne_cache_export_clear(void);
 /* Adopt a completed hciplayer stream piece into the offline cache; 1 when renamed/indexed, 0 after cleaning part/done. */

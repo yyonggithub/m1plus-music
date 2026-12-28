@@ -20,6 +20,7 @@
 #define XE_COVER_WAIT_MAX 600u
 #define XE_CHUNK 65536u
 #define XE_ENOSPC 28
+#define XE_EEXIST 17
 
 static int xe_space(unsigned char c) {
     return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f';
@@ -351,10 +352,17 @@ int ne_export_arm(const char *const *ids, int n) {
         return 0;
     }
     const char **ptrs = (const char **)calloc((unsigned)k, sizeof *ptrs);
-    if (ptrs) {
-        for (int i = 0; i < k; ++i) ptrs[i] = songs[i].id;
-        ne_cache_export_protect(ptrs, k);
-        free(ptrs);
+    if (!ptrs) {
+        free(songs);
+        return 0;
+    }
+    for (int i = 0; i < k; ++i) ptrs[i] = songs[i].id;
+    int protected_all = ne_cache_export_protect(ptrs, k);
+    free(ptrs);
+    if (!protected_all) {
+        ne_cache_export_clear();
+        free(songs);
+        return 0;
     }
     xe.songs = songs;
     xe.n = k;
@@ -474,6 +482,8 @@ const char *ne_export_err_key(int err) {
     case NE_XE_IO:
     case NE_XE_TRY:
         return "Try Again";
+    case NE_XE_KEPT:
+        return "Cache kept";
     default:
         return (const char *)0;
     }
@@ -617,10 +627,22 @@ static void xe_step(void) {
         xe.job = (xe_job_t *)0;
         if (s) {
             if (rc == NE_XE_OK) {
-                s->state = 2;
-                s->pct = 100;
-                s->err = 0;
-                ne_cache_remove(s->id);
+                int removed = ne_cache_remove(s->id);
+                int kept = 0;
+                if (!removed) {
+                    if (!m1_card_mounted())
+                        kept = 1;
+                    else if (ne_cache_lookup(s->id, (ne_cache_ent_t *)0) || access(s->src, F_OK) == 0)
+                        kept = 1;
+                }
+                if (kept) {
+                    s->state = 3;
+                    s->err = NE_XE_KEPT;
+                } else {
+                    s->state = 2;
+                    s->pct = 100;
+                    s->err = 0;
+                }
                 xe.cur++;
                 xe_changed();
                 if (xe.cancel) {
@@ -855,6 +877,34 @@ static void xe_cleanup_temps(const xe_job_t *j) {
     unlink(j->cover_tmp);
 }
 
+/* Atomically reserve dst with an empty exclusive file; NE_XE_EXISTS when something already exists. */
+static int xe_reserve(const char *dst) {
+    int fd = open(dst, O_WRONLY | O_CREAT | O_EXCL, 0644);
+    if (fd < 0) {
+        int e = *__errno_location();
+        return e == XE_EEXIST ? NE_XE_EXISTS : e == XE_ENOSPC ? NE_XE_CARD : NE_XE_IO;
+    }
+    if (close(fd) != 0) {
+        int rc = xe_errno_code();
+        unlink(dst);
+        return rc;
+    }
+    return NE_XE_OK;
+}
+
+/* Reserve dst (never replacing an existing file), then rename tmp over our own reservation. */
+static int xe_commit(const char *tmp, const char *dst, int *committed) {
+    int rc = xe_reserve(dst);
+    if (rc != NE_XE_OK) return rc;
+    if (rename(tmp, dst) != 0) {
+        rc = xe_errno_code();
+        unlink(dst);
+        return rc;
+    }
+    *committed = 1;
+    return NE_XE_OK;
+}
+
 /* Copy one small sidecar (cover or cached LRC) through a temp file, checking cancel on 64 KiB boundaries. */
 static int xe_copy_cancel(xe_job_t *j, const char *src, const char *dst, unsigned char *buf) {
     int sfd = open(src, O_RDONLY, 0), dfd = -1, rc = NE_XE_OK;
@@ -921,7 +971,7 @@ static int xe_audio_step(void *ctx, unsigned long long done, unsigned long long 
 static void *xe_worker(void *arg) {
     xe_job_t *j = (xe_job_t *)arg;
     int rc = NE_XE_OK;
-    int lrc_committed = 0, cover_committed = 0;
+    int lrc_committed = 0, cover_committed = 0, audio_committed = 0;
     int cover_written = 0, lrc_written = 0;
     char *lyrics = (char *)0;
     unsigned char *buf = (unsigned char *)0;
@@ -1021,32 +1071,29 @@ static void *xe_worker(void *arg) {
         goto done;
     }
     if (lrc_written) {
-        if (rename(j->lrc_tmp, j->lrc) != 0) {
-            rc = xe_errno_code();
-            goto done;
-        }
-        lrc_committed = 1;
+        rc = xe_commit(j->lrc_tmp, j->lrc, &lrc_committed);
+        if (rc != NE_XE_OK) goto done;
     }
     if (cover_written) {
         if (j->cancel) {
             rc = NE_XE_CANCEL;
             goto done;
         }
-        if (rename(j->cover_tmp, j->cover) != 0) {
-            rc = xe_errno_code();
+        rc = xe_commit(j->cover_tmp, j->cover, &cover_committed);
+        if (rc == NE_XE_EXISTS) {
+            unlink(j->cover_tmp); /* another writer created cover.jpg meanwhile: keep it */
+            rc = NE_XE_OK;
+        } else if (rc != NE_XE_OK) {
             goto done;
         }
-        cover_committed = 1;
     }
     if (j->cancel) {
         rc = NE_XE_CANCEL;
         goto done;
     }
     j->pct = 90;
-    if (rename(j->audio_tmp, j->audio) != 0) {
-        rc = xe_errno_code();
-        goto done;
-    }
+    rc = xe_commit(j->audio_tmp, j->audio, &audio_committed);
+    if (rc != NE_XE_OK) goto done;
     rc = NE_XE_OK;
 done:
     if (lyrics) free(lyrics);
@@ -1055,6 +1102,7 @@ done:
         xe_cleanup_temps(j);
         if (lrc_committed) unlink(j->lrc);
         if (cover_committed) unlink(j->cover);
+        if (audio_committed) unlink(j->audio);
     }
     xe_job_finish(j, rc);
     return (void *)0;

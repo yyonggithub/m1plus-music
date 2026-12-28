@@ -2672,6 +2672,8 @@ TEXT.update([
        'El archivo ya existe', 'Il file esiste già', 'ไฟล์มีอยู่แล้ว', 'Plik już istnieje', 'Файл уже существует', 'Файл уже існує'),
     _t('Unsupported format', '不支持的格式', '不支援的格式', '未対応の形式', '지원되지 않는 형식', 'Format non pris en charge', 'Nicht unterstütztes Format',
        'Formato no compatible', 'Formato non supportato', 'รูปแบบไม่รองรับ', 'Nieobsługiwany format', 'Неподдерживаемый формат', 'Непідтримуваний формат'),
+    _t('Cache kept', '缓存已保留', '快取已保留', 'キャッシュは保持されました', '캐시 유지됨', 'Cache conservé', 'Cache behalten',
+       'Caché conservada', 'Cache mantenuta', 'เก็บแคชไว้แล้ว', 'Pamięć zachowana', 'Кэш сохранён', 'Кеш збережено'),
     _t('1 warning', '1 个警告', '1 個警告', '警告 1 件', '경고 1개', '1 avertissement', '1 Warnung',
        '1 advertencia', '1 avviso', 'คำเตือน 1 รายการ', '1 ostrzeżenie', '1 предупреждение', '1 попередження'),
     _t('%d warnings', '%d 个警告', '%d 個警告', '警告 %d 件', '경고 %d개', '%d avertissements', '%d Warnungen',
