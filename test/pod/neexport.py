@@ -671,4 +671,66 @@ def move_picker_tests(ctx):
     expect(traps(m, 'disarm') and not traps(m, 'begin'), 'closing an empty move picker without choosing disarms')
 
 
-SECTIONS = [tag_tests, protect_tests, api_export_tests, move_picker_tests]
+def path_tests(ctx):
+    """Export destination component cleaning and audio/lrc/cover path construction (neexport.c)."""
+    expect = ctx.expect
+    m = Machine()
+
+    def raw_cstr(b):
+        a = m.alloc(len(b) + 1)
+        m.u.mem_write(a, b + b'\0')
+        return a
+
+    def comp(s, cap=64):
+        src = m.cstr(s) if isinstance(s, str) else raw_cstr(s)
+        out = m.alloc(cap)
+        m.u.mem_write(out, b'\xcc' * cap)
+        m.call(PSYMS['ne_export_component'], a0=src, a1=out, a2=cap, count=1_000_000)
+        return bytes(m.u.mem_read(out, cap)).split(b'\0', 1)[0]
+
+    expect(comp('A/B:C*D?E"F<G>H|I') == b'A_B_C_D_E_F_G_H_I', 'illegal FAT path characters become underscores')
+    expect(comp('  ..song.  ') == b'_song' and comp('.m1plus') == b'_m1plus',
+           'whitespace and trailing dots are trimmed and a leading dot run becomes one underscore')
+    expect(comp('') == b'Unknown' and comp('..') == b'Unknown' and comp('Unknown') == b'Unknown',
+           'empty, dot-only and Unknown components resolve to Unknown')
+    bad = comp(b'x\xffy\xe6\xad')
+    bad.decode('utf-8')
+    expect(b'_' in bad, f'invalid or truncated UTF-8 becomes underscores ({bad!r})')
+    long_utf8 = comp('歌' * 100, 64)
+    expect(len(long_utf8) < 64 and long_utf8.decode('utf-8') == '歌' * 21,
+           f'a long UTF-8 name truncates on a character boundary below cap ({len(long_utf8)})')
+    expect(comp('x' * 300, 32) == b'x' * 31 and len(comp('x' * 300, 32)) < 32,
+           'an ASCII name truncates to cap - 1 bytes')
+
+    def paths(root, artist, album, title, typ, cap=512):
+        bufs = [m.alloc(cap) for _ in range(3)]
+        for b in bufs:
+            m.u.mem_write(b, b'\xcc' * cap)
+        for i, v in enumerate((m.cstr(typ), bufs[0], bufs[1], bufs[2], cap)):
+            m.setword(STACK + 16 + 4 * i, v)
+        r = s32(m.call(PSYMS['ne_export_paths'], a0=m.cstr(root), a1=m.cstr(artist), a2=m.cstr(album),
+                       a3=m.cstr(title), count=1_000_000))
+        raw = [bytes(m.u.mem_read(b, cap)).split(b'\0', 1)[0] for b in bufs]
+        return r, [x.decode('utf-8') for x in raw] if r else raw
+
+    r, out = paths('/mnt/mmc/Music', '歌手', '专辑', '歌名', 'flac')
+    expect(r == 1 and out == ['/mnt/mmc/Music/歌手/专辑/歌名.flac', '/mnt/mmc/Music/歌手/专辑/歌名.lrc',
+                              '/mnt/mmc/Music/歌手/专辑/cover.jpg'],
+           f'paths builds audio, lyric and cover under the destination root ({r}, {out})')
+    r, out = paths('/mnt/mmc', '.m1plus', '', 'X', 'mp3')
+    expect(r == 1 and out == ['/mnt/mmc/_m1plus/Unknown/X.mp3', '/mnt/mmc/_m1plus/Unknown/X.lrc',
+                              '/mnt/mmc/_m1plus/Unknown/cover.jpg'],
+           f'paths sanitizes artist/album components ({r}, {out})')
+
+    expect(paths('/tmp/x', 'A', 'B', 'C', 'mp3')[0] == 0, 'a root outside /mnt/mmc is refused')
+    expect(paths('/mnt/mmc/Music/..', 'A', 'B', 'C', 'mp3')[0] == 0
+           and paths('/mnt/mmc/../x', 'A', 'B', 'C', 'mp3')[0] == 0, 'a root with a .. component is refused')
+    expect(paths('/mnt/mmc', 'A', 'B', 'C', 'ogg')[0] == 0
+           and paths('/mnt/mmc', 'A', 'B', 'C', '')[0] == 0, 'an unknown audio type is refused')
+    expect(paths('/mnt/mmc', 'A', 'B', 'C', 'mp3', cap=16)[0] == 0,
+           'outputs that do not fit cap are refused')
+    expect(paths('/mnt/mmc/' + 'a' * 510, 'A', 'B', 'C', 'mp3')[0] == 0,
+           'a path of 512 bytes or more is refused')
+
+
+SECTIONS = [tag_tests, protect_tests, api_export_tests, move_picker_tests, path_tests]
