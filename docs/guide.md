@@ -197,7 +197,14 @@ then album, then song; open **...** and choose **Recent / Most Played / A–Z** 
 **...** on a song row to remove it or use the top-page **... → Clear All**. The cache is
 capped at 8 GB and automatically evicts the oldest or least-recently played songs (keeping the
 playing song and current queue while possible). Changing modes stops an unfinished stream cache
-but keeps existing cache files. Choose **Search** on the NetEase Cloud Music page to search online;
+but keeps existing cache files. To move cached songs into the card's music library, open **...**
+in Cached Songs and choose **Select**, mark songs (or artist/album groups), tap **Move to Folder**,
+pick a destination folder and tap **Move Here**. The player writes tagged MP3, FLAC or M4A files
+under the chosen folder as Artist/Album/Title, with a `.lrc` lyrics file and `cover.jpg` when
+available, then removes the songs from the cache; existing files are not overwritten. A progress
+page lists each song (**Waiting**, **Moving**, **Done** or **Failed** with a reason) and warns when
+a cover or lyrics could not be added. **Cancel** or Back stops the move and keeps the current
+song cached. Choose **Search** on the NetEase Cloud Music page to search online;
 the search box sits at the top between Back and Now Playing, with **Artists**, **Albums**, **Songs**
 and **Playlists** tabs directly below it, starting on **Artists**, so you can choose a category
 before searching; the search box and tabs stay fixed before and after searching, and the selected
@@ -227,9 +234,10 @@ the rail to jump to a section. View, sort and selection state last while the pag
 (including Back and subpages) and reset when you reopen NetEase or sign in or out.
 
 Selection mode covers NetEase cloud song and program lists: playlist, Favorites, chart, album,
-artist hot songs, daily, Recently Played, podcast programs and search Songs (not Cached Songs or
-Downloads). Start it with **Select** in the **...** card, the **...** menu on Recently Played or
-podcast programs, or the compact **Select** button in search Songs. Tap rows to mark them, use
+artist hot songs, daily, Recently Played, podcast programs and search Songs (not Downloads);
+Cached Songs has its own Select for **Move to Folder** only. Start it with **Select** in the
+**...** card, the **...** menu on Recently Played, podcast programs or Cached Songs, or the compact
+**Select** button in search Songs. Tap rows to mark them, use
 **Select All**/**Deselect All**, or **Back**/× to cancel. The bottom bar acts on marked rows:
 **Download** (skips trial songs and reports how many were skipped), **Play Next**, **Play After**,
 **Add to Playlist** (choose one of your created playlists) and **Remove from Playlist** (only on
