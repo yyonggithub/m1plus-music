@@ -857,10 +857,27 @@ static void xe_job_finish(xe_job_t *j, int rc) {
     pthread_mutex_unlock(xe_mu);
 }
 
+static int xe_audio_step(void *ctx, unsigned long long done, unsigned long long total) {
+    xe_job_t *j = (xe_job_t *)ctx;
+    if (j->cancel) return 1;
+    if (total && j->pct < 65) {
+        unsigned t = total > 0xffffffffull ? 0xffffffffu : (unsigned)total;
+        unsigned d = done > 0xffffffffull ? 0xffffffffu : (unsigned)done;
+        unsigned step = t / 200u;
+        if (!step) step = 1;
+        unsigned add = d / step; /* 0..200 -> half percent */
+        if (add > 90u) add = 90u;
+        unsigned pct = 20u + add / 2u;
+        if (pct > 65u) pct = 65u;
+        if (pct > j->pct) j->pct = pct;
+    }
+    return 0;
+}
+
 static void *xe_worker(void *arg) {
     xe_job_t *j = (xe_job_t *)arg;
     int rc = NE_XE_OK;
-    int lrc_committed = 0, cover_committed = 0, keep_sidecars = 0;
+    int lrc_committed = 0, cover_committed = 0;
     int cover_written = 0, lrc_written = 0;
     char *lyrics = (char *)0;
     unsigned char *buf = (unsigned char *)0;
@@ -929,9 +946,11 @@ static void *xe_worker(void *arg) {
         nt.disc = j->disc;
         nt.year = j->year;
         nt.cover_path = have_cover ? j->cover_src : (const char *)0;
-        int wr = nt_write(&nt);
+        int wr = nt_write_step(&nt, xe_audio_step, j);
         if (wr != NT_OK) {
-            if (access(j->src, F_OK) != 0)
+            if (wr == NT_ECANCEL || j->cancel)
+                rc = NE_XE_CANCEL;
+            else if (access(j->src, F_OK) != 0)
                 rc = NE_XE_TRY;
             else if (wr == NT_ENOSPC)
                 rc = NE_XE_CARD;
@@ -982,8 +1001,6 @@ static void *xe_worker(void *arg) {
     j->pct = 90;
     if (rename(j->audio_tmp, j->audio) != 0) {
         rc = xe_errno_code();
-        keep_sidecars =
-            1; /* a crash between the sidecar renames and the audio commit leaves them; retry fails File exists */
         goto done;
     }
     rc = NE_XE_OK;
@@ -992,10 +1009,8 @@ done:
     if (buf) free(buf);
     if (rc != NE_XE_OK) {
         xe_cleanup_temps(j);
-        if (!keep_sidecars) {
-            if (lrc_committed) unlink(j->lrc);
-            if (cover_committed) unlink(j->cover);
-        }
+        if (lrc_committed) unlink(j->lrc);
+        if (cover_committed) unlink(j->cover);
     }
     xe_job_finish(j, rc);
     return (void *)0;

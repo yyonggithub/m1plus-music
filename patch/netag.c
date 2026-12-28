@@ -15,6 +15,12 @@
 #define NT_ID3_MAX 0x0fffffffu
 #define NT_FLAC_MAX 0x00ffffffu
 
+typedef struct {
+    int (*step)(void *, unsigned long long, unsigned long long);
+    void *ctx;
+    unsigned long long done, total;
+} nt_progress_t;
+
 static unsigned nt_len(const char *s) {
     unsigned n = 0;
     while (s && s[n]) ++n;
@@ -177,16 +183,23 @@ static int nt_apic_head(int fd, long cover_size) {
     return nt_frame_head(fd, "APIC", (unsigned)(14 + cover_size)) && nt_write_all(fd, pre, 14);
 }
 
-static int nt_copy_fd(int from, int to, long left, unsigned char *buf) {
+/* Copy left bytes in 64 KiB chunks; returns 0 ok, 1 cancelled by the step callback, -1 I/O failure. */
+static int nt_copy_fd(int from, int to, long left, unsigned char *buf, nt_progress_t *p) {
     while (left > 0) {
         unsigned want = left > (long)NT_CHUNK ? NT_CHUNK : (unsigned)left;
         int r = read(from, buf, want);
-        if (r <= 0) return 0;
-        if (!nt_write_all(to, buf, (unsigned)r)) return 0;
+        if (r <= 0) return -1;
+        if (!nt_write_all(to, buf, (unsigned)r)) return -1;
         left -= r;
+        if (p) {
+            p->done += (unsigned long long)r;
+            if (p->step && p->step(p->ctx, p->done, p->total)) return 1;
+        }
     }
-    return 1;
+    return 0;
 }
+
+static int nt_copy_status(int cr) { return cr > 0 ? NT_ECANCEL : nt_errcode(); }
 
 static unsigned nt_dec(unsigned v, char *out) {
     char tmp[12];
@@ -261,20 +274,24 @@ static int nt_flac_head(int fd, unsigned type, unsigned len, int last) {
     return nt_write_all(fd, h, 4);
 }
 
-static int nt_flac_copy_meta(int sfd, int dfd, long at, long end, unsigned char *buf) {
-    long p = at;
-    while (p < end) {
+static int nt_flac_copy_meta(int sfd, int dfd, long at, long end, unsigned char *buf, nt_progress_t *p) {
+    long pos = at;
+    while (pos < end) {
         unsigned char h[4];
-        if (!nt_read_exact(sfd, p, h, 4)) return 0;
+        if (!nt_read_exact(sfd, pos, h, 4)) return -1;
         unsigned len = nt_be24(h + 1), type = h[0] & 0x7f;
-        long data = p + 4;
+        long data = pos + 4;
         if (type != 4 && type != 6) {
-            if (!nt_flac_head(dfd, type, len, 0)) return 0;
-            if (len && (lseek(sfd, data, 0) != data || !nt_copy_fd(sfd, dfd, len, buf))) return 0;
+            if (!nt_flac_head(dfd, type, len, 0)) return -1;
+            if (len) {
+                if (lseek(sfd, data, 0) != data) return -1;
+                int cr = nt_copy_fd(sfd, dfd, len, buf, p);
+                if (cr) return cr;
+            }
         }
-        p = data + (long)len;
+        pos = data + (long)len;
     }
-    return 1;
+    return 0;
 }
 
 static int nt_vc_add(unsigned long long *total, const char *key, unsigned len, unsigned *count) {
@@ -308,7 +325,7 @@ static int nt_pic_head(int fd, long cover_size) {
     return nt_write_all(fd, p, 42);
 }
 
-static int nt_write_flac(const nt_job_t *j) {
+static int nt_write_flac(const nt_job_t *j, nt_progress_t *p) {
     int ret = NT_OK, sfd = -1, dfd = -1, cfd = -1;
     unsigned char *buf = (unsigned char *)0;
     long ssize = 0, meta_at = 0, meta_end = 0, csize = 0;
@@ -420,10 +437,21 @@ static int nt_write_flac(const nt_job_t *j) {
         ret = nt_errcode();
         goto done;
     }
+    p->total = (unsigned long long)ssize + (csize > 0 ? (unsigned long long)csize : 0ull) + vc + 100ull;
 
     unsigned char b4[4];
-    if (!nt_write_all(dfd, "fLaC", 4) || !nt_flac_copy_meta(sfd, dfd, meta_at, meta_end, buf) ||
-        !nt_flac_head(dfd, 4, (unsigned)vc, cfd < 0)) {
+    if (!nt_write_all(dfd, "fLaC", 4)) {
+        ret = nt_errcode();
+        goto done;
+    }
+    {
+        int cr = nt_flac_copy_meta(sfd, dfd, meta_at, meta_end, buf, p);
+        if (cr) {
+            ret = nt_copy_status(cr);
+            goto done;
+        }
+    }
+    if (!nt_flac_head(dfd, 4, (unsigned)vc, cfd < 0)) {
         ret = nt_errcode();
         goto done;
     }
@@ -442,14 +470,27 @@ static int nt_write_flac(const nt_job_t *j) {
         ret = nt_errcode();
         goto done;
     }
-    if (cfd >= 0 && (!nt_flac_head(dfd, 6, (unsigned)(42 + csize), 1) || !nt_pic_head(dfd, csize) ||
-                     !nt_copy_fd(cfd, dfd, csize, buf))) {
-        ret = nt_errcode();
-        goto done;
+    if (cfd >= 0) {
+        if (!nt_flac_head(dfd, 6, (unsigned)(42 + csize), 1) || !nt_pic_head(dfd, csize)) {
+            ret = nt_errcode();
+            goto done;
+        }
+        int cr = nt_copy_fd(cfd, dfd, csize, buf, p);
+        if (cr) {
+            ret = nt_copy_status(cr);
+            goto done;
+        }
     }
-    if (meta_end < ssize && (lseek(sfd, meta_end, 0) != meta_end || !nt_copy_fd(sfd, dfd, ssize - meta_end, buf))) {
-        ret = nt_errcode();
-        goto done;
+    if (meta_end < ssize) {
+        if (lseek(sfd, meta_end, 0) != meta_end) {
+            ret = nt_errcode();
+            goto done;
+        }
+        int cr = nt_copy_fd(sfd, dfd, ssize - meta_end, buf, p);
+        if (cr) {
+            ret = nt_copy_status(cr);
+            goto done;
+        }
     }
     if (fsync(dfd) != 0) {
         ret = nt_errcode();
@@ -642,7 +683,7 @@ static const char nt_m4a_alb[4] = {(char)0xa9, 'a', 'l', 'b'};
 static const char nt_m4a_day[4] = {(char)0xa9, 'd', 'a', 'y'};
 static const char nt_m4a_lyr[4] = {(char)0xa9, 'l', 'y', 'r'};
 
-static int nt_write_m4a(const nt_job_t *j) {
+static int nt_write_m4a(const nt_job_t *j, nt_progress_t *p) {
     int ret = NT_OK, sfd = -1, dfd = -1, cfd = -1;
     unsigned char *buf = (unsigned char *)0, *mbuf = (unsigned char *)0;
     long ssize = 0, csize = 0, moov_at = -1, mdat_at = -1, moov_size = 0;
@@ -670,10 +711,10 @@ static int nt_write_m4a(const nt_job_t *j) {
     }
 
     int has_ftyp = 0, moovs = 0, has_mdat = 0;
-    long p = 0;
-    while (p < ssize) {
+    long scan = 0;
+    while (scan < ssize) {
         nt_box_t b;
-        int rc = nt_mp4_box_file(sfd, ssize, p, &b);
+        int rc = nt_mp4_box_file(sfd, ssize, scan, &b);
         if (rc < 0) {
             ret = nt_errcode();
             goto done;
@@ -696,7 +737,7 @@ static int nt_write_m4a(const nt_job_t *j) {
             if (mdat_at < 0) mdat_at = b.off;
             has_mdat = 1;
         }
-        p = b.off + b.size;
+        scan = b.off + b.size;
     }
     if (!has_ftyp || moovs != 1 || !has_mdat) {
         ret = NT_EFORMAT;
@@ -774,10 +815,11 @@ static int nt_write_m4a(const nt_job_t *j) {
         ret = nt_errcode();
         goto done;
     }
-    p = 0;
-    while (p < ssize) {
+    p->total = (unsigned long long)(ssize - moov_size) + mtotal;
+    long pos = 0;
+    while (pos < ssize) {
         nt_box_t b;
-        int rc = nt_mp4_box_file(sfd, ssize, p, &b);
+        int rc = nt_mp4_box_file(sfd, ssize, pos, &b);
         if (rc <= 0) {
             ret = rc < 0 ? nt_errcode() : NT_EFORMAT;
             goto done;
@@ -817,19 +859,34 @@ static int nt_write_m4a(const nt_job_t *j) {
                 (ablen && !nt_mp4_text(dfd, nt_m4a_alb, j->album, ablen)) ||
                 (lyr_len && !nt_mp4_text(dfd, nt_m4a_lyr, lyrics, lyr_len)) ||
                 (yr_len && !nt_mp4_text(dfd, nt_m4a_day, yr, yr_len)) ||
-                (j->track && !nt_mp4_pair(dfd, "trkn", j->track)) || (j->disc && !nt_mp4_pair(dfd, "disk", j->disc)) ||
-                (cfd >= 0 && (!nt_mp4_head(dfd, "covr", 16ull + (unsigned long long)csize, 0) ||
-                              !nt_mp4_data(dfd, 13, (unsigned long long)csize) || !nt_copy_fd(cfd, dfd, csize, buf)))) {
+                (j->track && !nt_mp4_pair(dfd, "trkn", j->track)) || (j->disc && !nt_mp4_pair(dfd, "disk", j->disc))) {
                 ret = nt_errcode();
                 goto done;
             }
+            if (cfd >= 0) {
+                if (!nt_mp4_head(dfd, "covr", 16ull + (unsigned long long)csize, 0) ||
+                    !nt_mp4_data(dfd, 13, (unsigned long long)csize)) {
+                    ret = nt_errcode();
+                    goto done;
+                }
+                int cr = nt_copy_fd(cfd, dfd, csize, buf, p);
+                if (cr) {
+                    ret = nt_copy_status(cr);
+                    goto done;
+                }
+            }
         } else {
-            if (lseek(sfd, b.off, 0) != b.off || !nt_copy_fd(sfd, dfd, b.size, buf)) {
+            if (lseek(sfd, b.off, 0) != b.off) {
                 ret = nt_errcode();
+                goto done;
+            }
+            int cr = nt_copy_fd(sfd, dfd, b.size, buf, p);
+            if (cr) {
+                ret = nt_copy_status(cr);
                 goto done;
             }
         }
-        p = b.off + b.size;
+        pos = b.off + b.size;
     }
     if (fsync(dfd) != 0) {
         ret = nt_errcode();
@@ -852,7 +909,7 @@ done:
     return ret;
 }
 
-static int nt_write_mp3(const nt_job_t *j) {
+static int nt_write_mp3(const nt_job_t *j, nt_progress_t *p) {
     int ret = NT_OK, sfd = -1, dfd = -1, cfd = -1;
     unsigned char *buf = (unsigned char *)0;
     long ssize = 0, audio_at = 0, csize = 0;
@@ -935,6 +992,7 @@ static int nt_write_mp3(const nt_job_t *j) {
         ret = nt_errcode();
         goto done;
     }
+    p->total = 10ull + tag + (audio_at < ssize ? (unsigned long long)(ssize - audio_at) : 0ull);
 
     unsigned char th[10] = {'I', 'D', '3', 4, 0, 0, 0, 0, 0, 0};
     nt_syncsafe(th + 6, (unsigned)tag);
@@ -951,13 +1009,25 @@ static int nt_write_mp3(const nt_job_t *j) {
         ret = nt_errcode();
         goto done;
     }
-    if (cfd >= 0 && (!nt_apic_head(dfd, csize) || !nt_copy_fd(cfd, dfd, csize, buf))) {
-        ret = nt_errcode();
-        goto done;
+    if (cfd >= 0) {
+        if (!nt_apic_head(dfd, csize)) {
+            ret = nt_errcode();
+            goto done;
+        }
+        int cr = nt_copy_fd(cfd, dfd, csize, buf, p);
+        if (cr) {
+            ret = nt_copy_status(cr);
+            goto done;
+        }
     }
     if (audio_at < ssize) {
-        if (lseek(sfd, audio_at, 0) != audio_at || !nt_copy_fd(sfd, dfd, ssize - audio_at, buf)) {
+        if (lseek(sfd, audio_at, 0) != audio_at) {
             ret = nt_errcode();
+            goto done;
+        }
+        int cr = nt_copy_fd(sfd, dfd, ssize - audio_at, buf, p);
+        if (cr) {
+            ret = nt_copy_status(cr);
             goto done;
         }
     }
@@ -981,10 +1051,19 @@ done:
     return ret;
 }
 
-int nt_write(const nt_job_t *j) {
+int nt_write_step(const nt_job_t *j, int (*step)(void *ctx, unsigned long long done, unsigned long long total),
+                  void *ctx) {
     if (!j || !j->src || !j->dst) return NT_EFORMAT;
-    if (j->type == 1) return nt_write_mp3(j);
-    if (j->type == 2) return nt_write_flac(j);
-    if (j->type == 3) return nt_write_m4a(j);
+    nt_progress_t p;
+    memset(&p, 0, sizeof p);
+    p.step = step;
+    p.ctx = ctx;
+    if (j->type == 1) return nt_write_mp3(j, &p);
+    if (j->type == 2) return nt_write_flac(j, &p);
+    if (j->type == 3) return nt_write_m4a(j, &p);
     return NT_EFORMAT;
+}
+
+int nt_write(const nt_job_t *j) {
+    return nt_write_step(j, (int (*)(void *, unsigned long long, unsigned long long))0, (void *)0);
 }

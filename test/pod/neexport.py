@@ -276,6 +276,63 @@ def tag_tests(ctx):
     r = s32(m.call(PSYMS['nt_write'], a0=job, count=2_000_000))
     expect(r == -2 and NT_DST not in m.fs, 'a failed M4A write removes dst and returns NT_EIO')
 
+    # nt_write_step: 64 KiB progress callback and mid-audio cancellation removes dst
+    class StepM(Machine):
+        def __init__(self):
+            super().__init__()
+            self.cb = self.alloc(4)
+            self.steps, self.abort_at = [], None
+            self.handlers[self.cb] = 'nt_step'
+
+        def _hook(self, u, address, size, _):
+            if address == self.cb:
+                a0, a2, a3, sp = (u.reg_read(r) for r in (UC_MIPS_REG_A0, UC_MIPS_REG_A2, UC_MIPS_REG_A3, UC_MIPS_REG_SP))
+                done = a2 | (a3 << 32)
+                total = self.word(sp + 16) | (self.word(sp + 20) << 32)
+                self.steps.append((a0, done, total))
+                ret = 1 if self.abort_at is not None and len(self.steps) >= self.abort_at else 0
+                u.reg_write(UC_MIPS_REG_V0, ret)
+                u.reg_write(UC_MIPS_REG_PC, u.reg_read(UC_MIPS_REG_RA))
+                return
+            return super()._hook(u, address, size, _)
+
+    ms = StepM()
+    big_audio = b'\xff\xfb' + b'A' * (3 * 65536 + 1234)
+    ms.fs[NT_SRC] = b'ID3\x03\x00\x00\x00\x00\x00\x00' + big_audio
+    job = _nt_job(ms, NT_SRC, NT_DST, 'mp3', title='Big')
+    ms.abort_at = 2
+    r = s32(ms.call(PSYMS['nt_write_step'], a0=job, a1=ms.cb, a2=0x1234, count=4_000_000))
+    expect(r == -4 and NT_DST not in ms.fs and len(ms.steps) == 2
+           and all(c[0] == 0x1234 for c in ms.steps)
+           and [c[1] for c in ms.steps] == [65536, 131072]
+           and ms.steps[0][2] == ms.steps[1][2] > 131072,
+           f'nt_write_step reports 64 KiB audio chunks and aborts mid-copy with NT_ECANCEL, removing dst ({ms.steps})')
+    ms.abort_at = None
+    ms.steps.clear()
+    r = s32(ms.call(PSYMS['nt_write_step'], a0=job, a1=ms.cb, a2=0x1234, count=8_000_000))
+    expect(r == 0 and NT_DST in ms.fs and len(ms.steps) == 4
+           and ms.steps[-1][1] == len(big_audio) and ms.steps[-1][2] == len(big_audio) + 10 + 14
+           and ms.fs[NT_DST].endswith(big_audio),
+           f'nt_write_step with a continuing callback writes the whole file and reports progress ({len(ms.steps)}, {ms.steps[-1:]})')
+
+    # FLAC mid-metadata/audio cancellation and M4A callback wiring
+    ms = StepM()
+    flac_big = b'fLaC' + bytes([0x80, 0, 0, 34]) + bytes(34) + b'\xff\xf8' + b'F' * (2 * 65536 + 77)
+    ms.fs[NT_SRC] = flac_big
+    job = _nt_job(ms, NT_SRC, NT_DST, 'flac', title='Big')
+    ms.abort_at = 2
+    r = s32(ms.call(PSYMS['nt_write_step'], a0=job, a1=ms.cb, a2=0, count=4_000_000))
+    expect(r == -4 and NT_DST not in ms.fs and len(ms.steps) == 2
+           and ms.steps[0][1] == 34 and ms.steps[1][1] == 34 + 65536,
+           f'FLAC nt_write_step aborts at a chunk boundary after the metadata copy ({ms.steps})')
+    ms = StepM()
+    ms.fs[NT_SRC] = _mp4_fixture(True)[0]
+    job = _nt_job(ms, NT_SRC, NT_DST, 'm4a', title='Song')
+    ms.abort_at = 1
+    r = s32(ms.call(PSYMS['nt_write_step'], a0=job, a1=ms.cb, a2=0, count=4_000_000))
+    expect(r == -4 and NT_DST not in ms.fs and len(ms.steps) == 1 and ms.steps[0][1] > 0,
+           f'M4A nt_write_step calls the step callback and removes dst on cancel ({ms.steps})')
+
 
 def protect_tests(ctx):
     """Export protection set (ne_cache_export_protect/clear) merges with playback protection during cache eviction."""
@@ -1222,31 +1279,30 @@ def flow_tests(ctx):
            and f'{root}/Missing Artist/Missing Album 2/Still Cached.mp3' in m.fs and no_tmp(m),
            'the remaining song still completes and the missing one writes nothing')
 
-    # 6. Rename failure before the audio commit cleans temps, keeps cache; retry fails File exists.
+    # 6. Rename failure before the audio commit rolls back created sidecars and temps; retry succeeds.
     art51 = 'https://p1.music.126.net/export-51.jpg'
-    m = make_m([{'id': '51', 'type': 'mp3', 'data': MP3_SRC, 'title': 'Crash Song', 'artist': 'Crash Artist',
-                 'album': 'Crash Album', 'art': art51}],
+    m = make_m([{'id': '51', 'type': 'mp3', 'data': MP3_SRC, 'title': 'Rename Fail', 'artist': 'Rename Artist',
+                 'album': 'Rename Album', 'art': art51}],
                details={'51': {'rc': 0, 'code': 500, 'body': b''}},
-               cached_covers={art51: COVER}, cached_lyrics={'51': '[00:01.00]Crash'})
-    p51 = f'{root}/Crash Artist/Crash Album/Crash Song.mp3'
+               cached_covers={art51: COVER}, cached_lyrics={'51': '[00:01.00]Rename'})
+    p51 = f'{root}/Rename Artist/Rename Album/Rename Fail.mp3'
     l51 = lrc_of(p51)
     c51 = p51.rsplit('/', 1)[0] + '/cover.jpg'
     m.fail.add(('rename', p51))
-    arm(m, ['51']); ok, cb = begin(m); expect(ok == 1 and cb is not None, 'crash-retry session starts'); run(m, cb)
+    arm(m, ['51']); ok, cb = begin(m); expect(ok == 1 and cb is not None, 'rename-retry session starts'); run(m, cb)
     expect(row(m, 0)['state'] == 3 and row(m, 0)['err'] == XE_IO
-           and cache_path('51', 'mp3') in m.fs and p51 not in m.fs and l51 in m.fs and c51 in m.fs
+           and cache_path('51', 'mp3') in m.fs and p51 not in m.fs and l51 not in m.fs and c51 not in m.fs
            and no_tmp(m),
-           'audio rename failure removes temps, keeps committed sidecars and keeps the cache')
+           'audio rename failure removes temps and rolls back the .lrc/cover it created, keeping the cache')
     m.call(PSYMS['ne_export_close'], count=1_000_000)
     m.fail.discard(('rename', p51))
     arm2 = arm(m, ['51']); ok, cb = begin(m)
-    expect(arm2 == 1 and ok == 1 and cb is not None, 'crash retry session starts')
+    expect(arm2 == 1 and ok == 1 and cb is not None, 'rename retry session starts')
     if cb is not None:
         run(m, cb)
-    expect(row(m, 0)['state'] == 3 and row(m, 0)['err'] == XE_EXISTS
-           and err_key(m, row(m, 0)['err']) == 'File exists'
-           and cache_path('51', 'mp3') in m.fs and p51 not in m.fs and l51 in m.fs and c51 in m.fs and no_tmp(m),
-           'retrying after the interrupted commit safely fails File exists with the cache still present')
+    expect(row(m, 0)['state'] == 2 and p51 in m.fs and l51 in m.fs and c51 in m.fs
+           and cache_path('51', 'mp3') not in m.fs and no_tmp(m),
+           'retrying after a rolled-back rename failure succeeds and writes the full song')
 
     # 7. Cancel mid-worker: completed first song stays moved, current second stays cached with no temps.
     art61 = 'https://p1.music.126.net/export-61.jpg'
@@ -1261,17 +1317,30 @@ def flow_tests(ctx):
     p62 = f'{root}/Cancel Artist/Album 62/Second Kept.mp3'
     l62 = lrc_of(p62)
     c62 = p62.rsplit('/', 1)[0] + '/cover.jpg'
-    hit = []
-    m.on_fsync = (lambda p: (m.nested(PSYMS['ne_export_cancel']), hit.append(p))[1]
-                  if p == p62 + '.m1tmp' and not hit else None)
+    # Cancel from inside the first audio chunk write of the second song, so nt_write_step's step callback aborts.
+    orig_hook = m._hook
+    cancel_state = {'hit': False, 'writes': 0}
+    audio62_tmp = p62 + '.m1tmp'
+
+    def cancel_write_hook(u, address, size, _):
+        if m.handlers.get(address) == 'write' and not cancel_state['hit']:
+            fdinfo = m.fds.get(u.reg_read(UC_MIPS_REG_A0))
+            if fdinfo and fdinfo[0] == audio62_tmp:
+                cancel_state['writes'] += 1
+                cancel_state['hit'] = True
+                m.nested(PSYMS['ne_export_cancel'])
+        return orig_hook(u, address, size, _)
+
+    m._hook = cancel_write_hook
     arm(m, ['61', '62']); ok, cb = begin(m); expect(ok == 1 and cb is not None, 'cancel session starts'); run(m, cb)
-    m.on_fsync = None
-    expect(hit and row(m, 0)['state'] == 2 and p61 in m.fs and cache_path('61', 'flac') not in m.fs
+    m._hook = orig_hook
+    expect(cancel_state['hit'] and cancel_state['writes'] == 1
+           and row(m, 0)['state'] == 2 and p61 in m.fs and cache_path('61', 'flac') not in m.fs
            and row(m, 1)['state'] == 0 and p62 not in m.fs and l62 not in m.fs and c62 not in m.fs
            and cache_path('62', 'mp3') in m.fs
            and m.call(PSYMS['ne_cache_lookup'], a0=m.cstr('62'), a1=0, count=2_000_000) == 1
            and active(m) == 0 and no_tmp(m),
-           f'cancel mid second song keeps first removed and second cached, with no temps or sidecars ({row(m, 1)}, {hit})')
+           f'cancel during the second audio copy keeps first removed and second cached, with no temps or sidecars ({row(m, 1)}, {cancel_state})')
 
     # 8. Export timer is independent of the NetEase page timer.
     art71 = 'https://p1.music.126.net/export-71.jpg'
