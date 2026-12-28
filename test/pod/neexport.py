@@ -1,5 +1,6 @@
 """NetEase cache export (patch/neexport.c, patch/netag.c; docs/modules/neexport.md): container tag writing,
 sanitized paths, background move worker, selection UI and API detail/lyric fetching."""
+import json
 import struct
 from harness import *   # noqa: F401,F403  (test/patch.py initialises the harness before loading a module)
 
@@ -343,4 +344,198 @@ def protect_tests(ctx):
            f'after ne_cache_export_clear the next request evicts 102 ({r}, {cap})')
 
 
-SECTIONS = [tag_tests, protect_tests]
+K_LYRIC, K_DETAIL, K_ALBUM_META, K_XLYRIC = 12, 18, 19, 20
+META_OFF = 284   # sizeof the fields before meta in ne_result_t
+
+
+def _meta_result(m, kind, gen):
+    """ne_api_take_match into a ne_result_t buffer, decode the inline ne_meta_t and free the result."""
+    NE = sibling('netease')
+    out = m.alloc(NE.RES_SIZE)
+    m.u.mem_write(out, bytes(NE.RES_SIZE))
+    if m.call(PSYMS['ne_api_take_match'], a0=kind, a1=gen, a2=out, count=5_000_000) != 1:
+        return None
+    raw = bytes(m.u.mem_read(out, NE.RES_SIZE))
+
+    def text(off, n): return raw[off:off + n].split(b'\0', 1)[0].decode('utf-8', 'replace')
+
+    def num(off): return struct.unpack_from('<I', raw, off)[0]
+
+    meta = {'title': text(META_OFF, 128), 'artist': text(META_OFF + 128, 256),
+            'album': text(META_OFF + 384, 128), 'album_artist': text(META_OFF + 512, 128),
+            'album_id': text(META_OFF + 640, 32), 'cover_url': text(META_OFF + 672, 256),
+            'track': num(META_OFF + 928), 'disc': num(META_OFF + 932), 'year': num(META_OFF + 936)}
+    res = {'kind': s32(num(0)), 'gen': num(4), 'code': s32(num(8)), 'song_id': text(240, 32), 'meta': meta}
+    m.call(PSYMS['ne_result_free'], a0=out, count=2_000_000)
+    res['freed'] = m.word(out + 276) == 0 and m.word(out + 280) == 0
+    return res
+
+
+def api_export_tests(ctx):
+    """NetEase song/album detail and explicit lyric API jobs (patch/neparse.c, patch/neapi.c)."""
+    expect = ctx.expect
+    NE = sibling('netease')
+    JAR = 'MUSIC_U=token; __csrf=csrf'
+    EMPTY_META = {'title': '', 'artist': '', 'album': '', 'album_artist': '', 'album_id': '', 'cover_url': '',
+                  'track': 0, 'disc': 0, 'year': 0}
+
+    def body(x):
+        return {'rc': 0, 'code': 200, 'body': json.dumps(x, ensure_ascii=False).encode()}
+
+    def work(m):
+        expect(m.thread is not None, 'queueing the job starts the worker')
+        m.call(m.thread[0], a0=m.thread[1], count=1 << 30)
+
+    # /api/v3/song/detail: one-id c form, matching songs[] entry parsed into ne_meta_t
+    songs = [{'id': 77, 'name': '歌', 'ar': [{'name': 'A'}, {'name': 'B'}],
+              'al': {'id': 55, 'name': 'Album', 'picUrl': 'https://p1.music.126.net/c'},
+              'dt': 1000, 'no': 4, 'publishTime': 1577836800000}]
+    m = NE.api_m([body({'code': 200, 'songs': songs})], jar=JAR)
+    rr = s32(m.call(PSYMS['ne_api_song_detail'], a0=m.cstr('77'), a1=9, count=2_000_000))
+    expect(rr == NE.NE_OK, f'song detail command queues ({rr})')
+    work(m)
+    res = _meta_result(m, K_DETAIL, 9)
+    expect(res is not None and res['kind'] == K_DETAIL and res['gen'] == 9 and res['code'] == NE.NE_OK
+           and res['song_id'] == '77' and res['freed']
+           and res['meta'] == {'title': '歌', 'artist': 'A, B', 'album': 'Album', 'album_artist': '',
+                               'album_id': '55', 'cover_url': 'https://p1.music.126.net/c',
+                               'track': 4, 'disc': 0, 'year': 2020},
+           f'song detail meta carries title/artists/album/album id/cover/track/year ({res})')
+    req = m.site.reqs[0]
+    expect(req['url'] == 'https://interface.music.163.com/api/v3/song/detail'
+           and json.loads(NE.form_dict(req)['c']) == [{'id': 77}],
+           f'song detail POSTs one id in the song-detail c form ({req["url"]}, {req["form"]})')
+
+    # picks the matching songs[] entry (not just songs[0])
+    reordered = [dict(songs[0], id=88, name='Other'), songs[0]]
+    m = NE.api_m([body({'code': 200, 'songs': reordered})], jar=JAR)
+    m.call(PSYMS['ne_api_song_detail'], a0=m.cstr('77'), a1=10, count=2_000_000)
+    work(m)
+    res = _meta_result(m, K_DETAIL, 10)
+    expect(res is not None and res['meta']['title'] == '歌' and res['meta']['album_id'] == '55',
+           f'song detail uses the entry matching the requested id ({res})')
+
+    # /api/v1/album/<id>: album artist/year plus matching song track/disc
+    album_payload = {'code': 200, 'album': {'id': 55, 'artist': {'name': 'Album Artist'}, 'publishTime': 1577836800000},
+                     'songs': [{'id': 77, 'no': 4}]}
+    m = NE.api_m([body(album_payload)], jar=JAR)
+    rr = s32(m.call(PSYMS['ne_api_album_detail'], a0=m.cstr('55'), a1=m.cstr('77'), a2=11, count=2_000_000))
+    expect(rr == NE.NE_OK, f'album detail command queues ({rr})')
+    work(m)
+    res = _meta_result(m, K_ALBUM_META, 11)
+    expect(res is not None and res['kind'] == K_ALBUM_META and res['gen'] == 11 and res['code'] == NE.NE_OK
+           and res['song_id'] == '77' and res['freed']
+           and res['meta']['album_artist'] == 'Album Artist' and res['meta']['album_id'] == '55'
+           and res['meta']['track'] == 4 and res['meta']['disc'] == 0 and res['meta']['year'] == 2020,
+           f'album meta fills album artist/track/disc/year and album id ({res})')
+    req = m.site.reqs[0]
+    expect(req['url'] == 'https://interface.music.163.com/api/v1/album/55' and req['form'] == [] and req['body'] == b'',
+           f'album detail POSTs an empty form to /api/v1/album/<id> ({req["url"]}, {req["body"]})')
+
+    # matching song in songs[], cd string as disc, multiple album artists joined like song artists
+    album2 = {'code': 200, 'album': {'id': 56, 'artists': [{'name': 'One'}, {'name': 'Two'}], 'publishTime': 1609459200000},
+              'songs': [{'id': 78, 'no': 1, 'cd': '1'}, {'id': 79, 'no': 2, 'cd': '02'}]}
+    m = NE.api_m([body(album2)], jar=JAR)
+    m.call(PSYMS['ne_api_album_detail'], a0=m.cstr('56'), a1=m.cstr('79'), a2=12, count=2_000_000)
+    work(m)
+    res = _meta_result(m, K_ALBUM_META, 12)
+    expect(res is not None and res['meta']['album_artist'] == 'One, Two' and res['meta']['track'] == 2
+           and res['meta']['disc'] == 2 and res['meta']['year'] == 2021,
+           f'album meta matches the requested song and parses cd as disc ({res})')
+
+    # explicit export lyric: reuses /api/song/lyric parse/cache, result kind NE_KIND_XLYRIC
+    lrc = '[00:01.00]Hi'
+    m = NE.api_m([body({'code': 200, 'lrc': {'lyric': lrc}})], jar=JAR)
+    rr = s32(m.call(PSYMS['ne_api_export_lyric'], a0=m.cstr('77'), a1=10, count=2_000_000))
+    expect(rr == NE.NE_OK, f'export lyric command queues ({rr})')
+    work(m)
+    res = _meta_result(m, K_XLYRIC, 10)
+    expect(res is not None and res['kind'] == K_XLYRIC and res['gen'] == 10 and res['code'] == NE.NE_OK
+           and res['song_id'] == '77' and res['freed']
+           and m.call(PSYMS['ne_lyric_cache_exists'], a0=m.cstr('77'), count=2_000_000) == 1,
+           f'export lyric returns NE_KIND_XLYRIC NE_OK, caches the LRC and keeps the song id ({res})')
+    req = m.site.reqs[0]
+    expect(req['url'] == 'https://interface.music.163.com/api/song/lyric'
+           and NE.form_dict(req) == {'id': '77', 'lv': '1', 'kv': '1', 'tv': '-1'},
+           f'export lyric reuses the /api/song/lyric form POST ({req["url"]}, {req["form"]})')
+    pth = m.alloc(96)
+    m.call(PSYMS['ne_lyric_cache_path'], a0=m.cstr('77'), a1=pth, a2=96, count=2_000_000)
+    expect(m.fs.get(m.read_cstr(pth)) == b'\xef\xbb\xbf' + lrc.encode(), 'export lyric caches the UTF-8 BOM LRC file')
+
+    m = NE.api_m([body({'code': 200, 'lrc': {'lyric': ''}})], jar=JAR)
+    rr = s32(m.call(PSYMS['ne_api_export_lyric'], a0=m.cstr('78'), a1=11, count=2_000_000))
+    work(m)
+    res = _meta_result(m, K_XLYRIC, 11)
+    expect(rr == NE.NE_OK and res is not None and res['kind'] == K_XLYRIC and res['gen'] == 11
+           and res['code'] == NE.NE_NOLYRICS and res['song_id'] == '78'
+           and m.call(PSYMS['ne_lyric_cache_exists'], a0=m.cstr('78'), count=2_000_000) == 0,
+           f'empty export lyric is NE_NOLYRICS without a cache file ({res})')
+
+    # queued playback lyrics and export lyrics never consume each other (kind-matched takes, either queue order)
+    lyric_ans = body({'code': 200, 'lrc': {'lyric': '[00:01.00]A'}})
+    m = NE.api_m([lyric_ans, lyric_ans], jar=JAR)
+    m.call(PSYMS['ne_api_export_lyric'], a0=m.cstr('81'), a1=20, count=2_000_000)
+    m.call(PSYMS['ne_api_lyric'], a0=m.cstr('82'), a1=21, count=2_000_000)
+    work(m)
+    r_l = _meta_result(m, K_LYRIC, 21)
+    r_x = _meta_result(m, K_XLYRIC, 20)
+    expect(r_l is not None and r_l['kind'] == K_LYRIC and r_l['song_id'] == '82' and r_l['code'] == NE.NE_OK
+           and r_x is not None and r_x['kind'] == K_XLYRIC and r_x['song_id'] == '81' and r_x['code'] == NE.NE_OK,
+           f'an export lyric result does not swallow a queued playback lyric ({r_l}, {r_x})')
+    m = NE.api_m([lyric_ans, lyric_ans], jar=JAR)
+    m.call(PSYMS['ne_api_lyric'], a0=m.cstr('82'), a1=21, count=2_000_000)
+    m.call(PSYMS['ne_api_export_lyric'], a0=m.cstr('81'), a1=20, count=2_000_000)
+    work(m)
+    x2 = _meta_result(m, K_XLYRIC, 20)
+    l2 = _meta_result(m, K_LYRIC, 21)
+    expect(x2 is not None and x2['kind'] == K_XLYRIC and x2['song_id'] == '81'
+           and l2 is not None and l2['kind'] == K_LYRIC and l2['song_id'] == '82',
+           f'a playback lyric result does not swallow a queued export lyric ({x2}, {l2})')
+
+    # failures and business errors return NE_ERR/NE_AUTH and leave the inline meta zeroed
+    for label, ans, want in (
+            ('song detail HTTP 500', {'rc': 0, 'code': 500, 'body': b''}, NE.NE_ERR),
+            ('song detail business 500', body({'code': 500, 'songs': songs}), NE.NE_ERR),
+            ('song detail malformed', body({'code': 200, 'songs': 'bad'}), NE.NE_ERR)):
+        m = NE.api_m([ans], jar=JAR)
+        rr = s32(m.call(PSYMS['ne_api_song_detail'], a0=m.cstr('77'), a1=9, count=2_000_000))
+        work(m)
+        res = _meta_result(m, K_DETAIL, 9)
+        expect(rr == NE.NE_OK and res is not None and res['kind'] == K_DETAIL and res['gen'] == 9
+               and res['code'] == want and res['meta'] == EMPTY_META,
+               f'{label}: code {want} with zeroed meta ({res})')
+
+    for label, ans in (('album HTTP 500', {'rc': 0, 'code': 500, 'body': b''}),
+                       ('album business 500', body({'code': 500, 'album': album_payload['album'],
+                                                    'songs': album_payload['songs']}))):
+        m = NE.api_m([ans], jar=JAR)
+        rr = s32(m.call(PSYMS['ne_api_album_detail'], a0=m.cstr('55'), a1=m.cstr('77'), a2=11, count=2_000_000))
+        work(m)
+        res = _meta_result(m, K_ALBUM_META, 11)
+        expect(rr == NE.NE_OK and res is not None and res['kind'] == K_ALBUM_META and res['code'] == NE.NE_ERR
+               and res['meta'] == EMPTY_META, f'{label}: NE_ERR with zeroed meta ({res})')
+
+    for label, ans, want in (
+            ('export lyric HTTP 500', {'rc': 0, 'code': 500, 'body': b''}, NE.NE_ERR),
+            ('export lyric auth 301', body({'code': 301, 'lrc': {'lyric': lrc}}), NE.NE_AUTH)):
+        m = NE.api_m([ans], jar=JAR)
+        rr = s32(m.call(PSYMS['ne_api_export_lyric'], a0=m.cstr('79'), a1=12, count=2_000_000))
+        work(m)
+        res = _meta_result(m, K_XLYRIC, 12)
+        expect(rr == NE.NE_OK and res is not None and res['kind'] == K_XLYRIC and res['code'] == want
+               and res['meta'] == EMPTY_META
+               and m.call(PSYMS['ne_lyric_cache_exists'], a0=m.cstr('79'), count=2_000_000) == 0,
+               f'{label}: code {want}, no cache file and zeroed meta ({res})')
+
+    # unsafe ids are refused before queueing/starting the worker
+    m = NE.api_m([], jar=JAR)
+    expect(s32(m.call(PSYMS['ne_api_song_detail'], a0=m.cstr('77/88'), a1=1, count=2_000_000)) == NE.NE_ERR
+           and s32(m.call(PSYMS['ne_api_album_detail'], a0=m.cstr('55/1'), a1=m.cstr('77'), a2=1, count=2_000_000)) == NE.NE_ERR
+           and s32(m.call(PSYMS['ne_api_album_detail'], a0=m.cstr('55'), a1=m.cstr('7 7'), a2=1, count=2_000_000)) == NE.NE_ERR
+           and s32(m.call(PSYMS['ne_api_album_detail'], a0=m.cstr('55'), a1=0, a2=1, count=2_000_000)) == NE.NE_ERR
+           and s32(m.call(PSYMS['ne_api_export_lyric'], a0=m.cstr('x' * 32), a1=1, count=2_000_000)) == NE.NE_ERR
+           and m.thread is None and not m.site.reqs,
+           'invalid song/album ids are refused before queueing')
+
+
+SECTIONS = [tag_tests, protect_tests, api_export_tests]

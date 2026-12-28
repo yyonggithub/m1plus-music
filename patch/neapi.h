@@ -29,7 +29,10 @@ enum {
     NE_KIND_ALBUM_SUB,
     NE_KIND_ALBUM_UNSUB,
     NE_KIND_LIKES,
-    NE_KIND_PLAYLIST_EDIT
+    NE_KIND_PLAYLIST_EDIT,
+    NE_KIND_DETAIL,
+    NE_KIND_ALBUM_META,
+    NE_KIND_XLYRIC
 };
 
 typedef struct {
@@ -48,6 +51,7 @@ typedef struct {
     int next_offset; /* paged row scopes: the offset of the next page */
     unsigned long long *likes; /* NE_KIND_LIKES: the account's liked song ids (allocated, freed with the result) */
     int nlikes;
+    ne_meta_t meta; /* NE_KIND_DETAIL / NE_KIND_ALBUM_META: song or album metadata */
 } ne_result_t;
 
 void ne_result_free(ne_result_t *r);
@@ -74,6 +78,12 @@ int ne_api_like(const char *id, int like, unsigned gen);
 int ne_api_likes(const char *uid, unsigned gen);
 int ne_api_scrobble(const char *id, unsigned gen);
 int ne_api_lyric(const char *id, unsigned gen);
+/* Fetch /api/v3/song/detail for one song id into result.meta (NE_KIND_DETAIL). */
+int ne_api_song_detail(const char *id, unsigned gen);
+/* Fetch /api/v1/album/<album_id> and fill track/disc/year/album_artist of result.meta for song_id (NE_KIND_ALBUM_META). */
+int ne_api_album_detail(const char *album_id, const char *song_id, unsigned gen);
+/* Fetch /api/song/lyric, parse it and write the cached LRC; the result is NE_KIND_XLYRIC (not playback NE_KIND_LYRIC). */
+int ne_api_export_lyric(const char *id, unsigned gen);
 int ne_api_take(ne_result_t *out);
 int ne_api_take_kind(int kind, ne_result_t *out); /* take the first result of one kind, leaving other results queued */
 int ne_api_take_match(

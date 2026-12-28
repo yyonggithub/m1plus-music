@@ -467,7 +467,7 @@ def format_tests(ctx):
 CA = '/etc/m1plus-cacert.pem'
 NE_COOKIE = '/mnt/mmc/.m1plus/netease-cookie'
 NE_IMPORT = '/mnt/mmc/.m1plus/netease-cookie-import.txt'
-RES_SIZE = 284
+RES_SIZE = 284 + 940   # 284 + sizeof(ne_meta_t)
 K_KEY, K_POLL, K_VERIFY, K_IMPORT, K_LOGOUT, K_ACCOUNT, K_ROWS, K_URLS, K_LIKE, K_SCROBBLE, K_ACCOUNT_LOGIN, K_LYRIC = 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12
 K_LIKES = 16
 NE_OK, NE_ERR, NE_NOWIFI, NE_NOCLOCK, NE_NOCERT, NE_CERT, NE_AUTH, NE_BLOCKED, NE_NOLYRICS = 0, 1, 2, 3, 4, 5, 6, 7, 8

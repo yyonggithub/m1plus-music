@@ -30,6 +30,7 @@ typedef struct {
     int offset;
     int nids;
     char id[512];
+    char song_id[NE_ID];
     char unikey[64];
     char ids[NE_BATCH][NE_ID];
 } ne_job_t;
@@ -1294,7 +1295,44 @@ static int ne_run_scrobble(ne_job_t *job, ne_result_t *res) {
     return err;
 }
 
-static int ne_run_lyric(ne_job_t *job, ne_result_t *res) {
+static int ne_run_song_detail(ne_job_t *job, ne_result_t *res) {
+    char ids[1][NE_ID];
+    ne_copy(ids[0], NE_ID, job->id, ne_strlen(job->id));
+    char form[512];
+    if (!ne_build_c_form((const char (*)[NE_ID])ids, 1, form, sizeof form)) return NE_ERR;
+    char *body = (char *)0;
+    unsigned len = 0;
+    int e = ne_fetch(job, "/api/v3/song/detail", form, (const char *)0, 1, (char *)0, 0, &body, &len);
+    if (e != NE_OK) return e;
+    int biz = ne_parse_login_code(body, len);
+    if (biz != -1 && biz != 200) {
+        free(body);
+        return ne_biz_error(biz);
+    }
+    int ok = ne_parse_song_meta(body, len, job->id, &res->meta);
+    free(body);
+    return ok ? NE_OK : NE_ERR;
+}
+
+static int ne_run_album_detail(ne_job_t *job, ne_result_t *res) {
+    char path[512];
+    if (!ne_id_path(path, sizeof path, "/api/v1/album/", job->id)) return NE_ERR;
+    char *body = (char *)0;
+    unsigned len = 0;
+    int e = ne_fetch(job, path, "", (const char *)0, 1, (char *)0, 0, &body, &len);
+    if (e != NE_OK) return e;
+    int biz = ne_parse_login_code(body, len);
+    if (biz != -1 && biz != 200) {
+        free(body);
+        return ne_biz_error(biz);
+    }
+    int ok = ne_parse_album_meta(body, len, job->song_id, &res->meta);
+    free(body);
+    return ok ? NE_OK : NE_ERR;
+}
+
+/* Fetch /api/song/lyric, parse its LRC and cache the file with a UTF-8 BOM; shared by playback and export requests. */
+static int ne_run_lyric_fetch(ne_job_t *job) {
     if (!job->id[0] || !m1_card_mounted()) return NE_ERR;
     char form[256];
     int first = 1;
@@ -1336,11 +1374,24 @@ static int ne_run_lyric(ne_job_t *job, ne_result_t *res) {
     return NE_OK;
 }
 
+static int ne_run_lyric(ne_job_t *job, ne_result_t *res) {
+    (void)res;
+    return ne_run_lyric_fetch(job);
+}
+
+static int ne_run_export_lyric(ne_job_t *job, ne_result_t *res) {
+    (void)res;
+    return ne_run_lyric_fetch(job);
+}
+
 static void ne_execute(const ne_job_t *job, ne_result_t *res) {
     memset(res, 0, sizeof *res);
     res->kind = job->kind;
     res->gen = job->gen;
-    if (job->kind == NE_KIND_LYRIC) ne_copy(res->song_id, sizeof res->song_id, job->id, ne_strlen(job->id));
+    if (job->kind == NE_KIND_LYRIC || job->kind == NE_KIND_XLYRIC || job->kind == NE_KIND_DETAIL)
+        ne_copy(res->song_id, sizeof res->song_id, job->id, ne_strlen(job->id));
+    else if (job->kind == NE_KIND_ALBUM_META)
+        ne_copy(res->song_id, sizeof res->song_id, job->song_id, ne_strlen(job->song_id));
     int e;
     switch (job->kind) {
     case NE_KIND_KEY:
@@ -1389,6 +1440,15 @@ static void ne_execute(const ne_job_t *job, ne_result_t *res) {
         break;
     case NE_KIND_PLAYLIST_EDIT:
         e = ne_run_playlist_edit((ne_job_t *)job, res);
+        break;
+    case NE_KIND_DETAIL:
+        e = ne_run_song_detail((ne_job_t *)job, res);
+        break;
+    case NE_KIND_ALBUM_META:
+        e = ne_run_album_detail((ne_job_t *)job, res);
+        break;
+    case NE_KIND_XLYRIC:
+        e = ne_run_export_lyric((ne_job_t *)job, res);
         break;
     default:
         e = NE_ERR;
@@ -1744,6 +1804,31 @@ int ne_api_lyric(const char *id, unsigned gen) {
     if (!ne_id_ok(id, NE_ID)) return NE_ERR;
     ne_job_t j;
     ne_make_job(&j, NE_KIND_LYRIC, gen);
+    ne_copy(j.id, sizeof j.id, id, ne_strlen(id));
+    return ne_enqueue(&j, 1);
+}
+
+int ne_api_song_detail(const char *id, unsigned gen) {
+    if (!ne_id_ok(id, NE_ID)) return NE_ERR;
+    ne_job_t j;
+    ne_make_job(&j, NE_KIND_DETAIL, gen);
+    ne_copy(j.id, sizeof j.id, id, ne_strlen(id));
+    return ne_enqueue(&j, 1);
+}
+
+int ne_api_album_detail(const char *album_id, const char *song_id, unsigned gen) {
+    if (!ne_id_ok(album_id, NE_ID) || !ne_id_ok(song_id, NE_ID)) return NE_ERR;
+    ne_job_t j;
+    ne_make_job(&j, NE_KIND_ALBUM_META, gen);
+    ne_copy(j.id, sizeof j.id, album_id, ne_strlen(album_id));
+    ne_copy(j.song_id, sizeof j.song_id, song_id, ne_strlen(song_id));
+    return ne_enqueue(&j, 1);
+}
+
+int ne_api_export_lyric(const char *id, unsigned gen) {
+    if (!ne_id_ok(id, NE_ID)) return NE_ERR;
+    ne_job_t j;
+    ne_make_job(&j, NE_KIND_XLYRIC, gen);
     ne_copy(j.id, sizeof j.id, id, ne_strlen(id));
     return ne_enqueue(&j, 1);
 }

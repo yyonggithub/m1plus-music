@@ -6,6 +6,7 @@
 #define NE_TITLE 128
 #define NE_SUB 128
 #define NE_ART 256
+#define NE_ARTISTS_MAX 256
 #define NE_URL_MAX 512
 #define NE_ROWS_MAX 1000
 #define NE_LIKES_SET_MAX 8192
@@ -51,6 +52,12 @@ typedef struct {
 } ne_rows_t;
 
 typedef struct {
+    char title[NE_TITLE], artist[NE_ARTISTS_MAX], album[NE_SUB], album_artist[NE_SUB], album_id[NE_ID],
+        cover_url[NE_ART];
+    unsigned track, disc, year;
+} ne_meta_t;
+
+typedef struct {
     char id[NE_ID], url[NE_URL_MAX], level[16], type[8];
     unsigned br, sr, size, expi_sec;
     unsigned char valid, trial;
@@ -82,6 +89,12 @@ int ne_parse_urls(const char *j, unsigned n, ne_url_t *out, int max);
 /* Parses the lrc.lyric string of /api/song/lyric into out (cap bytes, decoded, cut on a character boundary): its byte length (>0), 0 when no
  * lyric text is present (missing lrc or empty lyric), -1 when the answer is not usable. */
 int ne_parse_lyric(const char *j, unsigned n, char *out, unsigned cap);
+/* Parses the matching songs[] entry of /api/v3/song/detail (first when song_id is empty/NULL) into out (zeroed first): title, artists joined as
+ * the song rows do, album/album id/cover, track (no), disc (disc/cd) and release year from publishTime; 1 on success, 0 when absent/malformed. */
+int ne_parse_song_meta(const char *j, unsigned n, const char *song_id, ne_meta_t *out);
+/* Parses /api/v1/album/<id> into out (zeroed first): album id/name/cover/year and album artist (artist.name or artists[] joined), plus the
+ * matching songs[] entry's track (no) and disc (disc/cd); 1 when the album object exists, 0 otherwise. */
+int ne_parse_album_meta(const char *j, unsigned n, const char *song_id, ne_meta_t *out);
 
 /* Cookie jar helpers: jar is a NUL-terminated "KEY=VALUE; KEY2=VALUE2" string, cap bytes with its NUL.
  * ne_cookie_merge folds one Set-Cookie line's whitelisted cookie into jar (control bytes refused, overflow leaves jar unchanged); returns 1 when it changed the jar.

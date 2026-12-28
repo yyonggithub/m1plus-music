@@ -985,6 +985,94 @@ int ne_parse_lyric(const char *j, unsigned n, char *out, unsigned cap) {
     return i < len ? (int)len : 0;
 }
 
+static unsigned ne_meta_num(const char *o, unsigned ol, const char *key) {
+    long v = 0;
+    return ne_int(o, ol, key, &v) && v > 0 ? (unsigned)v : 0;
+}
+
+static void ne_meta_song(const char *o, unsigned ol, ne_meta_t *out) {
+    ne_str(o, ol, "name", out->title, sizeof out->title);
+    if (!out->title[0]) ne_str(o, ol, "title", out->title, sizeof out->title);
+    ne_artists(o, ol, out->artist, sizeof out->artist);
+    const char *al = 0;
+    unsigned al_len = 0;
+    if (ne_obj(o, ol, "al", &al, &al_len) || ne_obj(o, ol, "album", &al, &al_len)) {
+        ne_str(al, al_len, "name", out->album, sizeof out->album);
+        ne_id(al, al_len, "id", out->album_id, sizeof out->album_id);
+        ne_cover_url(al, al_len, "picUrl", out->cover_url, sizeof out->cover_url);
+    }
+    if (!out->album[0]) ne_str(o, ol, "album", out->album, sizeof out->album);
+    if (!out->cover_url[0]) ne_cover_url(o, ol, "coverUrl", out->cover_url, sizeof out->cover_url);
+    out->year = (unsigned)ne_release_year(o, ol);
+    if (!out->year && al) out->year = (unsigned)ne_release_year(al, al_len);
+    out->track = ne_meta_num(o, ol, "no");
+    if (!out->track) out->track = ne_meta_num(o, ol, "track");
+    out->disc = ne_meta_num(o, ol, "disc");
+    if (!out->disc) out->disc = ne_meta_num(o, ol, "cd");
+}
+
+int ne_parse_song_meta(const char *j, unsigned n, const char *song_id, ne_meta_t *out) {
+    if (!out) return 0;
+    memset(out, 0, sizeof *out);
+    if (!j) return 0;
+    const char *arr;
+    unsigned arr_len;
+    if (!ne_arr(j, n, "songs", &arr, &arr_len)) return 0;
+    unsigned at = 0;
+    const char *ev;
+    unsigned el;
+    while (pj_next(arr, arr_len, &at, &ev, &el)) {
+        if (!ev || !el || ev[0] != '{') continue;
+        if (song_id && song_id[0]) {
+            char id[NE_ID];
+            id[0] = 0;
+            if (!ne_id(ev, el, "id", id, sizeof id) || !ne_same(id, song_id)) continue;
+        }
+        ne_meta_song(ev, el, out);
+        return 1;
+    }
+    return 0;
+}
+
+int ne_parse_album_meta(const char *j, unsigned n, const char *song_id, ne_meta_t *out) {
+    if (!out) return 0;
+    memset(out, 0, sizeof *out);
+    if (!j) return 0;
+    const char *al;
+    unsigned al_len;
+    if (!ne_obj(j, n, "album", &al, &al_len)) return 0;
+    ne_id(al, al_len, "id", out->album_id, sizeof out->album_id);
+    ne_str(al, al_len, "name", out->album, sizeof out->album);
+    ne_cover_url(al, al_len, "picUrl", out->cover_url, sizeof out->cover_url);
+    out->year = (unsigned)ne_release_year(al, al_len);
+    const char *ar;
+    unsigned ar_len;
+    if (ne_obj(al, al_len, "artist", &ar, &ar_len))
+        ne_str(ar, ar_len, "name", out->album_artist, sizeof out->album_artist);
+    if (!out->album_artist[0]) ne_artists(al, al_len, out->album_artist, sizeof out->album_artist);
+    const char *arr;
+    unsigned arr_len;
+    if (ne_arr(j, n, "songs", &arr, &arr_len)) {
+        unsigned at = 0;
+        const char *ev;
+        unsigned el;
+        while (pj_next(arr, arr_len, &at, &ev, &el)) {
+            if (!ev || !el || ev[0] != '{') continue;
+            if (song_id && song_id[0]) {
+                char id[NE_ID];
+                id[0] = 0;
+                if (!ne_id(ev, el, "id", id, sizeof id) || !ne_same(id, song_id)) continue;
+            }
+            out->track = ne_meta_num(ev, el, "no");
+            if (!out->track) out->track = ne_meta_num(ev, el, "track");
+            out->disc = ne_meta_num(ev, el, "disc");
+            if (!out->disc) out->disc = ne_meta_num(ev, el, "cd");
+            break;
+        }
+    }
+    return 1;
+}
+
 /* --------------------------------------------------------------------------- cookie jar */
 
 static const char *const ne_cookie_keys[] = {"MUSIC_U",   "__csrf",    "MUSIC_A", "MUSIC_A_T",    "MUSIC_R_T",
