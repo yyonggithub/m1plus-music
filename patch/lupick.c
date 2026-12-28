@@ -17,6 +17,9 @@
  *   scan     the pill is stock's btn_startscan (0x4ad458): stop_player, a "char*" deque of the full paths, navigator_back (this page closes, so the dialog returns to Update Library), then
  *            navigator_to_with_context("dialog/scanmusic_dialog", {deque, 0, 1, 0}). Stock destroys the deque right after that call while the dialog's worker thread (scanSpecFolder, 0x4ea4d0) reads it; we keep
  *            it and lu_scan_finish (patch/libupdate.c) destroys it at the first finished tick, when the worker has returned.
+ *   move     lupick_open_move opens the same window as a single-folder destination picker: no Select All, circles, marks or covered state; a row tap enters a folder that holds one; the
+ *            title is still Choose Folders / the folder name; the pill reads Move Here, always live, and calls ne_export_begin(path), navigator_back and marks chosen. Destroying an unchosen move window
+ *            calls ne_export_disarm.
  */
 #include "offsets.inc"
 #include "stock.h"
@@ -28,6 +31,8 @@
 #include "i18n.h"
 #include "entries.h"
 #include "selmode.h"
+#include "lupick.h"
+#include "neexport.h"
 
 #define ROW POD_ROW_H
 #define LP_ASSET "m1plus_lupick"
@@ -74,7 +79,7 @@ static struct {
     unsigned char *sub; /* by row: 0 not probed, 1 holds a folder, 2 none */
     char *selp[LP_SELMAX];
     int nsel;
-    int press, down, title_on, noscroll;
+    int press, down, title_on, noscroll, move, chosen;
     m1_tap_t tap;
     unsigned probe_timer;
     void *pending; /* the deque of the scan being started (see lu_scan_finish) */
@@ -247,6 +252,7 @@ static int lp_select(const char *path) {
 /* 0 plain, 1 selected, 2 covered by a folder above (selected, dimmed, not toggleable) */
 static int lp_state(unsigned r) {
     char full[LP_PATH];
+    if (lp.move) return 0;
     if (!lp_child(r, full, sizeof full)) return 2;
     if (lp_covered(full)) return 2;
     return lp_find(full) >= 0;
@@ -324,16 +330,20 @@ static void lp_paint_rows(void *canvas) {
             az_fill(canvas, LP_CARD_X, y, y + ROW, LP_CARD_W, LP_PRESS_RGB);
     }
     for (r = r0; r <= r1; ++r) {
-        int y = lp_row_y(r) - off, st = lp_state((unsigned)r);
-        lp_blit(canvas, lp.mark[st != 0], SG_MARK, SG_MARK, LP_MARK_X, y + (ROW - SG_MARK) / 2);
-        if (st == 2) az_fill(canvas, LP_MARK_X, y + (ROW - SG_MARK) / 2, y + (ROW + SG_MARK) / 2, SG_MARK, LP_DIM_RGB);
+        int y = lp_row_y(r) - off;
+        if (!lp.move) {
+            int st = lp_state((unsigned)r);
+            lp_blit(canvas, lp.mark[st != 0], SG_MARK, SG_MARK, LP_MARK_X, y + (ROW - SG_MARK) / 2);
+            if (st == 2)
+                az_fill(canvas, LP_MARK_X, y + (ROW - SG_MARK) / 2, y + (ROW + SG_MARK) / 2, SG_MARK, LP_DIM_RGB);
+        }
         if (lp.sub && lp.sub[r] == 1)
             lp_blit(canvas, lp.chev, POD_CHEV_W, POD_CHEV_H, LIST_CHEV_X, y + (ROW - 1 - POD_CHEV_H) / 2);
         if (r < n - 1) az_fill(canvas, LP_TEXT_X, y + ROW - 1, y + ROW, LP_HAIR_END - LP_TEXT_X, CARD_HAIR);
     }
     for (r = r0; r <= r1; ++r) {
         int y = lp_row_y(r) - off;
-        widget_prepare_text_style(lp_state((unsigned)r) == 2 ? lp.st_dim : lp.st_title, canvas);
+        widget_prepare_text_style(!lp.move && lp_state((unsigned)r) == 2 ? lp.st_dim : lp.st_title, canvas);
         grid_text(canvas, lp_tile(r), 0, LP_TEXT_X, y + (ROW - LIST_TITLE_H) / 2, LP_TEXT_END - LP_TEXT_X, LIST_TITLE_H,
                   0);
     }
@@ -383,24 +393,30 @@ static void lp_selall_label(void) {
                          act != LP_SA_NONE); /* the style's disable state follows the enable flag, not sensitive */
 }
 
-/* The pill: "Scan N Folders", dimmed and inert with none. */
+/* The pill: "Scan N Folders", dimmed and inert with none; in move mode "Move Here", live (the card is mounted). */
 static void lp_pill(void) {
     char buf[96];
-    if (lp.nsel == 0)
-        snprintf(buf, sizeof buf, "%s", TR("Scan Folders"));
-    else if (lp.nsel == 1)
-        snprintf(buf, sizeof buf, "%s", TR("Scan 1 Folder"));
-    else
-        m1_fmt(buf, sizeof buf, TR("Scan %d Folders"), lp.nsel);
+    int on;
+    if (lp.move) {
+        snprintf(buf, sizeof buf, "%s", TR("Move Here"));
+        on = 1;
+    } else {
+        if (lp.nsel == 0)
+            snprintf(buf, sizeof buf, "%s", TR("Scan Folders"));
+        else if (lp.nsel == 1)
+            snprintf(buf, sizeof buf, "%s", TR("Scan 1 Folder"));
+        else
+            m1_fmt(buf, sizeof buf, TR("Scan %d Folders"), lp.nsel);
+        on = lp.nsel != 0;
+    }
     widget_set_text_utf8(lp.scan, buf);
-    widget_set_sensitive(lp.scan, lp.nsel != 0);
-    widget_set_prop_bool(lp.scan, "enable",
-                         lp.nsel != 0); /* the style's disable state follows the enable flag, not sensitive */
+    widget_set_sensitive(lp.scan, on);
+    widget_set_prop_bool(lp.scan, "enable", on); /* the style's disable state follows the enable flag, not sensitive */
 }
 
 static void lp_changed(void) {
     lp_pill();
-    lp_selall_label();
+    if (!lp.move) lp_selall_label();
     grid_sv_redraw(lp.sv);
 }
 
@@ -479,9 +495,14 @@ static void lp_enter(unsigned r) {
     lp_load(0);
 }
 
-/* A row's tap: the circle toggles; the rest opens a folder that holds one, else toggles. */
+/* A row's tap: in move mode it enters a folder that holds one, else nothing; otherwise the circle toggles, and the rest opens a folder that holds one, else toggles. */
 static void lp_tap(unsigned r, int x) {
     if (r >= lp.n || !lp.sub) return;
+    if (lp.move) {
+        if (!lp.sub[r]) lp_probe(r);
+        if (lp.sub[r] == 1) lp_enter(r);
+        return;
+    }
     if (x >= LP_MARK_ZONE) {
         if (!lp.sub[r]) lp_probe(r);
         if (lp.sub[r] == 1) {
@@ -562,7 +583,7 @@ static int lp_on_selall(void *ctx, void *e) {
     int pass, act, capped = 0, oom = 0;
     (void)ctx;
     (void)e;
-    if (!lp.view || !lp.n) return RET_OK;
+    if (lp.move || !lp.view || !lp.n) return RET_OK;
     act = lp_selall_action();
     if (act == LP_SA_ADD) {
         for (pass = 0; pass < 2 && !oom; pass++)
@@ -609,13 +630,19 @@ static int lp_on_back(void *ctx, void *e) {
     return RET_OK;
 }
 
-/* Stock's btn_startscan (0x4ad458). */
+/* Stock's btn_startscan (0x4ad458) in scan mode; in move mode Move Here begins the export into the current folder and closes the picker. */
 static int lp_on_scan(void *ctx, void *e) {
     char buf[0x400];
     int i, ctxw[4];
     void *dq;
     (void)ctx;
     (void)e;
+    if (lp.move) {
+        ne_export_begin(lp.path);
+        lp.chosen = 1;
+        navigator_back();
+        return RET_OK;
+    }
     if (!lp.nsel) return RET_OK;
     stop_player();
     dq = _create_deque("char*");
@@ -650,7 +677,7 @@ static int lp_on_scroll(void *ctx, void *e) {
 static int lp_on_bg(void *ctx, void *e) { return lp_on_abort(ctx, e); }
 
 static int lp_on_destroy(void *ctx, void *e) {
-    int i;
+    int i, disarm = lp.move && !lp.chosen;
     void *keep = lp.pending;
     (void)ctx;
     (void)e;
@@ -663,19 +690,22 @@ static int lp_on_destroy(void *ctx, void *e) {
     lp_free_level();
     memset(&lp, 0, sizeof lp);
     lp.pending = keep; /* (the dialog's worker may still read it) */
+    if (disarm) ne_export_disarm();
     return RET_OK;
 }
 
 /* ---------------------------------------------------------------------------------------------------------------------------------------- opening */
 
-/* Choose Folders: the picker, when the card is mounted (the caller checked). 0 once it is up, -1 when it could not open (the stock page is the caller's fallback), -2 when the asset is not ours. */
-int lupick_open(void) {
+/* Choose Folders in scan mode (move 0) or the single-folder move destination mode (move 1), when the card is mounted (the caller checked). 0 once it is up, -1 when it
+ * could not open (the stock page is the caller's fallback), -2 when the asset is not ours. */
+static int lp_open(int move) {
     if (lp.win) return -1;
     {
         void *keep = lp.pending;
         memset(&lp, 0, sizeof lp);
         lp.pending = keep;
     }
+    lp.move = move != 0;
     lp.win = window_open(LP_ASSET);
     if (!lp.win) return -1;
     widget_on(lp.win, EVT_DESTROY, lp_on_destroy, (void *)0);
@@ -696,6 +726,7 @@ int lupick_open(void) {
         navigator_back(); /* an asset that is not ours */
         return -2;
     }
+    if (lp.move) m1_show(lp.selall, 0);
     if (!m1_make_marks(lp.win, lp.mark)) {
         navigator_back();
         return -2;
@@ -715,3 +746,9 @@ int lupick_open(void) {
     lp_load(0);
     return 0;
 }
+
+/* Update Library > Choose Folders: the multi-select scan picker. */
+int lupick_open(void) { return lp_open(0); }
+
+/* Single-folder move destination picker: the same window in move mode (patch/neexport.c). */
+int lupick_open_move(void) { return lp_open(1); }

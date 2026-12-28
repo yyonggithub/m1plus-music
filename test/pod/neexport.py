@@ -538,4 +538,137 @@ def api_export_tests(ctx):
            'invalid song/album ids are refused before queueing')
 
 
-SECTIONS = [tag_tests, protect_tests, api_export_tests]
+def move_picker_tests(ctx):
+    """Single-folder move destination mode of the folder picker (lupick_open_move): no selection UI, row taps only
+    enter folders, Move Here starts the export with the current full path, Back/disarm cancel without starting it."""
+    expect = ctx.expect
+    import pod_i18n
+    LU = sibling('libupdate')
+
+    class MovePM(LU.PM):
+        """The picker's machine with PageMachine-style traps for ne_export_begin/ne_export_disarm."""
+        def __init__(self):
+            super().__init__()
+            self.traps, self.trap_log = {}, []
+
+        def _hook(self, u, address, size, _):
+            if address in self.traps:
+                a0 = u.reg_read(UC_MIPS_REG_A0)
+                self.trap_log.append((self.traps[address], a0) + tuple(u.reg_read(r) for r in (UC_MIPS_REG_A1, UC_MIPS_REG_A2, UC_MIPS_REG_A3)))
+                self.calls.append((self.traps[address], a0))
+                u.reg_write(UC_MIPS_REG_V0, 0)
+                u.reg_write(UC_MIPS_REG_PC, u.reg_read(UC_MIPS_REG_RA))
+                return
+            return super()._hook(u, address, size, _)
+
+    def move_picker(card=None):
+        m = MovePM()
+        m.mtimes, m.statx_paths, m.copy_queue = {}, [], True
+        m.window, m.load_image = 0x20001000, 0
+        m.layer, m.path, m.offs, m.shown = 0, '', [], []
+        m.listing = {k: list(v) for k, v in (card or LU.CARD).items()}
+        for w in LU.LP_WIDGETS:
+            Machine.widget(m, w)
+        m.canvas = m.alloc(0x80)
+        m.oy_canvas = m.canvas
+        m.images = {'unselect': (26, 26, struct.pack('<I', 0xff111111) * 676),
+                    'selected': (26, 26, struct.pack('<I', 0xff2222ee) * 676)}
+        win, lv, sv, view = m.alloc(0x80), m.alloc(0x80), m.alloc(0x180), m.widgets['view_grid']
+        m.u.mem_write(sv, bytes(0x180))
+        for w, y, h, parent in ((win, 30, 450, 0), (lv, 50, LU.VIEW_H, win), (sv, 0, LU.VIEW_H, lv)):
+            for off, v in ((4, y), (8, 320), (0xc, h), (0x44, parent)):
+                m.setword(w + off, v)
+        m.setword(sv + 8, 310)
+        m.widgets['lupick_scrollview'] = sv
+        for off, v in ((4, 0), (8, 320), (0xc, LU.VIEW_H), (0x44, sv)):
+            m.setword(view + off, v)
+        m.setword(m.widgets['label_title'] + 8, 156)
+        m.mem_geometry, m.live_scroll = True, frozenset({sv})
+        m.sv, m.view = sv, view
+        m.traps[PSYMS['ne_export_begin']] = 'begin'
+        m.traps[PSYMS['ne_export_disarm']] = 'disarm'
+        m.handlers[PSYMS['ne_export_begin']] = 'begin'
+        m.handlers[PSYMS['ne_export_disarm']] = 'disarm'
+        m.call(PSYMS['lupick_open_move'], count=900000000)
+        return m
+
+    def traps(m, name):
+        return [c for c in m.trap_log if c[0] == name]
+
+    def destroy(m):
+        m.calls.clear()
+        m.fire(O['EVT_DESTROY'])
+
+    expect('Move Here' in pod_i18n.TEXT and all(pod_i18n.TEXT['Move Here'][loc] for loc in pod_i18n.LOCALES),
+           'Move Here is translated in all 13 languages')
+
+    # opening move mode: the same picker window/listing, Select All hidden and inert, Move Here always live, no marks/covered styles
+    m = move_picker()
+    expect(('window_open', 'm1plus_lupick') in m.calls, 'lupick_open_move opens the same m1plus_lupick window')
+    expect(m.wtext.get(m.widgets['label_title']) == 'Choose Folders', 'the root title stays Choose Folders in move mode')
+    rows, chev = LU.lp_sweep(m, len(LU.ROOT_ORDER))
+    expect(rows == LU.ROOT_ORDER and chev == [LU.ROOT_ORDER.index(n) for n in ('Albums', 'Android', 'Classical', 'Hi-Res', 'Linked', 'Weird')],
+           f'the move picker lists the root folders in the same order with the same chevrons ({rows})')
+    expect(vis(m, 'btn_selall') == (0, 0), f'Select All is hidden and insensitive in move mode ({vis(m, "btn_selall")})')
+    expect(LU.pill(m) == ('Move Here', 1) and m.props.get((m.widgets['lp_scan'], 'enable'), 1) == 1,
+           f'the pill reads Move Here and is enabled ({LU.pill(m)})')
+    blits, texts, fills = LU.lp_paint(m)
+    styles = [s for (_t, _r), s in texts]
+    expect('label_row_title' in styles and 'label_row_dim' not in styles and 'label_cap' in styles
+           and not any(isinstance(b[2], (tuple, list)) and (b[2][2], b[2][3]) == (26, 26) for b in blits),
+           f'move mode paints title-styled rows, no dimmed rows and no select circles ({styles})')
+    LU.lp_click(m, 'btn_selall')
+    expect(m.wtext.get(m.widgets['label_title']) == 'Choose Folders' and LU.pill(m) == ('Move Here', 1) and not traps(m, 'begin'),
+           'Select All does nothing in move mode')
+
+    # row taps: a folder with subfolders enters (even in the old circle zone); a folder with none does nothing
+    ix = LU.ROOT_ORDER.index
+    m.trap_log.clear()
+    LU.lp_tap(m, ix('Downloads'), 150)
+    expect(m.wtext.get(m.widgets['label_title']) == 'Choose Folders' and not traps(m, 'begin') and not traps(m, 'disarm'),
+           'a tap on a folder without subfolders does nothing in move mode')
+    LU.lp_tap(m, ix('Hi-Res'), 150)
+    expect(m.wtext.get(m.widgets['label_title']) == 'Hi-Res'
+           and LU.lp_sweep(m, 4)[0] == ['DSD', 'FLAC 24-96', 'FLAC 24-192', 'MQA'] and not traps(m, 'begin'),
+           'a tap on a folder with subfolders enters it in move mode')
+    LU.lp_back(m)
+    LU.lp_tap(m, ix('Albums'), 30)
+    expect(m.wtext.get(m.widgets['label_title']) == 'Albums' and LU.lp_sweep(m, 2)[0] == ['Pop', 'Rock'],
+           'in move mode the old select-circle zone also enters the folder rather than toggling')
+    LU.lp_back(m)
+    expect(m.wtext.get(m.widgets['label_title']) == 'Choose Folders' and 'navigator_back' not in m.names(),
+           'Back in a subfolder returns to the root without closing the picker')
+
+    # Move Here: ne_export_begin gets the current full path, then navigator_back; destroy after choosing does not disarm
+    m.trap_log.clear()
+    LU.lp_tap(m, ix('Hi-Res'), 150)
+    m.calls.clear()
+    m.trap_log.clear()
+    LU.lp_click(m, 'lp_scan')
+    names = m.names()
+    beg = traps(m, 'begin')
+    expect([m.read_cstr(c[1]) for c in beg] == ['/mnt/mmc/Hi-Res']
+           and 'navigator_back' in names and names.index('begin') < names.index('navigator_back')
+           and not traps(m, 'disarm'),
+           f'Move Here calls ne_export_begin with the full current path then navigator_back ({[m.read_cstr(c[1]) for c in beg]}, {names})')
+    destroy(m)
+    expect(not traps(m, 'disarm') and 'disarm' not in m.names(), 'destroying the move picker after Move Here does not disarm')
+
+    # root Back: navigator_back directly, no begin; destroy calls ne_export_disarm once
+    m = move_picker()
+    LU.lp_sweep(m, len(LU.ROOT_ORDER))
+    m.trap_log.clear()
+    LU.lp_back(m)
+    expect('navigator_back' in m.names() and not traps(m, 'begin'), 'Back at the root closes the move picker without starting the export')
+    destroy(m)
+    expect([c[0] for c in m.trap_log] == ['disarm'], f'destroying the unchosen move picker calls ne_export_disarm once ({m.trap_log})')
+
+    # closing without Back (hardware Back closes the window) disarms as well
+    m = move_picker({'/mnt/mmc': []})
+    expect(m.wtext.get(m.widgets['label_status']) == 'No folders' and LU.pill(m) == ('Move Here', 1),
+           'an empty root shows No folders while Move Here stays enabled in move mode')
+    destroy(m)
+    expect(traps(m, 'disarm') and not traps(m, 'begin'), 'closing an empty move picker without choosing disarms')
+
+
+SECTIONS = [tag_tests, protect_tests, api_export_tests, move_picker_tests]
