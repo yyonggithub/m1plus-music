@@ -1707,7 +1707,7 @@ PAGE_NAMES += tuple(f'vs_item{i}' for i in range(8)) + tuple(f'vs_label{i}' for 
 PAGE_NAMES += tuple(f'rm_item{i}' for i in range(6)) + tuple(f'rm_label{i}' for i in range(6)) + tuple(f'rm_icon{i}' for i in range(6)) + ('rm_hair0', 'rm_hair1')
 PAGE_NAMES += tuple(f'rp_item{i}' for i in range(O['RM_POPUP_ROWS'])) + tuple(f'rp_label{i}' for i in range(O['RM_POPUP_ROWS'])) + tuple(f'rp_icon{i}' for i in range(O['RM_POPUP_ROWS'])) + ('rp_hair0', 'rp_hair1')
 NE_ICON_NAMES = ('pod_ic_netease', 'pod_ic_lsstats', 'pod_ic_artists', 'pod_ic_podcasts', 'pod_ic_fav', 'pod_ic_eq', 'pod_ic_playlists', 'pod_ic_search',
-                 'pod_ic_recentadd', 'pod_ic_rd_browser', 'pod_ic_recent', 'pod_ic_albums', 'pod_ic_songs', 'pod_ic_vssettings')
+                 'pod_ic_recentadd', 'pod_ic_rd_browser', 'pod_ic_recent', 'pod_ic_albums', 'pod_ic_songs', 'pod_ic_vssettings', 'pod_ic_folders')
 
 
 def page_m(answers=None, logged=False):

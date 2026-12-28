@@ -17,7 +17,7 @@
  *   scan     the pill is stock's btn_startscan (0x4ad458): stop_player, a "char*" deque of the full paths, navigator_back (this page closes, so the dialog returns to Update Library), then
  *            navigator_to_with_context("dialog/scanmusic_dialog", {deque, 0, 1, 0}). Stock destroys the deque right after that call while the dialog's worker thread (scanSpecFolder, 0x4ea4d0) reads it; we keep
  *            it and lu_scan_finish (patch/libupdate.c) destroys it at the first finished tick, when the worker has returned.
- *   move     lupick_open_move opens the same window as a single-folder destination picker: no Select All, circles, marks or covered state; a row tap enters a folder that holds one; the
+ *   move     lupick_open_move opens the same window as a single-folder destination picker: no Select All, circles, marks or covered state; a row tap enters any folder, including empty/leaf folders; the
  *            title is still Choose Folders / the folder name; the pill reads Move Here, always live, and calls ne_export_begin(path); when it accepts the session (1) it calls navigator_back and
  *            marks chosen, else the picker stays open. Destroying an unchosen move window calls ne_export_disarm.
  */
@@ -495,12 +495,11 @@ static void lp_enter(unsigned r) {
     lp_load(0);
 }
 
-/* A row's tap: in move mode it enters a folder that holds one, else nothing; otherwise the circle toggles, and the rest opens a folder that holds one, else toggles. */
+/* A row's tap: in move mode it enters any folder, including one with no subfolders; otherwise the circle toggles, and the rest opens a folder that holds one, else toggles. */
 static void lp_tap(unsigned r, int x) {
     if (r >= lp.n || !lp.sub) return;
     if (lp.move) {
-        if (!lp.sub[r]) lp_probe(r);
-        if (lp.sub[r] == 1) lp_enter(r);
+        lp_enter(r);
         return;
     }
     if (x >= LP_MARK_ZONE) {

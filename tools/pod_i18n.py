@@ -2660,6 +2660,8 @@ TEXT.update([
        'Очистить всё', 'Очистити все'),
     # Cache export / move progress (patch/nepage.c NP_MOVE, patch/neexport.c): the frame title, per-row progress and
     # error words, and the completion toast with its failure/warning counts (singular count keys by n == 1).
+    _t('Exporting...', '导出中...', '匯出中...', '書き出し中...', '내보내는 중...', 'Exportation...', 'Exportieren...',
+       'Exportando...', 'Esportazione...', 'กำลังส่งออก...', 'Eksportowanie...', 'Экспорт...', 'Експорт...'),
     _t('Moving Songs', '正在移动歌曲', '正在移動歌曲', '曲を移動中', '곡 이동 중', 'Déplacement des titres', 'Titel werden verschoben',
        'Moviendo canciones', 'Spostamento brani', 'กำลังย้ายเพลง', 'Przenoszenie utworów', 'Перемещение песен', 'Переміщення пісень'),
     _t('Moving %d', '正在移动 %d', '正在移動 %d', '移動中 %d', '이동 중 %d', 'Déplacement %d', 'Verschiebe %d',

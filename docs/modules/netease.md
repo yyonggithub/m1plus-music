@@ -122,12 +122,12 @@ badges, `...` sheet zone. Liked song rows (track/API-menu, not Favorites) reserv
 10 px grey `sg_star` after fitted title; `np_likes_step` syncs/repaints on `ne_likes_gen`.
 Play/Shuffle, scan/import and hidden controls follow shared asset rules.
 
-- **Roots**: logged out: large title, "Sign in to NetEase Cloud Music", **Scan with NetEase
-  Cloud Music**/**Import Cookie** pills (sign-in), **Cached Songs**, popup Scan/Settings, no
-  account request. Logged in: account line (nickname clipped 190 px, VIP member/Standard right),
-  **Recommendations**, **Charts**, **Artists**, **Search**, **Podcasts**, **My Music**, **Cached
-  Songs**, popup **Account**/**Refresh Data**/**Settings**. Search
-  opens the keyboard (no row signed out); account loads once per session; login/logout resets root.
+- **Roots**: logged out: title, "Sign in to NetEase Cloud Music", **Scan with NetEase Cloud
+  Music**/**Import Cookie**, **Cached Songs**, popup Scan/Settings, no account. Logged in: account
+  line (clipped 190 px, VIP/Standard), **Recommendations**, **Charts**, **Artists**, **Search**,
+  **Podcasts**, **My Music**, **Cached Songs**, popup **Account**/**Refresh Data**/**Settings**. A
+  bottom **Exporting...** folder during export reopens progress. Search opens keyboard (no row
+  signed out); account loads once per session; login/logout resets it.
 - **Settings** (`m1plus_neset`): both states open it; **Audio Quality** and **Cache** pickers note
   "Caches played songs on the card, up to 8 GB.".
 - **Search** (signed in): Root row opens keyboard with last query; navbar field 201 px radius-18

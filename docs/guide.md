@@ -203,8 +203,9 @@ pick a destination folder and tap **Move Here**. The player writes tagged MP3, F
 under the chosen folder as Artist/Album/Title, with a `.lrc` lyrics file and `cover.jpg` when
 available, then removes the songs from the cache; existing files are not overwritten. A progress
 page lists each song (**Waiting**, **Moving**, **Done** or **Failed** with a reason) and warns when
-a cover or lyrics could not be added. **Cancel** or Back stops the move and keeps the current
-song cached. Choose **Search** on the NetEase Cloud Music page to search online;
+a cover or lyrics could not be added. **Back** leaves the progress page and keeps exporting in the
+background; an **Exporting...** folder at the bottom of the NetEase home page reopens the progress
+page while active. **Cancel** stops the move and keeps the current song cached. Choose **Search** on the NetEase Cloud Music page to search online;
 the search box sits at the top between Back and Now Playing, with **Artists**, **Albums**, **Songs**
 and **Playlists** tabs directly below it, starting on **Artists**, so you can choose a category
 before searching; the search box and tabs stay fixed before and after searching, and the selected

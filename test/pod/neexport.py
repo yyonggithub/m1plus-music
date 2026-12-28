@@ -639,8 +639,9 @@ def api_export_tests(ctx):
 
 
 def move_picker_tests(ctx):
-    """Single-folder move destination mode of the folder picker (lupick_open_move): no selection UI, row taps only
-    enter folders, Move Here starts the export with the current full path, Back/disarm cancel without starting it."""
+    """Single-folder move destination mode of the folder picker (lupick_open_move): no selection UI, row taps
+    enter any folder including empty/leaf folders, Move Here starts the export with the current full path,
+    Back/disarm cancel without starting it."""
     expect = ctx.expect
     import pod_i18n
     LU = sibling('libupdate')
@@ -722,16 +723,26 @@ def move_picker_tests(ctx):
     expect(m.wtext.get(m.widgets['label_title']) == 'Choose Folders' and LU.pill(m) == ('Move Here', 1) and not traps(m, 'begin'),
            'Select All does nothing in move mode')
 
-    # row taps: a folder with subfolders enters (even in the old circle zone); a folder with none does nothing
+    # row taps: any folder enters, including a folder with no subfolders (empty or holding only files)
     ix = LU.ROOT_ORDER.index
     m.trap_log.clear()
     LU.lp_tap(m, ix('Downloads'), 150)
-    expect(m.wtext.get(m.widgets['label_title']) == 'Choose Folders' and not traps(m, 'begin') and not traps(m, 'disarm'),
-           'a tap on a folder without subfolders does nothing in move mode')
+    expect(m.wtext.get(m.widgets['label_title']) == 'Downloads' and LU.lp_sweep(m, 0)[0] == []
+           and m.wtext.get(m.widgets['label_status']) == 'No folders' and LU.pill(m) == ('Move Here', 1)
+           and not traps(m, 'begin') and not traps(m, 'disarm'),
+           'an empty folder with no subfolders can be entered in move mode and stays selectable')
+    LU.lp_back(m)
     LU.lp_tap(m, ix('Hi-Res'), 150)
     expect(m.wtext.get(m.widgets['label_title']) == 'Hi-Res'
            and LU.lp_sweep(m, 4)[0] == ['DSD', 'FLAC 24-96', 'FLAC 24-192', 'MQA'] and not traps(m, 'begin'),
            'a tap on a folder with subfolders enters it in move mode')
+    LU.lp_tap(m, 1, 150)
+    expect(m.wtext.get(m.widgets['label_title']).startswith('FLAC 24-') and LU.lp_sweep(m, 0)[0] == []
+           and m.wtext.get(m.widgets['label_status']) == 'No folders' and LU.pill(m) == ('Move Here', 1)
+           and not traps(m, 'begin'),
+           f'a folder holding files but no subfolders can also be entered in move mode '
+           f'({m.wtext.get(m.widgets["label_title"])}, {LU.lp_sweep(m, 0)[0]}, {m.wtext.get(m.widgets["label_status"])}, {LU.pill(m)})')
+    LU.lp_back(m)
     LU.lp_back(m)
     LU.lp_tap(m, ix('Albums'), 30)
     expect(m.wtext.get(m.widgets['label_title']) == 'Albums' and LU.lp_sweep(m, 2)[0] == ['Pop', 'Rock'],
@@ -754,6 +765,23 @@ def move_picker_tests(ctx):
            f'Move Here calls ne_export_begin with the full current path then navigator_back ({[m.read_cstr(c[1]) for c in beg]}, {names})')
     destroy(m)
     expect(not traps(m, 'disarm') and 'disarm' not in m.names(), 'destroying the move picker after Move Here does not disarm')
+
+    # an empty folder can be chosen directly as the export destination
+    m = move_picker()
+    LU.lp_tap(m, ix('Downloads'), 150)
+    expect(m.wtext.get(m.widgets['label_title']) == 'Downloads' and m.wtext.get(m.widgets['label_status']) == 'No folders',
+           'the empty destination folder is open before Move Here')
+    m.calls.clear()
+    m.trap_log.clear()
+    LU.lp_click(m, 'lp_scan')
+    names = m.names()
+    beg = traps(m, 'begin')
+    expect([m.read_cstr(c[1]) for c in beg] == ['/mnt/mmc/Downloads']
+           and 'navigator_back' in names and names.index('begin') < names.index('navigator_back')
+           and not traps(m, 'disarm'),
+           f'Move Here selects an empty folder as the destination ({[m.read_cstr(c[1]) for c in beg]}, {names})')
+    destroy(m)
+    expect(not traps(m, 'disarm'), 'destroying the picker after choosing an empty folder does not disarm')
 
     # refused begin (0): the picker stays open and is not marked chosen, so destroying it disarms
     m = move_picker()
@@ -2063,7 +2091,7 @@ def ui_flow_tests(ctx):
 
     # Every new key is translated in all 13 languages, and the error keys map to their words.
     for k in ('Moving Songs', 'Moving %d', 'Moved 1 song', 'Moved %d songs', 'File exists', 'Unsupported format',
-              'Cache kept', '1 warning', '%d warnings'):
+              'Cache kept', '1 warning', '%d warnings', 'Exporting...'):
         expect(k in pod_i18n.TEXT and all(pod_i18n.TEXT[k][loc] for loc in pod_i18n.LOCALES),
                f'{k} is translated in all 13 languages')
     m0 = NE.page_m(route, logged=False)
@@ -2202,18 +2230,54 @@ def ui_flow_tests(ctx):
            and f'{ROOT}/Cancel Artist/Cancel Album/Second Cancel.mp3' not in m.fs and no_tmp(m),
            f'Cancel takes the Cancel pill out, cancels the session, keeps the current song cached and exits the page ({cancel_calls})')
 
-    # Back on the progress page while active calls ne_export_cancel too.
+    # Back on the active progress page only backgrounds the export; the root bottom Exporting... folder
+    # reopens progress while active and disappears once the session ends.
     m = make_m([
-        {'id': '4311', 'title': 'Back Cancel', 'artist': 'Back Artist 2', 'album': 'Back Album 2'},
-        {'id': '4312', 'title': 'Back Keep', 'artist': 'Back Artist 2', 'album': 'Back Album 2'}], logged=False)
+        {'id': '4311', 'title': 'Back Song', 'artist': 'Back Artist 2', 'album': 'Back Album 2'}], logged=False)
     m.watch[PSYMS['ne_export_cancel']] = 'export_cancel'
-    cb = select_and_start(m, 'Back Artist 2', 'Back Album 2', 2)
+    cb = select_and_start(m, 'Back Artist 2', 'Back Album 2', 1)
     fire_fg(m)
+    expect(m.wtext.get(m.widgets['label_title']) == 'Moving Songs' and active(m) == 1,
+           'the active export shows the progress page before Back')
     back_calls = click_calls(m, 'btn_return')
-    expect(any(c[0] == 'export_cancel' for c in back_calls) and active(m) == 0
+    expect(not any(c[0] == 'export_cancel' for c in back_calls) and active(m) == 1
            and m.wtext.get(m.widgets['label_title']) == 'Back Album 2'
-           and f'{NDIR}/4311.mp3' in m.fs and f'{NDIR}/4312.mp3' in m.fs and no_tmp(m),
-           'Back on the active progress page calls ne_export_cancel, leaves the page and preserves the cached songs')
+           and f'{NDIR}/4311.mp3' in m.fs and no_tmp(m),
+           f'Back on the active progress page backgrounds the export without cancelling it ({back_calls})')
+    for _ in range(3):
+        NE.page_click(m, 'btn_return')
+    texts, _, _, _ = NE.page_paint(m)
+    ys = {t: rc[1] for t, rc in texts if t in ('Cached Songs', 'Exporting...')}
+    expect('Cached Songs' in ys and 'Exporting...' in ys and ys['Exporting...'] > ys['Cached Songs']
+           and active(m) == 1,
+           f'the NetEase root shows the Exporting... folder at the bottom while the export is active ({ys})')
+    NE.page_tap(m, NE.text_y(m, 'Exporting...'))
+    expect(m.wtext.get(m.widgets['label_title']) == 'Moving Songs' and active(m) == 1,
+           'tapping the root Exporting... folder returns to the active progress page')
+    back2 = click_calls(m, 'btn_return')
+    expect(not any(c[0] == 'export_cancel' for c in back2) and active(m) == 1
+           and 'Exporting...' in NE.paint_text(m)
+           and f'{NDIR}/4311.mp3' in m.fs,
+           'Back from the reopened progress page backgrounds it again and keeps the root folder shown')
+    fg_calls = []
+    fire_fg(m)
+    fg_calls += list(m.calls)
+    expect(not any(c[0] == 'export_cancel' for c in fg_calls) and active(m) == 1
+           and 'Exporting...' in NE.paint_text(m)
+           and m.wtext.get(m.widgets['label_title']) != 'Moving Songs',
+           'foregrounding keeps the backgrounded export out of the progress page while the root folder stays shown')
+    for _ in range(200):
+        if not active(m):
+            break
+        tick_export(m, cb)
+    expected_dst = f'{ROOT}/Back Artist 2/Back Album 2/Back Song.mp3'
+    expect(active(m) == 0 and expected_dst in m.fs and f'{NDIR}/4311.mp3' not in m.fs and no_tmp(m),
+           'the background export completes after Back and moves the song into the chosen folder')
+    if m.wtext.get(m.widgets['label_title']) == 'Moving Songs':
+        NE.page_click(m, 'btn_return')
+    texts = NE.paint_text(m)
+    expect('Exporting...' not in texts and 'Cached Songs' in texts,
+           f'the Exporting... folder no longer shows on the root after the export completes ({texts})')
 
     # 3b. Cancel with an active worker that completes during cleanup rebuilds the cached list/footer on completion.
     m = make_m([

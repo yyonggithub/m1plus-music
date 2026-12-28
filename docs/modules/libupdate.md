@@ -119,7 +119,7 @@ Title: Choose Folders at the root, else the folder's name. Navbar: Back, the sel
   key closes the page at any level.
 - **Pill.** "Scan N Folders" ("Scan 1 Folder"); with none, "Scan Folders", dimmed: not sensitive and not enabled (the style's disable state follows the enable flag). Live: light grey, black text;
   dimmed: dark grey, grey text.
-- **Move mode.** `lupick_open_move` (`patch/lupick.c`, used by [NetEase cache export](neexport.md)) opens the same window as a single-folder destination picker: no Select All pill, circles, marks or covered state, row taps only enter a folder that holds one, the title is still Choose Folders / the folder name, and the pill is "Move Here", always live. Tapping it calls `ne_export_begin(path)` and closes the window on success; destroying an unchosen move window calls `ne_export_disarm`.
+- **Move mode.** `lupick_open_move` (`patch/lupick.c`, used by [NetEase cache export](neexport.md)) opens the same window as a single-folder destination picker: no Select All pill, circles, marks or covered state, row taps enter any folder including empty/leaf ones, the title is still Choose Folders / the folder name, and the pill is "Move Here", always live. Tapping it calls `ne_export_begin(path)` and closes the window on success; destroying an unchosen move window calls `ne_export_disarm`.
 - **Scan.** Stock's `btn_startscan` (0x4ad458): `stop_player`, a `char*` deque of the full paths, `navigator_back`, then
   `navigator_to_with_context("dialog/scanmusic_dialog", {deque, 0, 1, 0})` (`scanSpecFolder(deque, 0)`, add only). The picker is
   gone before the dialog opens, so the dialog returns to Update Library, whose Songs and Last Updated are read when it is in front.

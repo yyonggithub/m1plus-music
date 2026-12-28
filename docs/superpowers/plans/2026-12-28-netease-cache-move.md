@@ -24,7 +24,9 @@
 - 崩溃/中断发生在 `.lrc`/封面 rename 后、音频 rename 前：重试必须因 `File exists` 安全失败、缓存仍在、不覆盖也不丢歌。测试在 Task 8。
 - 路径组件为空、`.`/`..`、前导点（`.m1plus`）、非法字符、超长 UTF-8、批内同名：必须落到 `Unknown`/`_` 且不越界、不写隐藏目录。测试在 Task 7。
 - 导出期间源文件被用户 Remove/清理或已缺失：该曲失败 `Try Again`、其它曲继续、缓存索引与剩余文件一致。测试在 Task 8。
-- 熄屏/切到 Now Playing/其它页面时导出继续并完成 toast；Cancel 只停在块边界并清理当前临时文件，已完成曲保持移除。测试在 Task 8 与 Task 10。
+- 熄屏/切到 Now Playing/其它页面时导出继续并完成 toast；进度页 Back 只切后台不取消导出；
+  Cancel 只停在块边界并清理当前临时文件，已完成曲保持移除；根页面 `导出中...` 文件夹入口随会话
+  显示/消失。测试在 Task 8 与 Task 10。
 - 损坏/未知格式、M4A `moov` 在 `mdat` 前导致 `stco` 偏移变化、FLAC 前有旧 ID3v2：不得写出坏文件，标签可被独立解析，音频字节保留。测试在 Task 1–3。
 
 ---
@@ -296,14 +298,14 @@ git commit -m "feat(neexport): fetch song/album detail and explicit lyrics"
 
 **Interfaces:**
 - Consumes: 现有 `lp_*` 列表/绘制/返回逻辑。
-- Produces: `int lupick_open_move(void);` — 用同一 `m1plus_lupick` window 以移动模式打开：无 Select All/勾选圈/选中状态；点击行：有子目录则进入，无则无动作；标题根 `Choose Folders`/当前目录名；底部 pill 文本改 `Move Here`、有卡时始终可点；点击 pill 调 `ne_export_begin(lp.path)` 后 `navigator_back()` 且标记 `lp.chosen=1`；根目录 Back/硬件 Back 直接 `navigator_back()`；window destroy 时若 `!lp.chosen` 调 `ne_export_disarm()`。
+- Produces: `int lupick_open_move(void);` — 用同一 `m1plus_lupick` window 以移动模式打开：无 Select All/勾选圈/选中状态；点击任意文件夹行都进入该目录（含不含子文件夹的空目录/叶子目录）；标题根 `Choose Folders`/当前目录名；底部 pill 文本改 `Move Here`、有卡时始终可点；点击 pill 调 `ne_export_begin(lp.path)` 后 `navigator_back()` 且标记 `lp.chosen=1`；根目录 Back/硬件 Back 直接 `navigator_back()`；window destroy 时若 `!lp.chosen` 调 `ne_export_disarm()`。
 
 - [ ] **Step 1: Write the failing picker-move test**
 
 在 `test/pod/neexport.py` 增加 `move_picker_tests(ctx)`：复用 `sibling('libupdate').picker` 的机器构造（或仿照其 `PM`/`lp_paint`/`lp_tap`/`lp_back` 写本地 fixture），trap `ne_export_begin`/`ne_export_disarm` 记录参数（`m.traps`/`m.handlers` 机制，测试机器须继承 `PageMachine` 或实现 trap hook）：
 ```python
 # 打开移动模式后：根目录标题/列表正常，btn_selall 隐藏，pill 文案 Move Here 且 enable
-# 点击有子目录的行进入，点击无子目录的行无任何变化、不调用 ne_export_begin
+# 点击任意行进入对应目录（含空目录/叶子目录），空目录显示 No folders 且 Move Here 可用
 # 点 pill：ne_export_begin 收到当前完整路径，navigator_back 被调，不调 ne_export_disarm
 # 根目录按 Back：直接回退，不调 ne_export_begin，destroy 时调 ne_export_disarm
 # 原有 lupick_open 多选扫描行为不变（现有 libupdate/picker_tests 通过）
@@ -505,7 +507,7 @@ git commit -m "feat(nepage): multi-select and move action on Cached Songs"
 
 **Interfaces:**
 - Consumes: Task 8 会话状态接口；`ne_export_active/count/row/fail_count/warn_count/err_key/cancel/close`。
-- Produces: `NP_MOVE` 页帧（`np_push`/页面状态）；标题 `Moving Songs`；行显示歌名 + `Waiting`/`Moving N%`/`Done`/`Failed: <err_key>`；活动时底部 `Cancel` 胶囊（复用底部 pill 样式）；页面挂在 NetEase 栈内，进度页 Back/硬件 Back 和 Cancel 都调 `ne_export_cancel()`；若页面不在前台（切到 Now Playing/其它页/后台）导出继续，回到 NetEase 时若会话仍活动/刚结束同步到 `NP_MOVE`；完成后弹 toast（`Moved %d song(s)` 或单数，有失败/警告附计数）并在 `ne_export_close()` 前保留结果直到离开/重建缓存列表。Clear All 与登出入口在 `nepage.c` 先调 `ne_export_cancel()` 再执行清理/登出。
+- Produces: `NP_MOVE` 页帧（`np_push`/页面状态）；标题 `Moving Songs`；行显示歌名 + `Waiting`/`Moving N%`/`Done`/`Failed: <err_key>`；活动时底部 `Cancel` 胶囊（复用底部 pill 样式）；页面挂在 NetEase 栈内，进度页 Back/硬件 Back 只退出进度页并切到后台，不调 `ne_export_cancel()`，只有 `Cancel` 调 `ne_export_cancel()`；若页面不在前台（切到 Now Playing/其它页/后台）导出继续，回到 NetEase 时若会话仍活动/刚结束同步到 `NP_MOVE`；NetEase 根页面底部在 `ne_export_active()` 时显示 `导出中...` 文件夹入口（i18n key `Exporting...`），点击进入 `NP_MOVE`，会话结束（完成/失败/取消清理结束）后隐藏并刷新根页面；完成后弹 toast（`Moved %d song(s)` 或单数，有失败/警告附计数）并在 `ne_export_close()` 前保留结果直到离开/重建缓存列表。Clear All 与登出入口在 `nepage.c` 先调 `ne_export_cancel()` 再执行清理/登出。
 
 - [ ] **Step 1: Write the failing progress/UI test**
 
@@ -513,7 +515,8 @@ git commit -m "feat(nepage): multi-select and move action on Cached Songs"
 - 从 Cached Songs 选择并开始导出后，NetEase 页出现 `Moving Songs` 帧；初始每行 `Waiting`，推进一首次 worker 后行变 `Done`，`Cancel` 可见；失败曲行含 `Failed: File exists`；
 - 会话结束出现 `Moved 2 songs` toast（用 `toasts(m)` helper），返回 Cached Songs 后列表只剩失败/未选歌曲且 footer 用量更新；
 - 模拟切走页面（切到 Now Playing 或 `EVT_WINDOW_TO_BG`）再跑导出 timer，完成后仍弹 toast；回到 NetEase 页显示完成结果或缓存页；
-- 按 Cancel/Back 调 `ne_export_cancel`，当前曲保留缓存、无临时文件、页面退出；
+- 按 Back/硬件 Back 只退出进度页并切到后台，不调 `ne_export_cancel`，导出继续完成；按 Cancel 调 `ne_export_cancel`，当前曲保留缓存、无临时文件、页面退出；
+- 导出期间 NetEase 根页面底部显示 `导出中...` 文件夹入口，点击回到正在进行的 `NP_MOVE`；完成后（以及取消清理完成后）入口不再显示；
 - 进度页隐藏 Play/Shuffle/Now Playing，保持 navbar Back 与现有滚动/行样式；`ne_export_err_key` 映射四类错误文案。
 
 - [ ] **Step 2: Run test to verify it fails**
@@ -523,7 +526,7 @@ Expected: FAIL。
 
 - [ ] **Step 3: Implement `NP_MOVE` frame**
 
-`nepage.c` 增加 `NP_MOVE` 到 frame kinds（不要加入 selection 支持列表）；`np_paint` 绘制行/清空态，`np_tap` 处理行/滚动，底部 `Cancel` 用现有 `ne_bar`/pill 控件或新隐藏 pill；`ne_export_step` 状态变更触发当前页面重绘；`np_on_fg`/page timer 同步会话状态并启动进度页；结束 toast 与 `ne_export_close` 时机按设计；`tools/pod_ui.py`/`pod_i18n.py` 补齐 `Moving Songs`、`Moving %d%%`、`Moved %d song(s)`/`Moved 1 song`、`File exists`、`Unsupported format`、`Card is full` 等 key 的 13 语言。
+`nepage.c` 增加 `NP_MOVE` 到 frame kinds（不要加入 selection 支持列表）；`np_paint` 绘制行/清空态，`np_tap` 处理行/滚动，底部 `Cancel` 用现有 `ne_bar`/pill 控件或新隐藏 pill；`ne_export_step` 状态变更触发当前页面重绘；`np_on_fg`/page timer 同步会话状态并启动进度页；进度页 Back/硬件 Back 只返回后台、不取消导出，仅在根页面导出活动时绘制 `导出中...` 文件夹入口并在会话结束后移除；结束 toast 与 `ne_export_close` 时机按设计；`tools/pod_ui.py`/`pod_i18n.py` 补齐 `Moving Songs`、`Moving %d%%`、`Moved %d song(s)`/`Moved 1 song`、`File exists`、`Unsupported format`、`Card is full`、`Exporting...`（`导出中...`）等 key 的 13 语言。
 
 - [ ] **Step 4: Run test to verify it passes**
 

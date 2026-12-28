@@ -40,8 +40,8 @@ original cached marks.
 `lupick_open_move` (`patch/lupick.c`, docs [Update Library](libupdate.md)) opens the same
 `m1plus_lupick` window as Choose Folders in single-folder move mode:
 
-- no Select All pill, circles, marks or covered-folder state; row taps only enter a folder that
-  holds a subfolder (a leaf row does nothing); Back pops levels and closes at the root;
+- no Select All pill, circles, marks or covered-folder state; row taps enter any folder, including
+  an empty or file-only folder (which shows `No folders`); Back pops levels and closes at the root;
 - the title remains Choose Folders (or the current folder name) and the bottom pill reads
   **Move Here**, always live;
 - tapping Move Here calls `ne_export_begin(current full path)`: return 1 marks the window chosen and
@@ -225,12 +225,17 @@ Rows are the export rows: title from the row; sub status `Waiting`, `Moving %d%%
 `Failed: <key>`/`Failed`. Empty result shows `No Results`.
 `np_move_sync` (called by the page timer, foreground, and `nemusic_export_changed`) keeps the frame
 rows in sync, pushes it when an export starts while the NetEase window is open, and refreshes the
-cached list when it finishes. Back/Cancel on the progress page (`np_move_leave`/`np_on_cancel`) calls
-`ne_export_cancel`, pops back immediately, and when a worker is still cleaning up records
-`np.move_close` to close finished rows and rebuild the cached page once cleanup ends; with no active
-worker it closes rows at once. If the NetEase window is destroyed, `neg_on_destroy` cancels exports
-and closes non-active rows; reopening cancels or closes as appropriate. Background completion still
-toasts once and shows the completed `NP_MOVE` result on return (without repeating the toast).
+cached list when it finishes. While an export is active, the NetEase root row list appends an
+`Exporting...` folder at the bottom (`id "exporting"`, `pod_ic_folders`; `np_move_root_sync` keeps it
+in step); tapping it pushes `NP_MOVE` without cancelling, and it disappears when the session ends
+(complete, failure or cancel cleanup). Back on the progress page (`np_on_back` ->
+`np_move_leave(0)`) only pops back and backgrounds the export (`np.move_bg`), so `np_move_sync` does
+not re-push it. Cancel (`np_on_cancel` -> `np_move_leave(1)`) calls `ne_export_cancel`, pops back
+immediately, and when a worker is still cleaning up records `np.move_close` to close finished rows
+and rebuild the cached page once cleanup ends; with no active worker it closes rows at once. If the
+NetEase window is destroyed, `neg_on_destroy` cancels exports and closes non-active rows; reopening
+cancels or closes as appropriate. Background completion still toasts once and shows the completed
+`NP_MOVE` result on return (without repeating the toast).
 
 **Deferred Clear All and logout** use `.scratch` state that survives page destruction/reopen:
 
@@ -254,9 +259,9 @@ toasts once and shows the completed `NP_MOVE` result on return (without repeatin
 **UI assets and strings:** `build_nemusic_page` adds the `ne_move` pill inside `ne_bar` and the
 `ne_cancel` bottom pill; `popup_menu` uses `RM_POPUP_ROWS` 6. New English keys, translated in all 13
 locales (`tools/pod_i18n.py` `_t`, `LOCALES`): `Move Here`, `Move to Folder`, `Moving Songs`,
-`Moving %d`, `Moved 1 song`, `Moved %d songs`, `File exists`, `Unsupported format`, `Cache kept`,
-`1 warning`, `%d warnings`. `COUNT_PREFIXES` includes `Moving %d` and `Moved %d songs` for the
-count/format checks. Existing keys reused (including `%d failed` for the toast failure count):
+`Exporting...`, `Moving %d`, `Moved 1 song`, `Moved %d songs`, `File exists`, `Unsupported format`,
+`Cache kept`, `1 warning`, `%d warnings`. `COUNT_PREFIXES` includes `Moving %d` and `Moved %d songs`
+for the count/format checks. Existing keys reused (including `%d failed` for the toast failure count):
 `Cancel`, `Waiting`, `Done`, `Failed`, `Try Again`, `Card is full`, `Storage unavailable` (cache
 clear toast), `No Results`.
 
