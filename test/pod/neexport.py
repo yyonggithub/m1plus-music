@@ -549,14 +549,15 @@ def move_picker_tests(ctx):
         """The picker's machine with PageMachine-style traps for ne_export_begin/ne_export_disarm."""
         def __init__(self):
             super().__init__()
-            self.traps, self.trap_log = {}, []
+            self.traps, self.trap_log, self.begin_ret = {}, [], 1
 
         def _hook(self, u, address, size, _):
             if address in self.traps:
                 a0 = u.reg_read(UC_MIPS_REG_A0)
-                self.trap_log.append((self.traps[address], a0) + tuple(u.reg_read(r) for r in (UC_MIPS_REG_A1, UC_MIPS_REG_A2, UC_MIPS_REG_A3)))
-                self.calls.append((self.traps[address], a0))
-                u.reg_write(UC_MIPS_REG_V0, 0)
+                name = self.traps[address]
+                self.trap_log.append((name, a0) + tuple(u.reg_read(r) for r in (UC_MIPS_REG_A1, UC_MIPS_REG_A2, UC_MIPS_REG_A3)))
+                self.calls.append((name, a0))
+                u.reg_write(UC_MIPS_REG_V0, self.begin_ret if name == 'begin' else 0)
                 u.reg_write(UC_MIPS_REG_PC, u.reg_read(UC_MIPS_REG_RA))
                 return
             return super()._hook(u, address, size, _)
@@ -654,6 +655,20 @@ def move_picker_tests(ctx):
     destroy(m)
     expect(not traps(m, 'disarm') and 'disarm' not in m.names(), 'destroying the move picker after Move Here does not disarm')
 
+    # refused begin (0): the picker stays open and is not marked chosen, so destroying it disarms
+    m = move_picker()
+    LU.lp_tap(m, ix('Hi-Res'), 150)
+    m.begin_ret = 0
+    m.calls.clear()
+    m.trap_log.clear()
+    LU.lp_click(m, 'lp_scan')
+    expect([m.read_cstr(c[1]) for c in traps(m, 'begin')] == ['/mnt/mmc/Hi-Res']
+           and 'navigator_back' not in m.names() and m.wtext.get(m.widgets['label_title']) == 'Hi-Res',
+           f'refused ne_export_begin leaves the move picker open ({m.names()}, {m.wtext.get(m.widgets["label_title"])})')
+    destroy(m)
+    expect([c[0] for c in m.trap_log] == ['begin', 'disarm'],
+           f'a refused Move Here is still unchosen and disarms on destroy ({m.trap_log})')
+
     # root Back: navigator_back directly, no begin; destroy calls ne_export_disarm once
     m = move_picker()
     LU.lp_sweep(m, len(LU.ROOT_ORDER))
@@ -733,4 +748,682 @@ def path_tests(ctx):
            'a path of 512 bytes or more is refused')
 
 
-SECTIONS = [tag_tests, protect_tests, api_export_tests, move_picker_tests, path_tests]
+def _nt_parse(data, typ):
+    """Decode the metadata written by netag: normalized title/artist/album/album_artist/track/disc/year/lyrics,
+    cover bytes, and the remaining audio payload bytes."""
+    if typ == 'mp3':
+        assert data.startswith(b'ID3\x04\x00\x00'), 'expected ID3v2.4'
+        sz = (data[6] << 21) | (data[7] << 14) | (data[8] << 7) | data[9]
+        tag = data[10:10 + sz]
+        p, frames = 0, {}
+        while p + 10 <= len(tag) and tag[p:p + 4] != b'\0\0\0\0':
+            fid = tag[p:p + 4]
+            n = (tag[p + 4] << 21) | (tag[p + 5] << 14) | (tag[p + 6] << 7) | tag[p + 7]
+            payload = tag[p + 10:p + 10 + n]
+            if fid in (b'TIT2', b'TPE1', b'TPE2', b'TALB', b'TRCK', b'TPOS', b'TDRC'):
+                frames[fid] = payload[1:].decode('utf-8')
+            elif fid == b'USLT':
+                frames[fid] = payload[5:].decode('utf-8')
+            elif fid == b'APIC':
+                frames[fid] = payload
+            p += 10 + n
+        audio = data[10 + sz:]
+        apic = frames.get(b'APIC')
+        cover = apic[14:] if apic is not None else None
+        track = int(frames[b'TRCK'].split('/', 1)[0]) if b'TRCK' in frames else 0
+        disc = int(frames[b'TPOS'].split('/', 1)[0]) if b'TPOS' in frames else 0
+        return {'title': frames.get(b'TIT2', ''), 'artist': frames.get(b'TPE1', ''),
+                'album': frames.get(b'TALB', ''), 'album_artist': frames.get(b'TPE2', ''),
+                'track': track, 'disc': disc, 'year': int(frames.get(b'TDRC', '0') or 0),
+                'lyrics': frames.get(b'USLT', ''), 'cover': cover, 'audio': audio}
+    if typ == 'flac':
+        blocks = _flac_blocks(data)
+        vc, cover = {}, None
+        meta = 4
+        for t, payload, _last in blocks:
+            meta += 4 + len(payload)
+            if t == 4:
+                p = 4
+                vl = int.from_bytes(payload[:4], 'little'); p += vl
+                cnt = int.from_bytes(payload[p:p + 4], 'little'); p += 4
+                for _ in range(cnt):
+                    ll = int.from_bytes(payload[p:p + 4], 'little'); p += 4
+                    item = payload[p:p + ll]; p += ll
+                    k, _, v = item.partition(b'=')
+                    vc[k] = v
+            elif t == 6:
+                p = 8
+                ml = int.from_bytes(payload[4:8], 'big'); p += ml
+                dl = int.from_bytes(payload[p:p + 4], 'big'); p += 4 + dl
+                p += 16
+                cl = int.from_bytes(payload[p:p + 4], 'big'); p += 4
+                cover = payload[p:p + cl]
+        def s(k): return vc.get(k, b'').decode('utf-8')
+        return {'title': s(b'TITLE'), 'artist': s(b'ARTIST'), 'album': s(b'ALBUM'),
+                'album_artist': s(b'ALBUMARTIST'), 'track': int(s(b'TRACKNUMBER') or 0),
+                'disc': int(s(b'DISCNUMBER') or 0), 'year': int(s(b'DATE') or 0),
+                'lyrics': s(b'LYRICS'), 'cover': cover, 'audio': data[meta:]}
+    if typ == 'm4a':
+        ilst = _mp4_ilst(data)
+        items, p = {}, 0
+        for t, s, e in _mp4_boxes(ilst):
+            q = s
+            for dt, ds, de in _mp4_boxes(ilst, q, e):
+                if dt == b'data':
+                    items[t] = bytes(ilst[ds + 8:de])
+        def txt(k): return items.get(k, b'').decode('utf-8')
+        trkn, disk = items.get(b'trkn', b'\0' * 6), items.get(b'disk', b'\0' * 6)
+        return {'title': txt(b'\xa9nam'), 'artist': txt(b'\xa9ART'), 'album': txt(b'\xa9alb'),
+                'album_artist': txt(b'aART'), 'track': int.from_bytes(trkn[2:4], 'big'),
+                'disc': int.from_bytes(disk[2:4], 'big'), 'year': int(txt(b'\xa9day') or 0),
+                'lyrics': txt(b'\xa9lyr'), 'cover': items.get(b'covr'), 'audio': _mp4_mdat(data)}
+    raise AssertionError(f'unknown fixture type {typ}')
+
+
+def flow_tests(ctx):
+    """Background export session and file worker: detail/album/lyric/cover orchestration, MP3/FLAC/M4A
+    writes, conflicts/errors, cancel/kill/auth, Clear All, playback removal and crash-safe retry."""
+    expect = ctx.expect
+    NE = sibling('netease')
+    XE_OK, XE_EXISTS, XE_FORMAT, XE_CARD, XE_IO, XE_TRY, XE_CANCEL = range(7)
+    ROW_SIZE = 172
+    MP3_SRC = b'ID3\x03\x00\x00\x00\x00\x00\x00OLD' + b'\xff\xfb' + b'A' * 300
+    FLAC_SRC = b'fLaC' + bytes([0x80, 0x00, 0x00, 34]) + bytes(34) + b'\xff\xf8' + b'F' * 300
+    M4A_SRC, M4A_AUDIO = _mp4_fixture(True)
+    COVER = jpeg_header(16) + b'COVER' * 4
+    COVER2 = jpeg_header(16) + b'FETCH' * 4
+    COVER3 = jpeg_header(16) + b'THIRD' * 4
+    YEAR_MS = {2020: 1577836800000, 2021: 1609459200000, 2022: 1640995200000}
+
+    def no_tmp(m):
+        return not any(k.endswith('.m1tmp') for k in m.fs)
+
+    def kp(s):
+        return s.encode('utf-8').decode('latin-1')
+
+    def lrc_of(path):
+        return path.rsplit('.', 1)[0] + '.lrc'
+
+    def cache_path(sid, typ):
+        return f'{NE.NE_AUDIO_DIR}/{sid}.{typ}'
+
+    def cover_path(m, url):
+        p = NE._cache_cover_path(m, url)
+        m.fs[p] = b'\xff\xd8\xff\xe0' + b'c' * 16
+        return p
+
+    def cover_with(m, url, data):
+        p = NE._cache_cover_path(m, url)
+        m.fs[p] = data
+        return p
+
+    def lyric_path(m, sid, text=None):
+        p = m.alloc(96)
+        m.call(PSYMS['ne_lyric_cache_path'], a0=m.cstr(sid), a1=p, a2=96, count=2_000_000)
+        path = m.read_cstr(p)
+        if text is not None:
+            m.fs[path] = b'\xef\xbb\xbf' + text.encode()
+        return path
+
+    def make_route(details=None, albums=None, lyrics=None, covers=None):
+        details, albums, lyrics, covers = details or {}, albums or {}, lyrics or {}, covers or {}
+
+        def route(req):
+            url = req['url']
+            if url.endswith('/api/v3/song/detail'):
+                form = NE.form_dict(req)
+                ids = json.loads(form['c'])
+                sid = str(ids[0]['id'])
+                spec = details.get(sid)
+                if spec is None:
+                    return {'rc': 0, 'code': 500, 'body': b''}
+                if callable(spec):
+                    return spec(req)
+                if 'rc' in spec:
+                    return spec
+                ar = spec.get('artists') or [spec.get('artist', '')]
+                album_id = spec.get('album_id', '')
+                al = {'id': int(album_id) if str(album_id).isdigit() else album_id,
+                      'name': spec.get('album', ''), 'picUrl': spec.get('cover_url', '')}
+                song = {'id': int(sid) if sid.isdigit() else sid, 'name': spec.get('title', ''),
+                        'ar': [{'name': x} for x in ar], 'al': al, 'dt': 1000,
+                        'no': spec.get('track', 0), 'disc': spec.get('disc', 0)}
+                if spec.get('year'):
+                    song['publishTime'] = YEAR_MS[spec['year']]
+                return NE._body({'code': 200, 'songs': [song]})
+            if '/api/v1/album/' in url:
+                album_id = url.rsplit('/', 1)[-1]
+                spec = albums.get(album_id)
+                if spec is None:
+                    return {'rc': 0, 'code': 500, 'body': b''}
+                if callable(spec):
+                    return spec(req)
+                if 'rc' in spec:
+                    return spec
+                sid = str(spec.get('song_id', ''))
+                al = {'id': int(album_id) if album_id.isdigit() else album_id,
+                      'name': spec.get('album', ''), 'picUrl': spec.get('cover_url', '')}
+                if spec.get('album_artist'):
+                    al['artist'] = {'name': spec['album_artist']}
+                if spec.get('year'):
+                    al['publishTime'] = YEAR_MS[spec['year']]
+                song = {'id': int(sid) if sid.isdigit() else sid, 'no': spec.get('track', 0)}
+                if spec.get('disc'):
+                    song['cd'] = str(spec['disc'])
+                return NE._body({'code': 200, 'album': al, 'songs': [song]})
+            if url.endswith('/api/song/lyric'):
+                sid = NE.form_dict(req).get('id', '')
+                spec = lyrics.get(sid)
+                if spec is None:
+                    return NE._body({'code': 200, 'lrc': {'lyric': ''}})
+                if callable(spec):
+                    return spec(req)
+                if isinstance(spec, dict):
+                    return spec if 'rc' in spec else NE._body(spec)
+                return NE._body({'code': 200, 'lrc': {'lyric': spec}})
+            if url.endswith('/api/song/enhance/player/url/v1'):
+                form = NE.form_dict(req)
+                ids = [str(x) for x in json.loads(form.get('ids', '[]'))]
+                return NE._url_answer(ids)
+            for cu, cv in covers.items():
+                if url == cu or url.startswith(cu + '?') or url.startswith(cu + '&'):
+                    if callable(cv):
+                        return cv(req)
+                    return {'rc': 0, 'code': 200, 'body': cv, 'ctype': 'image/jpeg'}
+            if url.startswith('http'):
+                return {'rc': 0, 'code': 404, 'body': b''}
+            return NE._body({'code': 200})
+        return route
+
+    def make_m(specs, details=None, albums=None, lyrics=None, covers=None, cached_covers=None,
+               cached_lyrics=None, logged=True):
+        m = NE.page_m(make_route(details, albums, lyrics, covers), logged=logged)
+        entries = []
+        for i, sp in enumerate(specs):
+            data, typ = sp['data'], sp.get('type', 'flac')
+            NE._cache_file(m, sp['id'], typ, data)
+            entries.append({'id': sp['id'], 'title': sp.get('title', f"Song {sp['id']}"),
+                            'sub': sp.get('artist', 'Artist'), 'album': sp.get('album', 'Album'),
+                            'art': sp.get('art', ''), 'level': 'lossless', 'type': typ,
+                            'size': len(data), 'dur': 1000, 'last': 100 - i, 'saved': i + 1})
+        NE._cache_index(m, entries, next_seq=200)
+        for url, data in (cached_covers or {}).items():
+            cover_with(m, url, data)
+        for sid, text in (cached_lyrics or {}).items():
+            lyric_path(m, sid, text)
+        return m
+
+    def arm(m, ids):
+        arr = m.alloc(4 * len(ids)) if ids else 0
+        for i, sid in enumerate(ids):
+            m.setword(arr + 4 * i, m.cstr(sid))
+        return s32(m.call(PSYMS['ne_export_arm'], a0=arr, a1=len(ids), count=20_000_000))
+
+    def begin(m, target='/mnt/mmc/Music'):
+        before = len(m.timers)
+        r = s32(m.call(PSYMS['ne_export_begin'], a0=m.cstr(target), count=20_000_000))
+        new = m.timers[before:]
+        return r, (new[0][0] if new else None)
+
+    def drain(m):
+        ran = []
+        while m.thread is not None:
+            fn, arg = m.thread
+            m.thread = None
+            m.call(fn, a0=arg, count=1 << 30)
+            ran.append(fn)
+        return ran
+
+    def tick(m, cb):
+        m.call(cb, a0=0, count=80_000_000)
+        drain(m)
+
+    def row(m, i):
+        out = m.alloc(ROW_SIZE)
+        m.u.mem_write(out, bytes(ROW_SIZE))
+        if m.call(PSYMS['ne_export_row'], a0=i, a1=out, count=2_000_000) != 1:
+            return None
+        raw = bytes(m.u.mem_read(out, ROW_SIZE))
+        state, pct, err = struct.unpack_from('<iIi', raw, 160)
+        return {'id': raw[:32].split(b'\0', 1)[0].decode('utf-8', 'replace'),
+                'title': raw[32:160].split(b'\0', 1)[0].decode('utf-8', 'replace'),
+                'state': state, 'pct': pct, 'err': err}
+
+    def active(m):
+        return s32(m.call(PSYMS['ne_export_active'], count=1_000_000))
+
+    def run(m, cb, limit=250):
+        for n in range(limit):
+            if not active(m):
+                return n
+            tick(m, cb)
+        raise AssertionError(f'export did not finish in {limit} ticks (active {active(m)}, row {row(m, 0)})')
+
+    def err_key(m, err):
+        return m.read_cstr(m.call(PSYMS['ne_export_err_key'], a0=err, count=500_000))
+
+    def reqs(m, needle, **form):
+        out = []
+        for r in m.site.reqs:
+            if needle not in r['url']:
+                continue
+            if form and any(NE.form_dict(r).get(k) != v for k, v in form.items()):
+                continue
+            out.append(r)
+        return out
+
+    def export_one(m, ids, target='/mnt/mmc/Music'):
+        assert arm(m, ids) == len(ids)
+        ok, cb = begin(m, target)
+        assert ok == 1 and cb is not None
+        run(m, cb)
+        return cb
+
+    # 1. Full MP3/FLAC/M4A flow: detail + album meta + cached/fetched lyrics and covers, then compaction.
+    art11 = 'https://p1.music.126.net/export-11.jpg'
+    art12 = 'https://p1.music.126.net/export-12.jpg'
+    art13 = 'https://p1.music.126.net/export-13.jpg'
+    m = make_m([
+        {'id': '11', 'type': 'mp3', 'data': MP3_SRC, 'title': 'Cache MP3', 'artist': 'Cache A', 'album': 'Cache Al', 'art': art11},
+        {'id': '12', 'type': 'flac', 'data': FLAC_SRC, 'title': 'Cache FLAC', 'artist': 'Cache B', 'album': 'Cache Bl', 'art': art12},
+        {'id': '13', 'type': 'm4a', 'data': M4A_SRC, 'title': 'Cache M4A', 'artist': 'Cache C', 'album': 'Cache Cl', 'art': art13}],
+        details={
+            '11': {'title': 'Detail MP3 歌', 'artist': 'Detail Artist 11', 'album': 'Detail Album 11', 'album_id': '211',
+                   'cover_url': art11, 'track': 1, 'disc': 1, 'year': 2020},
+            '12': {'title': 'Detail FLAC', 'artist': 'Detail Artist 12', 'album': 'Detail Album 12', 'album_id': '212',
+                   'cover_url': art12, 'track': 2, 'disc': 1, 'year': 2021},
+            '13': {'title': 'Detail M4A', 'artist': 'Detail Artist 13', 'album': 'Detail Album 13', 'album_id': '213',
+                   'cover_url': 'https://p1.music.126.net/export-fetched-13.jpg', 'track': 3, 'disc': 2, 'year': 2022}},
+        albums={
+            '211': {'song_id': '11', 'album': 'Detail Album 11', 'album_artist': 'Album Artist 11', 'track': 1, 'disc': 1, 'year': 2020},
+            '212': {'song_id': '12', 'album': 'Detail Album 12', 'album_artist': 'Album Artist 12', 'track': 2, 'disc': 1, 'year': 2021},
+            '213': {'song_id': '13', 'album': 'Detail Album 13', 'album_artist': 'Album Artist 13', 'track': 3, 'disc': 2, 'year': 2022}},
+        lyrics={'11': '[00:01.00]Gyric 11', '13': '[00:03.00]Lyric 13'},
+        covers={'https://p1.music.126.net/export-fetched-13.jpg': COVER2},
+        cached_covers={art11: COVER, art12: COVER3},
+        cached_lyrics={'12': '[00:02.00]Cached 12'})
+    before_files = set(m.fs)
+    expect(arm(m, ['11', '12', '13']) == 3
+           and m.call(PSYMS['ne_export_count'], count=1_000_000) == 3
+           and row(m, 0)['state'] == 0 and row(m, 2)['title'] == 'Cache M4A',
+           'arm snapshots the cached rows with their cached titles, all waiting')
+    ok, cb = begin(m)
+    begin_calls = list(m.calls)
+    act = active(m)
+    expect(ok == 1 and act == 1 and cb is not None
+           and any(c[0] == 'timer_add' and c[1] == cb for c in begin_calls),
+           'begin accepts the armed session and starts its own timer')
+    run(m, cb)
+    expect(active(m) == 0 and m.call(PSYMS['ne_export_count'], count=1_000_000) == 3
+           and [row(m, i)['state'] for i in range(3)] == [2, 2, 2]
+           and all(row(m, i)['pct'] == 100 and row(m, i)['err'] == 0 for i in range(3))
+           and row(m, 0)['title'] == 'Detail MP3 歌'
+           and s32(m.call(PSYMS['ne_export_fail_count'], count=1_000_000)) == 0
+           and s32(m.call(PSYMS['ne_export_warn_count'], count=1_000_000)) == 0,
+           'all three songs finish Done with detail titles and no failures or warnings')
+    root = '/mnt/mmc/Music'
+    p11 = kp(f'{root}/Detail Artist 11/Detail Album 11/Detail MP3 歌.mp3')
+    p12 = kp(f'{root}/Detail Artist 12/Detail Album 12/Detail FLAC.flac')
+    p13 = kp(f'{root}/Detail Artist 13/Detail Album 13/Detail M4A.m4a')
+    l11, l12, l13 = (lrc_of(p) for p in (p11, p12, p13))
+    c11, c12, c13 = (p.rsplit('/', 1)[0] + '/cover.jpg' for p in (p11, p12, p13))
+    want_paths = (p11, p12, p13, l11, l12, l13, c11, c12, c13)
+    expect(all(p in m.fs for p in want_paths) and no_tmp(m),
+           'audio, .lrc and cover.jpg are written for each song with no .m1tmp left')
+    expect(m.fs.get(l11) == b'\xef\xbb\xbf[00:01.00]Gyric 11'
+           and m.fs.get(l12) == b'\xef\xbb\xbf[00:02.00]Cached 12'
+           and m.fs.get(l13) == b'\xef\xbb\xbf[00:03.00]Lyric 13'
+           and m.fs.get(c11) == COVER and m.fs.get(c12) == COVER3 and m.fs.get(c13) == COVER2,
+           'the .lrc files keep their UTF-8 BOM and covers use cached or fetched bytes')
+    parsed = {t: _nt_parse(m.fs[p], t) for t, p in (('mp3', p11), ('flac', p12), ('m4a', p13)) if p in m.fs}
+    want = {
+        'mp3': ('Detail MP3 歌', 'Detail Artist 11', 'Detail Album 11', 'Album Artist 11', 1, 1, 2020, '[00:01.00]Gyric 11', COVER, b'\xff\xfb' + b'A' * 300),
+        'flac': ('Detail FLAC', 'Detail Artist 12', 'Detail Album 12', 'Album Artist 12', 2, 1, 2021, '[00:02.00]Cached 12', COVER3, b'\xff\xf8' + b'F' * 300),
+        'm4a': ('Detail M4A', 'Detail Artist 13', 'Detail Album 13', 'Album Artist 13', 3, 2, 2022, '[00:03.00]Lyric 13', COVER2, M4A_AUDIO)}
+    for t, (ti, ar, al, aa, tr, di, yr, ly, cov, aud) in want.items():
+        q = parsed.get(t)
+        if q is None:
+            expect(False, f'{t} output missing')
+            continue
+        expect((q['title'], q['artist'], q['album'], q['album_artist'], q['track'], q['disc'], q['year'], q['lyrics']) ==
+               (ti, ar, al, aa, tr, di, yr, ly) and q['cover'] == cov and q['audio'] == aud,
+               f'{t} tags, lyrics, cover and untouched audio payload are correct ({q.get("title")!r}, cover={q["cover"] == cov}, audio={q["audio"] == aud})')
+    expect(all(cache_path(sid, typ) not in m.fs for sid, typ in (('11', 'mp3'), ('12', 'flac'), ('13', 'm4a')))
+           and f'{NE.NE_AUDIO_DIR}/11.mp3' not in m.fs and m.call(PSYMS['ne_cache_total'], count=2_000_000) == 0
+           and not any(k.startswith(NE.NE_AUDIO_DIR + '/') for k in m.fs if k != NE.NE_AUDIO_INDEX),
+           'successful exports remove the cached audio files and drop the total to zero')
+    idx = m.fs.get(NE.NE_AUDIO_INDEX, b'')
+    expect(all(sid not in idx for sid in (b'11', b'12', b'13')),
+           'the cache index has no entries for the moved songs')
+    expect(len(reqs(m, '/api/v3/song/detail')) == 3
+           and len([r for r in reqs(m, '/api/v1/album/') if r['url'].endswith('/211')]) == 1
+           and len([r for r in reqs(m, '/api/v1/album/') if r['url'].endswith('/212')]) == 1
+           and len([r for r in reqs(m, '/api/v1/album/') if r['url'].endswith('/213')]) == 1
+           and len(reqs(m, '/api/song/lyric', id='11')) == 1
+           and len(reqs(m, '/api/song/lyric', id='12')) == 0
+           and len(reqs(m, '/api/song/lyric', id='13')) == 1
+           and len([r for r in m.site.reqs if 'export-fetched-13.jpg' in r['url']]) == 1
+           and any(r['url'] == 'https://p1.music.126.net/export-fetched-13.jpg?param=500y500' for r in m.site.reqs),
+           'detail/album/lyric/cover requests happen exactly as needed (cached lyrics skip the lyric API)')
+    expect(before_files and not any(k.startswith(root) for k in before_files),
+           'fixture sanity: destination files did not exist before export')
+    m.call(PSYMS['ne_export_close'], count=1_000_000)
+    expect(m.call(PSYMS['ne_export_count'], count=1_000_000) == 0,
+           'ne_export_close releases the finished rows')
+
+    # 2. Detail 500 falls back to the cached fields and still moves the song.
+    art21 = 'https://p1.music.126.net/export-21.jpg'
+    m = make_m([{'id': '21', 'type': 'mp3', 'data': MP3_SRC, 'title': 'Cache Fallback', 'artist': 'Cache Artist 21',
+                 'album': 'Cache Album 21', 'art': art21}],
+               details={'21': {'rc': 0, 'code': 500, 'body': b''}},
+               cached_covers={art21: COVER}, cached_lyrics={'21': '[00:01.00]Cached 21'})
+    arm(m, ['21']); ok, cb = begin(m); expect(ok == 1 and cb is not None, 'fallback session starts'); run(m, cb)
+    p21 = f'{root}/Cache Artist 21/Cache Album 21/Cache Fallback.mp3'
+    expect(f'{NE.NE_AUDIO_DIR}/21.mp3' not in m.fs and p21 in m.fs
+           and row(m, 0)['state'] == 2 and s32(m.call(PSYMS['ne_export_warn_count'], count=1_000_000)) == 0
+           and len(reqs(m, '/api/v3/song/detail')) == 1 and len(reqs(m, '/api/v1/album/')) == 0
+           and len(reqs(m, '/api/song/lyric')) == 0,
+           'song detail HTTP 500 keeps the cached title/artist/album and completes without warning')
+    q = _nt_parse(m.fs[p21], 'mp3')
+    expect(q['title'] == 'Cache Fallback' and q['artist'] == 'Cache Artist 21' and q['album'] == 'Cache Album 21'
+           and q['lyrics'] == '[00:01.00]Cached 21' and q['cover'] == COVER,
+           f'fallback tags carry the cached metadata, cached lyric and cover ({q})')
+
+    # 3. Missing cover and empty lyrics: still Done, omit sidecars, warn 1.
+    missing22 = 'https://p1.music.126.net/missing-22.jpg'
+    m = make_m([{'id': '22', 'type': 'flac', 'data': FLAC_SRC, 'title': 'Warn Song', 'artist': 'Warn Artist',
+                 'album': 'Warn Album', 'art': missing22}],
+               details={'22': {'title': 'Warn Detail', 'artist': 'Warn Artist', 'album': 'Warn Album', 'album_id': '222',
+                               'track': 1, 'year': 2020}},
+               albums={'222': {'song_id': '22', 'album': 'Warn Album', 'album_artist': 'Warn Album Artist', 'track': 1, 'year': 2020}},
+               lyrics={'22': ''})
+    arm(m, ['22']); ok, cb = begin(m); expect(ok == 1 and cb is not None, 'warning session starts'); run(m, cb)
+    p22 = f'{root}/Warn Artist/Warn Album/Warn Detail.flac'
+    expect(f'{NE.NE_AUDIO_DIR}/22.flac' not in m.fs and p22 in m.fs
+           and lrc_of(p22) not in m.fs and (p22.rsplit('/', 1)[0] + '/cover.jpg') not in m.fs
+           and row(m, 0)['state'] == 2 and s32(m.call(PSYMS['ne_export_fail_count'], count=1_000_000)) == 0
+           and s32(m.call(PSYMS['ne_export_warn_count'], count=1_000_000)) == 1
+           and len(reqs(m, '/api/song/lyric', id='22')) == 1
+           and [r['url'] for r in m.site.reqs if 'missing-22.jpg' in r['url']] == [missing22 + '?param=500y500']
+           and no_tmp(m),
+           'failed cover fetch and no lyrics still complete, omit .lrc/cover.jpg and count one warning')
+    q = _nt_parse(m.fs[p22], 'flac')
+    expect(q['title'] == 'Warn Detail' and q['lyrics'] == '' and not q['cover'],
+           'the warned song omits USLT/lyrics and the picture block')
+
+    # 4. Existing destination audio / .lrc: that song fails File exists untouched, the next completes.
+    art31 = 'https://p1.music.126.net/export-31.jpg'
+    art32 = 'https://p1.music.126.net/export-32.jpg'
+    art33 = 'https://p1.music.126.net/export-33.jpg'
+    m = make_m([
+        {'id': '31', 'type': 'mp3', 'data': MP3_SRC, 'title': 'Conflict Audio', 'artist': 'Conflict Artist',
+         'album': 'Conflict Album', 'art': art31},
+        {'id': '32', 'type': 'flac', 'data': FLAC_SRC, 'title': 'Conflict LRC', 'artist': 'Conflict Artist',
+         'album': 'Conflict Album 2', 'art': art32},
+        {'id': '33', 'type': 'mp3', 'data': MP3_SRC, 'title': 'Free Song', 'artist': 'Conflict Artist',
+         'album': 'Conflict Album 3', 'art': art33}],
+        details={k: {'rc': 0, 'code': 500, 'body': b''} for k in ('31', '32', '33')},
+        cached_covers={art31: COVER, art32: COVER2, art33: COVER3},
+        cached_lyrics={'31': '[00:01.00]L31', '32': '[00:02.00]L32', '33': '[00:03.00]L33'})
+    p31 = f'{root}/Conflict Artist/Conflict Album/Conflict Audio.mp3'
+    p32 = f'{root}/Conflict Artist/Conflict Album 2/Conflict LRC.flac'
+    p33 = f'{root}/Conflict Artist/Conflict Album 3/Free Song.mp3'
+    l32 = lrc_of(p32)
+    m.fs[p31] = b'OLD AUDIO BYTES'
+    m.fs[l32] = b'OLD LRC BYTES'
+    old_index = m.fs.get(NE.NE_AUDIO_INDEX)
+    src31, src32 = m.fs.get(cache_path('31', 'mp3')), m.fs.get(cache_path('32', 'flac'))
+    arm(m, ['31', '32', '33']); ok, cb = begin(m); expect(ok == 1 and cb is not None, 'conflict session starts'); run(m, cb)
+    r31, r32, r33 = row(m, 0), row(m, 1), row(m, 2)
+    expect(r31['state'] == 3 and r31['err'] == XE_EXISTS and err_key(m, r31['err']) == 'File exists'
+           and r32['state'] == 3 and r32['err'] == XE_EXISTS and r33['state'] == 2
+           and s32(m.call(PSYMS['ne_export_fail_count'], count=1_000_000)) == 2,
+           f'existing audio and existing .lrc both fail File exists while the third song completes ({r31}, {r32}, {r33})')
+    expect(m.fs.get(p31) == b'OLD AUDIO BYTES' and m.fs.get(l32) == b'OLD LRC BYTES'
+           and lrc_of(p31) not in m.fs and p32 not in m.fs
+           and (p31.rsplit('/', 1)[0] + '/cover.jpg') not in m.fs
+           and (p32.rsplit('/', 1)[0] + '/cover.jpg') not in m.fs and p33 in m.fs and no_tmp(m),
+           'the conflicting songs do not touch the old files, sidecars or cover and the third song writes normally')
+    expect(old_index is not None and b'31\t' in m.fs.get(NE.NE_AUDIO_INDEX, b'')
+           and b'32\t' in m.fs.get(NE.NE_AUDIO_INDEX, b'') and b'33\t' not in m.fs.get(NE.NE_AUDIO_INDEX, b''),
+           'the cache index keeps the failed entries and drops the moved one')
+    expect(m.fs.get(cache_path('31', 'mp3')) == src31 and m.fs.get(cache_path('32', 'flac')) == src32
+           and cache_path('33', 'mp3') not in m.fs
+           and m.call(PSYMS['ne_cache_lookup'], a0=m.cstr('31'), a1=0, count=2_000_000) == 1
+           and m.call(PSYMS['ne_cache_lookup'], a0=m.cstr('32'), a1=0, count=2_000_000) == 1
+           and m.call(PSYMS['ne_cache_lookup'], a0=m.cstr('33'), a1=0, count=2_000_000) == 0,
+           'failed songs keep their cache files and index entries; the completed song is removed')
+
+    # 5. Source removed after arm: Try Again, other cache entries untouched.
+    art41 = 'https://p1.music.126.net/export-41.jpg'
+    art42 = 'https://p1.music.126.net/export-42.jpg'
+    m = make_m([
+        {'id': '41', 'type': 'mp3', 'data': MP3_SRC, 'title': 'Missing Source', 'artist': 'Missing Artist', 'album': 'Missing Album', 'art': art41},
+        {'id': '42', 'type': 'mp3', 'data': MP3_SRC, 'title': 'Still Cached', 'artist': 'Missing Artist', 'album': 'Missing Album 2', 'art': art42}],
+        details={k: {'rc': 0, 'code': 500, 'body': b''} for k in ('41', '42')},
+        cached_covers={art41: COVER, art42: COVER2},
+        cached_lyrics={'41': '[00:01.00]M41', '42': '[00:02.00]M42'})
+    arm(m, ['41', '42'])
+    expect(s32(m.call(PSYMS['ne_cache_remove'], a0=m.cstr('41'), count=3_000_000)) == 1,
+           'removing a snapped source after arm works')
+    ok, cb = begin(m)
+    for _ in range(120):
+        if not active(m) or row(m, 0)['state'] == 3:
+            break
+        tick(m, cb)
+    r41 = row(m, 0)
+    expect(r41['state'] == 3 and r41['err'] == XE_TRY and err_key(m, r41['err']) == 'Try Again'
+           and cache_path('42', 'mp3') in m.fs
+           and m.call(PSYMS['ne_cache_lookup'], a0=m.cstr('42'), a1=0, count=2_000_000) == 1,
+           'a source removed after arm fails Try Again and does not delete other cached songs')
+    run(m, cb)
+    expect(row(m, 1)['state'] == 2 and cache_path('42', 'mp3') not in m.fs
+           and not any(k.startswith('/mnt/mmc/Music/Missing Artist/Missing Album/') for k in m.fs)
+           and f'{root}/Missing Artist/Missing Album 2/Still Cached.mp3' in m.fs and no_tmp(m),
+           'the remaining song still completes and the missing one writes nothing')
+
+    # 6. Rename failure before the audio commit cleans temps, keeps cache; retry fails File exists.
+    art51 = 'https://p1.music.126.net/export-51.jpg'
+    m = make_m([{'id': '51', 'type': 'mp3', 'data': MP3_SRC, 'title': 'Crash Song', 'artist': 'Crash Artist',
+                 'album': 'Crash Album', 'art': art51}],
+               details={'51': {'rc': 0, 'code': 500, 'body': b''}},
+               cached_covers={art51: COVER}, cached_lyrics={'51': '[00:01.00]Crash'})
+    p51 = f'{root}/Crash Artist/Crash Album/Crash Song.mp3'
+    l51 = lrc_of(p51)
+    c51 = p51.rsplit('/', 1)[0] + '/cover.jpg'
+    m.fail.add(('rename', p51))
+    arm(m, ['51']); ok, cb = begin(m); expect(ok == 1 and cb is not None, 'crash-retry session starts'); run(m, cb)
+    expect(row(m, 0)['state'] == 3 and row(m, 0)['err'] == XE_IO
+           and cache_path('51', 'mp3') in m.fs and p51 not in m.fs and l51 in m.fs and c51 in m.fs
+           and no_tmp(m),
+           'audio rename failure removes temps, keeps committed sidecars and keeps the cache')
+    m.call(PSYMS['ne_export_close'], count=1_000_000)
+    m.fail.discard(('rename', p51))
+    arm2 = arm(m, ['51']); ok, cb = begin(m)
+    expect(arm2 == 1 and ok == 1 and cb is not None, 'crash retry session starts')
+    if cb is not None:
+        run(m, cb)
+    expect(row(m, 0)['state'] == 3 and row(m, 0)['err'] == XE_EXISTS
+           and err_key(m, row(m, 0)['err']) == 'File exists'
+           and cache_path('51', 'mp3') in m.fs and p51 not in m.fs and l51 in m.fs and c51 in m.fs and no_tmp(m),
+           'retrying after the interrupted commit safely fails File exists with the cache still present')
+
+    # 7. Cancel mid-worker: completed first song stays moved, current second stays cached with no temps.
+    art61 = 'https://p1.music.126.net/export-61.jpg'
+    art62 = 'https://p1.music.126.net/export-62.jpg'
+    m = make_m([
+        {'id': '61', 'type': 'flac', 'data': FLAC_SRC, 'title': 'First Moved', 'artist': 'Cancel Artist', 'album': 'Album 61', 'art': art61},
+        {'id': '62', 'type': 'mp3', 'data': MP3_SRC, 'title': 'Second Kept', 'artist': 'Cancel Artist', 'album': 'Album 62', 'art': art62}],
+        details={k: {'rc': 0, 'code': 500, 'body': b''} for k in ('61', '62')},
+        cached_covers={art61: COVER, art62: COVER2},
+        cached_lyrics={'61': '[00:01.00]C61', '62': '[00:02.00]C62'})
+    p61 = f'{root}/Cancel Artist/Album 61/First Moved.flac'
+    p62 = f'{root}/Cancel Artist/Album 62/Second Kept.mp3'
+    l62 = lrc_of(p62)
+    c62 = p62.rsplit('/', 1)[0] + '/cover.jpg'
+    hit = []
+    m.on_fsync = (lambda p: (m.nested(PSYMS['ne_export_cancel']), hit.append(p))[1]
+                  if p == p62 + '.m1tmp' and not hit else None)
+    arm(m, ['61', '62']); ok, cb = begin(m); expect(ok == 1 and cb is not None, 'cancel session starts'); run(m, cb)
+    m.on_fsync = None
+    expect(hit and row(m, 0)['state'] == 2 and p61 in m.fs and cache_path('61', 'flac') not in m.fs
+           and row(m, 1)['state'] == 0 and p62 not in m.fs and l62 not in m.fs and c62 not in m.fs
+           and cache_path('62', 'mp3') in m.fs
+           and m.call(PSYMS['ne_cache_lookup'], a0=m.cstr('62'), a1=0, count=2_000_000) == 1
+           and active(m) == 0 and no_tmp(m),
+           f'cancel mid second song keeps first removed and second cached, with no temps or sidecars ({row(m, 1)}, {hit})')
+
+    # 8. Export timer is independent of the NetEase page timer.
+    art71 = 'https://p1.music.126.net/export-71.jpg'
+    m = make_m([{'id': '71', 'type': 'mp3', 'data': MP3_SRC, 'title': 'Timer Song', 'artist': 'Timer Artist',
+                 'album': 'Timer Album', 'art': art71}],
+               details={'71': {'rc': 0, 'code': 500, 'body': b''}},
+               cached_covers={art71: COVER}, cached_lyrics={'71': '[00:01.00]Timer'})
+    expect(NE.page_open(m) == 0 and m.timers, 'the NetEase page opens with its own timer')
+    page_cb = m.timers[-1][0]
+    arm(m, ['71']); ok, cb = begin(m)
+    expect(ok == 1 and cb is not None and cb != page_cb, 'export begins its own timer alongside the page timer')
+    p71 = f'{root}/Timer Artist/Timer Album/Timer Song.mp3'
+    for _ in range(3):
+        m.call(page_cb, a0=0, count=120_000_000)
+        drain(m)
+    expect(active(m) == 1 and p71 not in m.fs and cache_path('71', 'mp3') in m.fs
+           and row(m, 0)['state'] == 0,
+           'NetEase page ticks do not advance the export session')
+    run(m, cb)
+    expect(active(m) == 0 and p71 in m.fs and cache_path('71', 'mp3') not in m.fs and row(m, 0)['state'] == 2,
+           'the export timer alone drives the session to completion')
+
+    # 9. Kill switch and auth generation change both cancel and keep unfinished cache.
+    for label, trigger in (
+            ('kill switch', lambda mm: mm.present.add('/mnt/mmc/m1plus-off')),
+            ('auth generation', lambda mm: (s32(mm.call(PSYMS['ne_api_logout'], a0=77, count=2_000_000)), drain(mm)))):
+        m = make_m([
+            {'id': '72', 'type': 'mp3', 'data': MP3_SRC, 'title': f'{label} One', 'artist': 'Halt Artist', 'album': 'Halt 1', 'art': art71},
+            {'id': '73', 'type': 'mp3', 'data': MP3_SRC, 'title': f'{label} Two', 'artist': 'Halt Artist', 'album': 'Halt 2', 'art': art71}],
+            details={k: {'rc': 0, 'code': 500, 'body': b''} for k in ('72', '73')},
+            cached_covers={art71: COVER}, cached_lyrics={'72': '[00:01.00]H72', '73': '[00:02.00]H73'})
+        arm(m, ['72', '73']); ok, cb = begin(m)
+        m.call(cb, a0=0, count=80_000_000)
+        drain(m)
+        trigger(m)
+        for _ in range(120):
+            if not active(m):
+                break
+            tick(m, cb)
+        expect(ok == 1 and active(m) == 0
+               and cache_path('72', 'mp3') in m.fs and cache_path('73', 'mp3') in m.fs
+               and not any(k.startswith('/mnt/mmc/Music/Halt Artist') for k in m.fs) and no_tmp(m)
+               and all(row(m, i)['state'] != 2 for i in range(2)),
+               f'{label} cancels the export and keeps both unfinished cached songs')
+        m.present.discard('/mnt/mmc/m1plus-off')
+
+    # 10. Clear All path: cancel exports first, then clear the remaining cache cleanly.
+    m = make_m([
+        {'id': '74', 'type': 'flac', 'data': FLAC_SRC, 'title': 'Clear One', 'artist': 'Clear Artist', 'album': 'Clear 1', 'art': art71},
+        {'id': '75', 'type': 'flac', 'data': FLAC_SRC, 'title': 'Clear Two', 'artist': 'Clear Artist', 'album': 'Clear 2', 'art': art71}],
+        details={k: {'rc': 0, 'code': 500, 'body': b''} for k in ('74', '75')},
+        cached_covers={art71: COVER}, cached_lyrics={'74': '[00:01.00]C74', '75': '[00:02.00]C75'})
+    arm(m, ['74', '75']); ok, cb = begin(m)
+    for _ in range(120):
+        if row(m, 0)['state'] == 2:
+            break
+        tick(m, cb)
+    expect(row(m, 0)['state'] == 2 and active(m) == 1,
+           'Clear All scenario starts with the first song moved and the second still running')
+    m.call(PSYMS['ne_export_cancel'], count=2_000_000)
+    for _ in range(120):
+        if not active(m):
+            break
+        if m.thread is not None or active(m):
+            tick(m, cb)
+    expect(active(m) == 0 and no_tmp(m) and cache_path('75', 'flac') in m.fs,
+           'cancelling before Clear All finishes cleanup and keeps the unfinished song for clearing')
+    cleared = s32(m.call(PSYMS['ne_cache_clear'], count=20_000_000))
+    expect(cleared == 1 and cache_path('75', 'flac') not in m.fs
+           and m.call(PSYMS['ne_cache_total'], count=2_000_000) == 0 and no_tmp(m),
+           f'after cancel the Clear All path removes the remaining cached song cleanly ({cleared})')
+
+    # 11. Unsupported format keeps the cache; ENOSPC maps to Card is full.
+    m = make_m([{'id': '76', 'type': 'ogg', 'data': b'oggbytes', 'title': 'Bad Type', 'artist': 'Bad Artist',
+                 'album': 'Bad Album', 'art': ''}])
+    arm(m, ['76']); ok, cb = begin(m); expect(ok == 1 and cb is not None, 'unsupported format session starts'); run(m, cb)
+    expect(row(m, 0)['state'] == 3 and row(m, 0)['err'] == XE_FORMAT
+           and err_key(m, row(m, 0)['err']) == 'Unsupported format'
+           and cache_path('76', 'ogg') in m.fs
+           and m.call(PSYMS['ne_cache_lookup'], a0=m.cstr('76'), a1=0, count=2_000_000) == 1
+           and not any(k.startswith('/mnt/mmc/Music/Bad Artist') for k in m.fs) and no_tmp(m),
+           'an unknown audio type fails Unsupported format and keeps its cache')
+    m = make_m([{'id': '77', 'type': 'mp3', 'data': MP3_SRC, 'title': 'Full Card', 'artist': 'Full Artist',
+                 'album': 'Full Album', 'art': art71}],
+               details={'77': {'rc': 0, 'code': 500, 'body': b''}},
+               cached_covers={art71: COVER}, cached_lyrics={'77': '[00:01.00]Full'})
+    p77 = f'{root}/Full Artist/Full Album/Full Card.mp3'
+    m.fail.add(('write', p77 + '.m1tmp'))
+    arm(m, ['77']); ok, cb = begin(m); expect(ok == 1 and cb is not None, 'ENOSPC session starts')
+    m.set_errno(28)
+    run(m, cb)
+    expect(row(m, 0)['state'] == 3 and row(m, 0)['err'] == XE_CARD
+           and err_key(m, row(m, 0)['err']) == 'Card is full'
+           and cache_path('77', 'mp3') in m.fs and p77 not in m.fs and no_tmp(m),
+           'ENOSPC during the audio write maps to Card is full and keeps the cache')
+
+    # 12. Playing and queued cached songs may move; removal follows ne_play_cache_dropped (needs a fresh URL).
+    m = make_m([{'id': '81', 'type': 'flac', 'data': FLAC_SRC, 'title': 'Playing Cache', 'artist': 'Play Artist',
+                 'album': 'Play Album', 'art': art71},
+                {'id': '82', 'type': 'mp3', 'data': MP3_SRC, 'title': 'Queued Cache', 'artist': 'Play Artist',
+                 'album': 'Play Album', 'art': art71}],
+               details={k: {'rc': 0, 'code': 500, 'body': b''} for k in ('81', '82')},
+               cached_covers={art71: COVER}, cached_lyrics={'81': '[00:01.00]Play', '82': '[00:02.00]Queue'})
+    rows = NE._rows_buf(m, NE._specs([81, 82], title='Playing Cache', sub='Play Artist', album='Play Album', art=art71))
+    r = s32(m.call(PSYMS['ne_play_start'], a0=rows, a1=2, a2=0, a3=0, count=20_000_000))
+    for _ in range(30):
+        if m.played is not None:
+            break
+        if m.call(PSYMS['ne_api_step'], count=200_000_000) == 0:
+            m.call(PSYMS['ne_play_step'], a0=1000, count=80_000_000)
+    expect(r == 0 and m.played is not None and m.played[1] == 0 and len(m.played[0]) == 2,
+           'the cached songs start playing from their local cache paths')
+    recs = m.played[0]
+    m.play(recs, 0); m.play_status = 2
+    expect(m.read_cstr(m.word(recs[0] + NE.O['REC_PATH'])) == cache_path('81', 'flac')
+           and m.read_cstr(m.word(recs[1] + NE.O['REC_PATH'])) == cache_path('82', 'mp3'),
+           'the playing and queued records point at the cached files before export')
+    arm(m, ['81', '82']); ok, cb = begin(m); expect(ok == 1 and cb is not None, 'playing export starts'); run(m, cb)
+    p81 = f'{root}/Play Artist/Play Album/Playing Cache.flac'
+    p82 = f'{root}/Play Artist/Play Album/Queued Cache.mp3'
+    expect(row(m, 0)['state'] == 2 and row(m, 1)['state'] == 2 and p81 in m.fs and p82 in m.fs
+           and cache_path('81', 'flac') not in m.fs and cache_path('82', 'mp3') not in m.fs,
+           'playing and queued cached songs are moved to the destination and removed from the cache')
+    m.site.reqs.clear()
+    for _ in range(5):
+        m.call(PSYMS['ne_play_step'], a0=10000, count=80_000_000)
+        drain(m)
+    urls = [q for q in m.site.reqs if q['url'].endswith('/api/song/enhance/player/url/v1')]
+    expect(urls and any('82' in NE.form_dict(q).get('ids', '') for q in urls),
+           f'removing the moved queued cache clears its slot local/cache state and requests a fresh URL ({len(urls)})')
+
+    # 13. Disarm/refusal basics and error-key edges.
+    m = make_m([{'id': '91', 'type': 'flac', 'data': FLAC_SRC, 'title': 'Disarm', 'artist': 'A', 'album': 'B', 'art': ''}])
+    expect(arm(m, ['91']) == 1, 'arm accepts one cached song')
+    m.call(PSYMS['ne_export_disarm'], count=1_000_000)
+    ok, cb = begin(m)
+    expect(ok == 0 and cb is None and active(m) == 0, 'begin after disarm is refused without starting a timer')
+    expect(arm(m, ['91']) == 1, 'a second arm accepts one cached song')
+    m.call(PSYMS['ne_export_cancel'], count=1_000_000)
+    expect(begin(m)[0] == 0, 'cancel before begin cancels the armed session')
+    expect(arm(m, ['91']) == 1 and begin(m, '/tmp/out')[0] == 0,
+           'begin refuses a target outside /mnt/mmc')
+    m.timer_fail = True
+    expect(begin(m)[0] == 0 and active(m) == 0, 'begin fails when its timer cannot be created')
+    m.timer_fail = False
+    expect(begin(m)[0] == 1 and begin(m)[0] == 0,
+           'a second session cannot start while one is active')
+    expect(m.call(PSYMS['ne_export_err_key'], a0=XE_OK, count=500_000) == 0
+           and m.call(PSYMS['ne_export_err_key'], a0=XE_CANCEL, count=500_000) == 0,
+           'ok and cancel have no error key')
+    m.call(PSYMS['ne_export_cancel'], count=1_000_000)
+    expect(active(m) == 0, 'cancel on an active session with no worker ends it at once')
+
+
+SECTIONS = [tag_tests, protect_tests, api_export_tests, move_picker_tests, path_tests, flow_tests]

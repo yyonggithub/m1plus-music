@@ -2,7 +2,22 @@
  *
  * Copyright (c) 2026 Xin. MIT licence (see LICENSE).
  */
+#include "offsets.inc"
+#include "stock.h"
+#include "common.h"
+#include "home.h"
+#include "neaudio.h"
+#include "necover.h"
+#include "nelyric.h"
+#include "neapi.h"
+#include "netag.h"
 #include "neexport.h"
+
+#define XE_MAX 2048
+#define XE_TICK_MS 50u
+#define XE_COVER_WAIT_MAX 600u
+#define XE_CHUNK 65536u
+#define XE_ENOSPC 28
 
 static int xe_space(unsigned char c) {
     return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f';
@@ -107,8 +122,19 @@ void ne_export_component(const char *in, char *out, unsigned cap) {
 
 static unsigned xe_len(const char *s) {
     unsigned n = 0;
-    while (s[n]) ++n;
+    while (s && s[n]) ++n;
     return n;
+}
+
+static void xe_copy(char *dst, unsigned cap, const char *src) {
+    unsigned n = 0;
+    if (!cap) return;
+    if (src)
+        while (src[n] && n + 1 < cap) {
+            dst[n] = src[n];
+            ++n;
+        }
+    dst[n] = 0;
 }
 
 static int xe_root_ok(const char *root, unsigned *len) {
@@ -185,9 +211,792 @@ int ne_export_paths(const char *root, const char *artist, const char *album, con
     return 1;
 }
 
-int ne_export_begin(const char *target) {
-    (void)target;
-    return 0;
+/* -------------------------------------------------------------------------------------------------------------------------------------------- session */
+
+enum {
+    XS_WAIT = 0,
+    XS_DETAIL_REQ,
+    XS_DETAIL_WAIT,
+    XS_ALBUM_REQ,
+    XS_ALBUM_WAIT,
+    XS_COVER,
+    XS_LYRIC,
+    XS_LYRIC_WAIT,
+    XS_WRITE,
+    XS_WORKER,
+};
+
+typedef struct {
+    char id[NE_ID];
+    char title[NE_TITLE]; /* row title, updated by a successful detail */
+    char cache_title[NE_TITLE], cache_artist[NE_SUB], cache_album[NE_SUB], cache_art[NE_ART], cache_type[8];
+    char src[NE_AUDIO_PATH];
+    char meta_title[NE_TITLE], meta_artist[NE_ARTISTS_MAX], meta_album[NE_SUB], meta_album_artist[NE_SUB];
+    char meta_album_id[NE_ID], meta_cover[NE_ART];
+    unsigned track, disc, year;
+    char cover_cache[96], lrc_cache[96];
+    int state, err, warned, stage, lyric_tried;
+    unsigned pct, gen, cover_waits;
+} xe_song_t;
+
+typedef struct {
+    volatile int cancel, done;
+    int rc;
+    volatile unsigned pct;
+    char src[NE_AUDIO_PATH], type[8];
+    char audio[NE_EXPORT_PATH], lrc[NE_EXPORT_PATH], cover[NE_EXPORT_PATH];
+    char audio_tmp[NE_EXPORT_PATH + 8], lrc_tmp[NE_EXPORT_PATH + 8], cover_tmp[NE_EXPORT_PATH + 8];
+    char cover_src[96], lrc_src[96];
+    char title[NE_TITLE], artist[NE_ARTISTS_MAX], album[NE_SUB], album_artist[NE_SUB];
+    unsigned track, disc, year;
+} xe_job_t;
+
+static struct {
+    xe_song_t *songs;
+    int n, cur, active, armed, cancel, finished;
+    unsigned timer, auth_gen, seq, req_gen;
+    int req_kind;
+    char target[NE_EXPORT_PATH];
+    xe_job_t *job;
+} xe __attribute__((section(".scratch")));
+static unsigned xe_mu[8] __attribute__((section(".scratch"), aligned(8)));
+
+static int xe_timer_cb(const void *unused);
+static void xe_update_timer(void);
+static void xe_finish(void);
+static void *xe_worker(void *arg);
+
+static void xe_free_songs(void) {
+    if (xe.songs) free(xe.songs);
+    xe.songs = (xe_song_t *)0;
+    xe.n = 0;
+    xe.cur = 0;
 }
 
-void ne_export_disarm(void) {}
+static void xe_drop_req(void) {
+    if (xe.req_kind) ne_api_drop(xe.req_kind, xe.req_gen);
+    xe.req_kind = 0;
+    xe.req_gen = 0;
+}
+
+static void xe_update_timer(void) {
+    if (!xe.active) {
+        if (xe.timer) m1_timer_stop(&xe.timer);
+        return;
+    }
+    if (!xe.timer) xe.timer = timer_add(xe_timer_cb, (void *)0, XE_TICK_MS);
+}
+
+static void xe_finish(void) {
+    if (xe.timer) m1_timer_stop(&xe.timer);
+    xe.timer = 0;
+    xe_drop_req();
+    if (xe.job) {
+        xe.job->cancel = 1;
+        xe.job = (xe_job_t *)0;
+    }
+    xe.active = 0;
+    xe.armed = 0;
+    xe.finished = 1;
+    xe.cancel = 0;
+    ne_cache_export_clear();
+}
+
+static int xe_type_supported(const char *type) { return xe_type(type) != (const char *)0; }
+
+int ne_export_arm(const char *const *ids, int n) {
+    if (xe.active) return 0;
+    xe_free_songs();
+    xe.armed = 0;
+    xe.finished = 0;
+    ne_cache_export_clear();
+    if (!ids || n <= 0) return 0;
+    if (n > XE_MAX) n = XE_MAX;
+    xe_song_t *songs = (xe_song_t *)calloc((unsigned)n, sizeof *songs);
+    if (!songs) return 0;
+    int k = 0;
+    for (int i = 0; i < n; ++i) {
+        if (!ids[i] || !ids[i][0]) continue;
+        int dup = 0;
+        for (int j = 0; j < k; ++j)
+            if (strcmp(songs[j].id, ids[i]) == 0) {
+                dup = 1;
+                break;
+            }
+        if (dup) continue;
+        ne_cache_ent_t ent;
+        memset(&ent, 0, sizeof ent);
+        if (!ne_cache_lookup(ids[i], &ent)) continue;
+        xe_song_t *s = &songs[k++];
+        xe_copy(s->id, sizeof s->id, ent.song_id[0] ? ent.song_id : ids[i]);
+        xe_copy(s->cache_title, sizeof s->cache_title, ent.title[0] ? ent.title : s->id);
+        xe_copy(s->title, sizeof s->title, s->cache_title);
+        xe_copy(s->cache_artist, sizeof s->cache_artist, ent.sub);
+        xe_copy(s->cache_album, sizeof s->cache_album, ent.album);
+        xe_copy(s->cache_art, sizeof s->cache_art, ent.art);
+        xe_copy(s->cache_type, sizeof s->cache_type, ent.type);
+        xe_copy(s->src, sizeof s->src, ent.path);
+        xe_copy(s->meta_title, sizeof s->meta_title, s->cache_title);
+        xe_copy(s->meta_artist, sizeof s->meta_artist, s->cache_artist);
+        xe_copy(s->meta_album, sizeof s->meta_album, s->cache_album);
+        xe_copy(s->meta_cover, sizeof s->meta_cover, s->cache_art);
+    }
+    if (k <= 0) {
+        free(songs);
+        return 0;
+    }
+    const char **ptrs = (const char **)calloc((unsigned)k, sizeof *ptrs);
+    if (ptrs) {
+        for (int i = 0; i < k; ++i) ptrs[i] = songs[i].id;
+        ne_cache_export_protect(ptrs, k);
+        free(ptrs);
+    }
+    xe.songs = songs;
+    xe.n = k;
+    xe.cur = 0;
+    xe.armed = 1;
+    xe.finished = 0;
+    return k;
+}
+
+void ne_export_disarm(void) {
+    if (xe.active || !xe.armed) return;
+    xe_free_songs();
+    xe.armed = 0;
+    ne_cache_export_clear();
+}
+
+int ne_export_begin(const char *target) {
+    if (xe.active) return 0;
+    if (!xe.armed || !xe.songs || xe.n <= 0) return 0;
+    if (!m1_card_mounted()) return 0;
+    unsigned rl = 0;
+    if (!xe_root_ok(target, &rl) || rl >= sizeof xe.target) return 0;
+    memcpy(xe.target, target, rl);
+    xe.target[rl] = 0;
+    xe.cur = 0;
+    xe.cancel = 0;
+    xe.req_kind = 0;
+    xe.req_gen = 0;
+    xe.job = (xe_job_t *)0;
+    xe.auth_gen = ne_auth_gen();
+    xe.active = 1;
+    xe.armed = 0;
+    xe.finished = 0;
+    xe_update_timer();
+    if (!xe.timer) {
+        xe.active = 0;
+        xe.armed = 1;
+        return 0;
+    }
+    return 1;
+}
+
+int ne_export_active(void) { return xe.active; }
+
+int ne_export_count(void) { return xe.songs ? xe.n : 0; }
+
+int ne_export_row(int i, ne_export_row_t *out) {
+    if (!out || !xe.songs || i < 0 || i >= xe.n) return 0;
+    const xe_song_t *s = &xe.songs[i];
+    memset(out, 0, sizeof *out);
+    xe_copy(out->id, sizeof out->id, s->id);
+    xe_copy(out->title, sizeof out->title, s->title);
+    out->state = s->state;
+    out->pct = s->pct;
+    out->err = s->err;
+    return 1;
+}
+
+unsigned ne_export_fail_count(void) {
+    unsigned n = 0;
+    if (xe.songs)
+        for (int i = 0; i < xe.n; ++i)
+            if (xe.songs[i].state == 3) ++n;
+    return n;
+}
+
+unsigned ne_export_warn_count(void) {
+    unsigned n = 0;
+    if (xe.songs)
+        for (int i = 0; i < xe.n; ++i)
+            if (xe.songs[i].state == 2 && xe.songs[i].warned) ++n;
+    return n;
+}
+
+void ne_export_cancel(void) {
+    if (!xe.active) {
+        if (xe.armed) ne_export_disarm();
+        return;
+    }
+    xe.cancel = 1;
+    if (xe.job) {
+        __sync_synchronize();
+        xe.job->cancel = 1;
+        return;
+    }
+    xe_drop_req();
+    if (xe.songs && xe.cur >= 0 && xe.cur < xe.n) {
+        xe_song_t *s = &xe.songs[xe.cur];
+        if (s->state == 1) {
+            s->state = 0;
+            s->pct = 0;
+            s->err = 0;
+            s->stage = XS_WAIT;
+        }
+    }
+    xe_finish();
+}
+
+void ne_export_close(void) {
+    if (xe.active) return;
+    xe_free_songs();
+    xe.armed = 0;
+    xe.finished = 0;
+    xe.req_kind = 0;
+    xe.req_gen = 0;
+    ne_cache_export_clear();
+}
+
+const char *ne_export_err_key(int err) {
+    switch (err) {
+    case NE_XE_EXISTS:
+        return "File exists";
+    case NE_XE_FORMAT:
+        return "Unsupported format";
+    case NE_XE_CARD:
+        return "Card is full";
+    case NE_XE_IO:
+    case NE_XE_TRY:
+        return "Try Again";
+    default:
+        return (const char *)0;
+    }
+}
+
+/* -------------------------------------------------------------------------------------------------------------------------------------------- UI step */
+
+static unsigned xe_next_gen(void) { return ++xe.seq; }
+
+static void xe_merge_detail(xe_song_t *s, const ne_meta_t *m) {
+    if (m->title[0]) {
+        xe_copy(s->meta_title, sizeof s->meta_title, m->title);
+        xe_copy(s->title, sizeof s->title, m->title);
+    }
+    if (m->artist[0]) xe_copy(s->meta_artist, sizeof s->meta_artist, m->artist);
+    if (m->album[0]) xe_copy(s->meta_album, sizeof s->meta_album, m->album);
+    if (m->album_artist[0]) xe_copy(s->meta_album_artist, sizeof s->meta_album_artist, m->album_artist);
+    if (m->album_id[0]) xe_copy(s->meta_album_id, sizeof s->meta_album_id, m->album_id);
+    if (m->cover_url[0]) xe_copy(s->meta_cover, sizeof s->meta_cover, m->cover_url);
+    if (m->track) s->track = m->track;
+    if (m->disc) s->disc = m->disc;
+    if (m->year) s->year = m->year;
+}
+
+static void xe_merge_album(xe_song_t *s, const ne_meta_t *m) {
+    if (m->album_artist[0]) xe_copy(s->meta_album_artist, sizeof s->meta_album_artist, m->album_artist);
+    if (m->album[0]) xe_copy(s->meta_album, sizeof s->meta_album, m->album);
+    if (m->cover_url[0] && !s->meta_cover[0]) xe_copy(s->meta_cover, sizeof s->meta_cover, m->cover_url);
+    if (m->track) s->track = m->track;
+    if (m->disc) s->disc = m->disc;
+    if (m->year) s->year = m->year;
+}
+
+static int xe_tmp_path(char *out, unsigned cap, const char *base) {
+    static const char suf[] = ".m1tmp";
+    unsigned n = xe_len(base);
+    if (n + 6 >= cap) return 0;
+    memcpy(out, base, n);
+    memcpy(out + n, suf, 7);
+    return 1;
+}
+
+static void xe_song_fail(xe_song_t *s, int err) {
+    s->state = 3;
+    s->err = err;
+}
+
+static int xe_job_start(xe_song_t *s) {
+    xe_job_t *j = (xe_job_t *)calloc(1, sizeof *j);
+    if (!j) return 0;
+    if (!ne_export_paths(xe.target, s->meta_artist, s->meta_album, s->meta_title, s->cache_type, j->audio, j->lrc,
+                         j->cover, NE_EXPORT_PATH) ||
+        !xe_tmp_path(j->audio_tmp, sizeof j->audio_tmp, j->audio) ||
+        !xe_tmp_path(j->lrc_tmp, sizeof j->lrc_tmp, j->lrc) ||
+        !xe_tmp_path(j->cover_tmp, sizeof j->cover_tmp, j->cover)) {
+        free(j);
+        return 0;
+    }
+    xe_copy(j->src, sizeof j->src, s->src);
+    xe_copy(j->type, sizeof j->type, s->cache_type);
+    xe_copy(j->cover_src, sizeof j->cover_src, s->cover_cache);
+    xe_copy(j->lrc_src, sizeof j->lrc_src, s->lrc_cache);
+    xe_copy(j->title, sizeof j->title, s->meta_title);
+    xe_copy(j->artist, sizeof j->artist, s->meta_artist);
+    xe_copy(j->album, sizeof j->album, s->meta_album);
+    xe_copy(j->album_artist, sizeof j->album_artist, s->meta_album_artist);
+    j->track = s->track;
+    j->disc = s->disc;
+    j->year = s->year;
+    xe.job = j;
+    s->stage = XS_WORKER;
+    unsigned long th = 0;
+    if (pthread_create(&th, (const void *)0, xe_worker, j) != 0) {
+        xe.job = (xe_job_t *)0;
+        free(j);
+        return 0;
+    }
+    pthread_detach(th);
+    if (xe.cancel) j->cancel = 1;
+    return 1;
+}
+
+static void xe_step(void) {
+    if (!xe.active) return;
+    if (!xe.cancel && (home_off() || ne_auth_gen() != xe.auth_gen)) {
+        xe.cancel = 1;
+        xe_drop_req();
+        if (xe.job) {
+            __sync_synchronize();
+            xe.job->cancel = 1;
+        }
+    }
+    if (xe.job) {
+        xe_job_t *j = xe.job;
+        int done, rc;
+        unsigned pct;
+        pthread_mutex_lock(xe_mu);
+        done = j->done;
+        rc = j->rc;
+        pct = j->pct;
+        pthread_mutex_unlock(xe_mu);
+        xe_song_t *s = (xe.cur >= 0 && xe.cur < xe.n) ? &xe.songs[xe.cur] : (xe_song_t *)0;
+        if (s && pct < 100) s->pct = pct;
+        if (!done) {
+            xe_update_timer();
+            return;
+        }
+        xe.job = (xe_job_t *)0;
+        if (s) {
+            if (rc == NE_XE_OK) {
+                s->state = 2;
+                s->pct = 100;
+                s->err = 0;
+                ne_cache_remove(s->id);
+                xe.cur++;
+                if (xe.cancel) {
+                    free(j);
+                    xe_finish();
+                    return;
+                }
+            } else if (rc == NE_XE_CANCEL || xe.cancel) {
+                s->state = 0;
+                s->pct = 0;
+                s->err = 0;
+                s->stage = XS_WAIT;
+                free(j);
+                xe_finish();
+                return;
+            } else {
+                s->state = 3;
+                s->err = rc;
+                xe.cur++;
+            }
+        }
+        free(j);
+    }
+    if (xe.cancel) {
+        if (xe.songs && xe.cur >= 0 && xe.cur < xe.n) {
+            xe_song_t *s = &xe.songs[xe.cur];
+            if (s->state == 1) {
+                s->state = 0;
+                s->pct = 0;
+                s->err = 0;
+                s->stage = XS_WAIT;
+            }
+        }
+        xe_finish();
+        return;
+    }
+    for (;;) {
+        if (xe.cur >= xe.n) {
+            xe_finish();
+            return;
+        }
+        xe_song_t *s = &xe.songs[xe.cur];
+        if (s->stage == XS_WAIT) {
+            s->state = 1;
+            s->pct = 0;
+            s->err = 0;
+            s->warned = 0;
+            s->cover_cache[0] = 0;
+            s->lrc_cache[0] = 0;
+            s->cover_waits = 0;
+            s->lyric_tried = 0;
+            if (!xe_type_supported(s->cache_type)) {
+                xe_song_fail(s, NE_XE_FORMAT);
+                xe.cur++;
+                continue;
+            }
+            s->stage = XS_DETAIL_REQ;
+        }
+        switch (s->stage) {
+        case XS_DETAIL_REQ: {
+            unsigned gen = xe_next_gen();
+            s->gen = gen;
+            if (ne_api_song_detail(s->id, gen) == NE_OK) {
+                xe.req_kind = NE_KIND_DETAIL;
+                xe.req_gen = gen;
+                s->stage = XS_DETAIL_WAIT;
+                xe_update_timer();
+                return;
+            }
+            s->stage = XS_COVER;
+            break;
+        }
+        case XS_DETAIL_WAIT: {
+            ne_result_t r;
+            if (!ne_api_take_match(NE_KIND_DETAIL, s->gen, &r)) {
+                xe_update_timer();
+                return;
+            }
+            xe.req_kind = 0;
+            xe.req_gen = 0;
+            if (r.code == NE_OK) xe_merge_detail(s, &r.meta);
+            ne_result_free(&r);
+            s->stage = s->meta_album_id[0] ? XS_ALBUM_REQ : XS_COVER;
+            break;
+        }
+        case XS_ALBUM_REQ: {
+            unsigned gen = xe_next_gen();
+            s->gen = gen;
+            if (ne_api_album_detail(s->meta_album_id, s->id, gen) == NE_OK) {
+                xe.req_kind = NE_KIND_ALBUM_META;
+                xe.req_gen = gen;
+                s->stage = XS_ALBUM_WAIT;
+                xe_update_timer();
+                return;
+            }
+            s->stage = XS_COVER;
+            break;
+        }
+        case XS_ALBUM_WAIT: {
+            ne_result_t r;
+            if (!ne_api_take_match(NE_KIND_ALBUM_META, s->gen, &r)) {
+                xe_update_timer();
+                return;
+            }
+            xe.req_kind = 0;
+            xe.req_gen = 0;
+            if (r.code == NE_OK) xe_merge_album(s, &r.meta);
+            ne_result_free(&r);
+            s->stage = XS_COVER;
+            break;
+        }
+        case XS_COVER: {
+            s->cover_cache[0] = 0;
+            if (!s->meta_cover[0] || s->cover_waits >= XE_COVER_WAIT_MAX) {
+                s->warned = 1;
+                s->stage = XS_LYRIC;
+                break;
+            }
+            int cr = ne_cached_cover_get(s->meta_cover, s->cover_cache, sizeof s->cover_cache);
+            if (cr == 1) {
+                s->stage = XS_LYRIC;
+                break;
+            }
+            if (cr == 0) {
+                s->cover_waits++;
+                xe_update_timer();
+                return;
+            }
+            s->cover_cache[0] = 0;
+            s->warned = 1;
+            s->stage = XS_LYRIC;
+            break;
+        }
+        case XS_LYRIC: {
+            s->lrc_cache[0] = 0;
+            if (ne_lyric_cache_exists(s->id)) {
+                ne_lyric_cache_path(s->id, s->lrc_cache, sizeof s->lrc_cache);
+                s->stage = XS_WRITE;
+                break;
+            }
+            if (!s->lyric_tried) {
+                s->lyric_tried = 1;
+                unsigned gen = xe_next_gen();
+                s->gen = gen;
+                if (ne_api_export_lyric(s->id, gen) == NE_OK) {
+                    xe.req_kind = NE_KIND_XLYRIC;
+                    xe.req_gen = gen;
+                    s->stage = XS_LYRIC_WAIT;
+                    xe_update_timer();
+                    return;
+                }
+                s->warned = 1;
+            }
+            s->stage = XS_WRITE;
+            break;
+        }
+        case XS_LYRIC_WAIT: {
+            ne_result_t r;
+            if (!ne_api_take_match(NE_KIND_XLYRIC, s->gen, &r)) {
+                xe_update_timer();
+                return;
+            }
+            xe.req_kind = 0;
+            xe.req_gen = 0;
+            int have = r.code == NE_OK && ne_lyric_cache_exists(s->id);
+            if (have)
+                ne_lyric_cache_path(s->id, s->lrc_cache, sizeof s->lrc_cache);
+            else
+                s->warned = 1;
+            ne_result_free(&r);
+            s->stage = XS_WRITE;
+            break;
+        }
+        case XS_WRITE: {
+            if (!xe_job_start(s)) {
+                xe_song_fail(s, NE_XE_IO);
+                xe.cur++;
+                continue;
+            }
+            xe_update_timer();
+            return;
+        }
+        case XS_WORKER:
+            xe_update_timer();
+            return;
+        default:
+            xe_song_fail(s, NE_XE_IO);
+            xe.cur++;
+            break;
+        }
+    }
+}
+
+static int xe_timer_cb(const void *unused) {
+    (void)unused;
+    xe.timer = 0;
+    xe_step();
+    xe_update_timer();
+    return RET_OK;
+}
+
+/* -------------------------------------------------------------------------------------------------------------------------------------------- worker */
+
+static int xe_errno_code(void) { return *__errno_location() == XE_ENOSPC ? NE_XE_CARD : NE_XE_IO; }
+
+static int xe_mkdirs(const char *file) {
+    char dir[NE_EXPORT_PATH];
+    unsigned slash = 0, i;
+    for (i = 0; file[i]; ++i)
+        if (file[i] == '/') slash = i;
+    if (!slash) return 0;
+    for (i = 1; i <= slash; ++i) {
+        if (i != slash && file[i] != '/') continue;
+        if (i >= sizeof dir) return 0;
+        memcpy(dir, file, i);
+        dir[i] = 0;
+        if (i <= 8) continue; /* /mnt/mmc itself */
+        if (access(dir, F_OK) == 0) continue;
+        if (mkdir(dir, 0755) != 0 && access(dir, F_OK) != 0) return 0;
+    }
+    return 1;
+}
+
+static void xe_cleanup_temps(const xe_job_t *j) {
+    unlink(j->audio_tmp);
+    unlink(j->lrc_tmp);
+    unlink(j->cover_tmp);
+}
+
+/* Copy one small sidecar (cover or cached LRC) through a temp file, checking cancel on 64 KiB boundaries. */
+static int xe_copy_cancel(xe_job_t *j, const char *src, const char *dst, unsigned char *buf) {
+    int sfd = open(src, O_RDONLY, 0), dfd = -1, rc = NE_XE_OK;
+    if (sfd < 0) return xe_errno_code();
+    dfd = open(dst, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (dfd < 0) {
+        rc = xe_errno_code();
+        goto done;
+    }
+    for (;;) {
+        if (j->cancel) {
+            rc = NE_XE_CANCEL;
+            break;
+        }
+        int r = read(sfd, buf, XE_CHUNK);
+        if (r < 0) {
+            rc = xe_errno_code();
+            break;
+        }
+        if (r == 0) break;
+        if (j->cancel) {
+            rc = NE_XE_CANCEL;
+            break;
+        }
+        if (!m1_write_all(dfd, buf, (unsigned)r)) {
+            rc = xe_errno_code();
+            break;
+        }
+    }
+    if (rc == NE_XE_OK && fsync(dfd) != 0) rc = xe_errno_code();
+done:
+    if (dfd >= 0 && close(dfd) != 0 && rc == NE_XE_OK) rc = xe_errno_code();
+    close(sfd);
+    if (rc != NE_XE_OK) unlink(dst);
+    return rc;
+}
+
+static void xe_job_finish(xe_job_t *j, int rc) {
+    pthread_mutex_lock(xe_mu);
+    j->rc = rc;
+    if (rc == NE_XE_OK) j->pct = 100;
+    __sync_synchronize();
+    j->done = 1;
+    pthread_mutex_unlock(xe_mu);
+}
+
+static void *xe_worker(void *arg) {
+    xe_job_t *j = (xe_job_t *)arg;
+    int rc = NE_XE_OK;
+    int lrc_committed = 0, cover_committed = 0, keep_sidecars = 0;
+    int cover_written = 0, lrc_written = 0;
+    char *lyrics = (char *)0;
+    unsigned char *buf = (unsigned char *)0;
+    int typ = nt_type_of(j->type);
+
+    if (j->cancel) {
+        rc = NE_XE_CANCEL;
+        goto done;
+    }
+    if (!typ) {
+        rc = NE_XE_FORMAT;
+        goto done;
+    }
+    if (access(j->src, F_OK) != 0) {
+        rc = NE_XE_TRY;
+        goto done;
+    }
+    if (access(j->audio, F_OK) == 0 || access(j->lrc, F_OK) == 0) {
+        rc = NE_XE_EXISTS;
+        goto done;
+    }
+    if (!xe_mkdirs(j->audio)) {
+        rc = xe_errno_code();
+        goto done;
+    }
+    if (j->cancel) {
+        rc = NE_XE_CANCEL;
+        goto done;
+    }
+    j->pct = 5;
+
+    int have_cover = j->cover_src[0] && access(j->cover_src, F_OK) == 0;
+    int have_lrc = j->lrc_src[0] && access(j->lrc_src, F_OK) == 0;
+    buf = (unsigned char *)calloc(XE_CHUNK, 1);
+    if (!buf) {
+        rc = NE_XE_IO;
+        goto done;
+    }
+    if (have_lrc) {
+        unsigned ln = 0;
+        lyrics = m1_read_file(j->lrc_src, NE_LYRIC_CAP + 4, &ln);
+        if (!lyrics) have_lrc = 0;
+    }
+    if (have_cover && access(j->cover, F_OK) != 0) {
+        rc = xe_copy_cancel(j, j->cover_src, j->cover_tmp, buf);
+        if (rc != NE_XE_OK) goto done;
+        cover_written = 1;
+        j->pct = 15;
+    }
+    if (j->cancel) {
+        rc = NE_XE_CANCEL;
+        goto done;
+    }
+    {
+        nt_job_t nt;
+        memset(&nt, 0, sizeof nt);
+        nt.src = j->src;
+        nt.dst = j->audio_tmp;
+        nt.type = typ;
+        nt.title = j->title;
+        nt.artist = j->artist;
+        nt.album_artist = j->album_artist;
+        nt.album = j->album;
+        nt.lyrics = lyrics;
+        nt.track = j->track;
+        nt.disc = j->disc;
+        nt.year = j->year;
+        nt.cover_path = have_cover ? j->cover_src : (const char *)0;
+        int wr = nt_write(&nt);
+        if (wr != NT_OK) {
+            if (access(j->src, F_OK) != 0)
+                rc = NE_XE_TRY;
+            else if (wr == NT_ENOSPC)
+                rc = NE_XE_CARD;
+            else if (wr == NT_EFORMAT)
+                rc = NE_XE_FORMAT;
+            else
+                rc = xe_errno_code();
+            goto done;
+        }
+        j->pct = 65;
+    }
+    if (j->cancel) {
+        rc = NE_XE_CANCEL;
+        goto done;
+    }
+    if (have_lrc) {
+        rc = xe_copy_cancel(j, j->lrc_src, j->lrc_tmp, buf);
+        if (rc != NE_XE_OK) goto done;
+        lrc_written = 1;
+        j->pct = 80;
+    }
+    if (j->cancel) {
+        rc = NE_XE_CANCEL;
+        goto done;
+    }
+    if (lrc_written) {
+        if (rename(j->lrc_tmp, j->lrc) != 0) {
+            rc = xe_errno_code();
+            goto done;
+        }
+        lrc_committed = 1;
+    }
+    if (cover_written) {
+        if (j->cancel) {
+            rc = NE_XE_CANCEL;
+            goto done;
+        }
+        if (rename(j->cover_tmp, j->cover) != 0) {
+            rc = xe_errno_code();
+            goto done;
+        }
+        cover_committed = 1;
+    }
+    if (j->cancel) {
+        rc = NE_XE_CANCEL;
+        goto done;
+    }
+    j->pct = 90;
+    if (rename(j->audio_tmp, j->audio) != 0) {
+        rc = xe_errno_code();
+        keep_sidecars =
+            1; /* a crash between the sidecar renames and the audio commit leaves them; retry fails File exists */
+        goto done;
+    }
+    rc = NE_XE_OK;
+done:
+    if (lyrics) free(lyrics);
+    if (buf) free(buf);
+    if (rc != NE_XE_OK) {
+        xe_cleanup_temps(j);
+        if (!keep_sidecars) {
+            if (lrc_committed) unlink(j->lrc);
+            if (cover_committed) unlink(j->cover);
+        }
+    }
+    xe_job_finish(j, rc);
+    return (void *)0;
+}

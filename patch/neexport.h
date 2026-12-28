@@ -1,13 +1,45 @@
 /* NetEase cache export session (patch/neexport.c; docs/modules/neexport.md). */
 #pragma once
+#include "neparse.h"
 
 #define NE_EXPORT_PATH 512
 #define NE_EXPORT_NAME 192
 
-/* Start the export session into target; 0 on success. */
+enum {
+    NE_XE_OK = 0,
+    NE_XE_EXISTS = 1,
+    NE_XE_FORMAT = 2,
+    NE_XE_CARD = 3,
+    NE_XE_IO = 4,
+    NE_XE_TRY = 5,
+    NE_XE_CANCEL = 6
+};
+
+typedef struct {
+    char id[NE_ID], title[NE_TITLE];
+    int state; /* 0 wait, 1 moving, 2 done, 3 failed */
+    unsigned pct;
+    int err;
+} ne_export_row_t;
+
+/* UI thread: snapshot cached entries for ids and protect them from LRU eviction; returns the accepted count. */
+int ne_export_arm(const char *const *ids, int n);
+/* Start the export session into target; 1 when accepted and started, 0 on refusal/failure. */
 int ne_export_begin(const char *target);
 /* Cancel an armed session that never began (the move picker was closed without choosing). */
 void ne_export_disarm(void);
+/* 1 while the session is running. */
+int ne_export_active(void);
+int ne_export_count(void);
+/* Copy row i into out; 1 when i is valid. */
+int ne_export_row(int i, ne_export_row_t *out);
+unsigned ne_export_fail_count(void), ne_export_warn_count(void);
+/* Request cancel of the current song or of an armed session. */
+void ne_export_cancel(void);
+/* Release the finished session's rows. */
+void ne_export_close(void);
+/* Translation key for an export error, or NULL when there is none. */
+const char *ne_export_err_key(int err);
 
 /* Clean one destination path component into out (cap bytes with the NUL): illegal/control bytes and an
  * invalid UTF-8 sequence become '_', leading/trailing whitespace and trailing dots are removed, a leading

@@ -18,8 +18,8 @@
  *            navigator_to_with_context("dialog/scanmusic_dialog", {deque, 0, 1, 0}). Stock destroys the deque right after that call while the dialog's worker thread (scanSpecFolder, 0x4ea4d0) reads it; we keep
  *            it and lu_scan_finish (patch/libupdate.c) destroys it at the first finished tick, when the worker has returned.
  *   move     lupick_open_move opens the same window as a single-folder destination picker: no Select All, circles, marks or covered state; a row tap enters a folder that holds one; the
- *            title is still Choose Folders / the folder name; the pill reads Move Here, always live, and calls ne_export_begin(path), navigator_back and marks chosen. Destroying an unchosen move window
- *            calls ne_export_disarm.
+ *            title is still Choose Folders / the folder name; the pill reads Move Here, always live, and calls ne_export_begin(path); when it accepts the session (1) it calls navigator_back and
+ *            marks chosen, else the picker stays open. Destroying an unchosen move window calls ne_export_disarm.
  */
 #include "offsets.inc"
 #include "stock.h"
@@ -638,7 +638,7 @@ static int lp_on_scan(void *ctx, void *e) {
     (void)ctx;
     (void)e;
     if (lp.move) {
-        ne_export_begin(lp.path);
+        if (!ne_export_begin(lp.path)) return RET_OK;
         lp.chosen = 1;
         navigator_back();
         return RET_OK;
