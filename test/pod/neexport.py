@@ -39,6 +39,91 @@ def _flac_blocks(data):
     return out
 
 
+def _mp4_box(t, payload):
+    return struct.pack('>I', 8 + len(payload)) + t + payload
+
+
+def _mp4_fixture(moov_first=True, include_udta=True):
+    """Minimal M4A: ftyp, one mdat of audio, and moov (mvhd + trak/.../stco pointing at the audio)."""
+    audio = b'\x01\x02\x03\x04' + b'AUDIO' * 16
+    ftyp = _mp4_box(b'ftyp', b'M4A ' + b'\0' * 4 + b'mp42' + b'isom')
+    mdat = _mp4_box(b'mdat', audio)
+
+    def make_moov(offset):
+        stco = _mp4_box(b'stco', b'\0' * 4 + struct.pack('>II', 1, offset))
+        trak = _mp4_box(b'trak', _mp4_box(b'mdia', _mp4_box(b'minf', _mp4_box(b'stbl', stco))))
+        body = _mp4_box(b'mvhd', b'\0' * 100) + trak + (_mp4_box(b'udta', b'') if include_udta else b'')
+        return _mp4_box(b'moov', body)
+
+    probe = make_moov(0)
+    if moov_first:
+        moov = make_moov(len(ftyp) + len(probe) + 8)
+        src = ftyp + moov + mdat
+    else:
+        moov = make_moov(len(ftyp) + 8)
+        src = ftyp + mdat + moov
+    return src, audio
+
+
+def _mp4_boxes(data, start=0, end=None):
+    """[(type, payload_start, box_end)] of sibling boxes in data[start:end] (32/64-bit sizes, size 0 to end)."""
+    end = len(data) if end is None else end
+    out, p = [], start
+    while p + 8 <= end:
+        size = int.from_bytes(data[p:p + 4], 'big')
+        hdr = 8
+        if size == 1:
+            assert p + 16 <= end, 'truncated MP4 64-bit box header'
+            size = int.from_bytes(data[p + 8:p + 16], 'big')
+            hdr = 16
+        elif size == 0:
+            size = end - p
+        assert size >= hdr and p + size <= end, 'bad MP4 box size'
+        out.append((bytes(data[p + 4:p + 8]), p + hdr, p + size))
+        p += size
+    assert p == end, 'trailing bytes in MP4 boxes'
+    return out
+
+
+def _mp4_atoms(data):
+    return _mp4_boxes(data)
+
+
+def _mp4_mdat(data):
+    for t, s, e in _mp4_boxes(data):
+        if t == b'mdat':
+            return bytes(data[s:e])
+    return None
+
+
+def _mp4_ilst(data):
+    def find(start, end, path):
+        for t, s, e in _mp4_boxes(data, start, end):
+            if t != path[0]:
+                continue
+            if len(path) == 1:
+                return bytes(data[s:e])
+            r = find(s + 4 if t == b'meta' else s, e, path[1:])
+            if r is not None:
+                return r
+        return None
+    return find(0, len(data), [b'moov', b'udta', b'meta', b'ilst']) or b''
+
+
+def _mp4_stco_offsets(data):
+    out = []
+
+    def walk(start, end):
+        for t, s, e in _mp4_boxes(data, start, end):
+            if t == b'stco':
+                n = int.from_bytes(data[s + 4:s + 8], 'big')
+                out.extend(int.from_bytes(data[s + 8 + i * 4:s + 12 + i * 4], 'big') for i in range(n))
+            elif t in (b'moov', b'trak', b'mdia', b'minf', b'stbl', b'edts', b'dinf', b'udta'):
+                walk(s, e)
+    walk(0, len(data))
+    return out
+
+
 def tag_tests(ctx):
     """nt_type_of and nt_write MP3 ID3v2.4 and FLAC Vorbis-comment tags, covers, lyrics, old-tag skip and refusals."""
     expect = ctx.expect
@@ -131,6 +216,49 @@ def tag_tests(ctx):
     job = _nt_job(m, NT_SRC, NT_DST, 'flac', title='Song', cover_path=NT_COVER)
     r = s32(m.call(PSYMS['nt_write'], a0=job, count=2_000_000))
     expect(r == -2 and NT_DST not in m.fs, 'a failed FLAC write removes dst and returns NT_EIO')
+
+    for moov_first in (True, False):
+        src_mp4, audio = _mp4_fixture(moov_first)
+        m = Machine()
+        m.fs[NT_SRC] = src_mp4
+        m.fs[NT_COVER] = cover
+        job = _nt_job(m, NT_SRC, NT_DST, 'm4a', title='歌 Song', artist='Artist', album_artist='Album Artist',
+                      album='Album', lyrics='[00:01.00]你好', track=3, disc=1, year=2020, cover_path=NT_COVER)
+        r = s32(m.call(PSYMS['nt_write'], a0=job, count=8_000_000))
+        expect(r == 0 and NT_DST not in m.fail, f'nt_write returns NT_OK for an m4a job (moov_first={moov_first})')
+        data = bytes(m.fs[NT_DST])
+        expect(data[:4] in (struct.pack('>I', 24),) or b'ftyp' in data[:40], 'M4A output keeps ftyp')
+        atoms = _mp4_atoms(data)
+        ilst = _mp4_ilst(data)
+        expect(b'\xa9nam' in ilst and '歌 Song'.encode() in ilst and b'\xa9ART' in ilst and b'aART' in ilst
+               and b'\xa9alb' in ilst, 'iTunes ilst text atoms are written')
+        expect(b'trkn' in ilst and b'\x00\x03\x00\x00' in ilst and b'disk' in ilst and b'\xa9day' in ilst,
+               'trkn/disk/year atoms are written')
+        expect(b'covr' in ilst and cover in ilst and b'\xa9lyr' in ilst and '你好'.encode() in ilst,
+               'covr JPEG and lyrics atoms are written')
+        expect(_mp4_mdat(data) == audio and _mp4_stco_offsets(data)[0] == data.index(b'mdat') + 4,
+               'mdat bytes preserved and stco offset still points at the audio')
+        expect(sorted(a[0] for a in atoms) == [b'ftyp', b'mdat', b'moov'],
+               'top-level ftyp/mdat/moov boxes are preserved')
+
+    m = Machine()
+    m.fs[NT_SRC] = b'not an mp4 file'
+    job = _nt_job(m, NT_SRC, NT_DST, 'm4a', title='Song')
+    r = s32(m.call(PSYMS['nt_write'], a0=job, count=500_000))
+    expect(r == -1 and NT_DST not in m.fs, 'non-MP4 input returns NT_EFORMAT and creates no dst')
+
+    m = Machine()
+    m.fs[NT_SRC] = _mp4_fixture(True)[0][:-3]
+    job = _nt_job(m, NT_SRC, NT_DST, 'm4a', title='Song')
+    r = s32(m.call(PSYMS['nt_write'], a0=job, count=500_000))
+    expect(r == -1 and NT_DST not in m.fs, 'a truncated MP4 returns NT_EFORMAT and creates no dst')
+
+    m = Machine()
+    m.fs[NT_SRC] = _mp4_fixture(True)[0]
+    m.fail.add(('write', NT_DST))
+    job = _nt_job(m, NT_SRC, NT_DST, 'm4a', title='Song')
+    r = s32(m.call(PSYMS['nt_write'], a0=job, count=2_000_000))
+    expect(r == -2 and NT_DST not in m.fs, 'a failed M4A write removes dst and returns NT_EIO')
 
 
 SECTIONS = [tag_tests]

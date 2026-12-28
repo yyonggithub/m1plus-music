@@ -1,10 +1,10 @@
 /* Container tag writer for exported NetEase cache songs (patch/netag.h, docs/modules/neexport.md): MP3
- * ID3v2.4 (UTF-8 text frames, USLT lyrics, APIC front cover) and FLAC metadata blocks (VORBIS_COMMENT,
- * front-cover PICTURE).
+ * ID3v2.4 (UTF-8 text frames, USLT lyrics, APIC front cover), FLAC metadata blocks (VORBIS_COMMENT,
+ * front-cover PICTURE) and M4A/MP4 iTunes metadata (udta/meta/ilst text, trkn/disk, covr).
  *
- * The layouts are the public specifications: ID3v2.4 (id3.org), FLAC and Vorbis comment (xiph.org). The
- * writer makes the whole new file at j->dst in 64 KiB chunks and leaves the source untouched; any failure
- * removes j->dst.
+ * The layouts are the public specifications: ID3v2.4 (id3.org), FLAC and Vorbis comment (xiph.org), ISO
+ * BMFF (ISO/IEC 14496-12) and iTunes metadata atoms. The writer makes the whole new file at j->dst in
+ * 64 KiB chunks and leaves the source untouched; any failure removes j->dst.
  */
 #include "offsets.inc"
 #include "stock.h"
@@ -471,6 +471,387 @@ done:
     return ret;
 }
 
+static unsigned nt_be32(const unsigned char *p) {
+    return (unsigned)p[0] << 24 | (unsigned)p[1] << 16 | (unsigned)p[2] << 8 | p[3];
+}
+
+static unsigned long long nt_get_be64(const unsigned char *p) {
+    unsigned long long v = 0;
+    for (unsigned i = 0; i < 8; ++i) v = v << 8 | p[i];
+    return v;
+}
+
+static void nt_put_be64(unsigned char *p, unsigned long long v) {
+    for (int i = 7; i >= 0; --i) {
+        p[i] = (unsigned char)v;
+        v >>= 8;
+    }
+}
+
+static int nt_box_is(const unsigned char *type, const char *name) {
+    for (unsigned i = 0; i < 4; ++i)
+        if (type[i] != (unsigned char)name[i]) return 0;
+    return 1;
+}
+
+typedef struct {
+    unsigned char type[4];
+    long off, size;
+    unsigned hdr;
+} nt_box_t;
+
+/* The box header at offset at in an fd: 1 ok, 0 malformed, -1 read error. */
+static int nt_mp4_box_file(int fd, long limit, long at, nt_box_t *b) {
+    unsigned char h[16];
+    if (at < 0 || at > limit || limit - at < 8) return 0;
+    if (!nt_read_exact(fd, at, h, 8)) return -1;
+    unsigned long long size = nt_be32(h);
+    unsigned hdr = 8;
+    if (size == 1) {
+        if (limit - at < 16) return 0;
+        if (!nt_read_exact(fd, at + 8, h + 8, 8)) return -1;
+        size = nt_get_be64(h + 8);
+        hdr = 16;
+    } else if (size == 0) {
+        size = (unsigned long long)(limit - at);
+    }
+    if (size < hdr || size > (unsigned long long)(limit - at)) return 0;
+    for (unsigned i = 0; i < 4; ++i) b->type[i] = h[4 + i];
+    b->off = at;
+    b->size = (long)size;
+    b->hdr = hdr;
+    return 1;
+}
+
+/* The box header at offset at in a memory buffer ending at limit: 1 ok, 0 malformed. */
+static int nt_mp4_box_mem(const unsigned char *buf, long limit, long at, nt_box_t *b) {
+    if (at < 0 || at > limit || limit - at < 8) return 0;
+    unsigned long long size = nt_be32(buf + at);
+    unsigned hdr = 8;
+    if (size == 1) {
+        if (limit - at < 16) return 0;
+        size = nt_get_be64(buf + at + 8);
+        hdr = 16;
+    } else if (size == 0) {
+        size = (unsigned long long)(limit - at);
+    }
+    if (size < hdr || size > (unsigned long long)(limit - at)) return 0;
+    for (unsigned i = 0; i < 4; ++i) b->type[i] = buf[at + 4 + i];
+    b->off = at;
+    b->size = (long)size;
+    b->hdr = hdr;
+    return 1;
+}
+
+static int nt_mp4_container(const unsigned char *t) {
+    return nt_box_is(t, "moov") || nt_box_is(t, "trak") || nt_box_is(t, "mdia") || nt_box_is(t, "minf") ||
+           nt_box_is(t, "stbl") || nt_box_is(t, "edts") || nt_box_is(t, "dinf") || nt_box_is(t, "mvex") ||
+           nt_box_is(t, "udta");
+}
+
+/* Shift every stco/co64 offset in the moov buffer by delta: 1 ok, 0 malformed. */
+static int nt_mp4_patch(unsigned char *buf, long at, long end, long long delta, unsigned depth) {
+    if (depth > 16) return 0;
+    long p = at;
+    while (p < end) {
+        nt_box_t b;
+        if (!nt_mp4_box_mem(buf, end, p, &b)) return 0;
+        unsigned char *body = buf + b.off + (long)b.hdr;
+        long blen = b.size - (long)b.hdr;
+        if (nt_box_is(b.type, "stco") || nt_box_is(b.type, "co64")) {
+            int wide = nt_box_is(b.type, "co64");
+            if (blen < 8) return 0;
+            unsigned count = nt_be32(body + 4);
+            unsigned long long ent = wide ? 8ull : 4ull;
+            if (8ull + ent * count > (unsigned long long)blen) return 0;
+            for (unsigned i = 0; i < count; ++i) {
+                unsigned char *e = body + 8 + (long)((unsigned long long)i * ent);
+                if (!wide) {
+                    unsigned long long old = nt_be32(e);
+                    long long nv = (long long)old + delta;
+                    if (nv < 0 || nv > 0xffffffffLL) return 0;
+                    nt_put_be32(e, (unsigned)nv);
+                } else {
+                    unsigned long long old = nt_get_be64(e);
+                    if (delta >= 0) {
+                        if (old > 0xffffffffffffffffULL - (unsigned long long)delta) return 0;
+                        old += (unsigned long long)delta;
+                    } else {
+                        unsigned long long d = (unsigned long long)(-delta);
+                        if (old < d) return 0;
+                        old -= d;
+                    }
+                    nt_put_be64(e, old);
+                }
+            }
+        } else if (nt_mp4_container(b.type)) {
+            if (!nt_mp4_patch(buf, b.off + (long)b.hdr, b.off + b.size, delta, depth + 1)) return 0;
+        } else if (nt_box_is(b.type, "meta")) {
+            if (blen < 4) return 0;
+            if (!nt_mp4_patch(buf, b.off + (long)b.hdr + 4, b.off + b.size, delta, depth + 1)) return 0;
+        }
+        p = b.off + b.size;
+    }
+    return 1;
+}
+
+static int nt_mp4_head(int fd, const char *type, unsigned long long payload, int large_ok) {
+    unsigned char h[16];
+    unsigned hlen = 8;
+    if (payload > 0xfffffffffffffff7ULL) return 0;
+    if (payload + 8 > 0xffffffffULL) {
+        if (!large_ok) return 0;
+        nt_put_be32(h, 1);
+        for (unsigned i = 0; i < 4; ++i) h[4 + i] = (unsigned char)type[i];
+        nt_put_be64(h + 8, payload + 16);
+        hlen = 16;
+    } else {
+        nt_put_be32(h, (unsigned)(payload + 8));
+        for (unsigned i = 0; i < 4; ++i) h[4 + i] = (unsigned char)type[i];
+    }
+    return nt_write_all(fd, h, hlen);
+}
+
+static int nt_mp4_data(int fd, unsigned kind, unsigned long long len) {
+    unsigned char h[16];
+    if (len > 0xffffffffULL - 16) return 0;
+    nt_put_be32(h, (unsigned)(16 + len));
+    h[4] = 'd';
+    h[5] = 'a';
+    h[6] = 't';
+    h[7] = 'a';
+    nt_put_be32(h + 8, kind);
+    for (unsigned i = 0; i < 4; ++i) h[12 + i] = 0;
+    return nt_write_all(fd, h, 16);
+}
+
+static int nt_mp4_text(int fd, const char *atom, const char *val, unsigned len) {
+    if (!len) return 1;
+    return nt_mp4_head(fd, atom, 16ull + len, 0) && nt_mp4_data(fd, 1, len) && nt_write_all(fd, val, len);
+}
+
+static int nt_mp4_pair(int fd, const char *atom, unsigned v) {
+    unsigned char p[6] = {0, 0, (unsigned char)(v >> 8), (unsigned char)v, 0, 0};
+    return nt_mp4_head(fd, atom, 22, 0) && nt_mp4_data(fd, 0, 6) && nt_write_all(fd, p, 6);
+}
+
+static const char nt_m4a_nam[4] = {(char)0xa9, 'n', 'a', 'm'};
+static const char nt_m4a_art[4] = {(char)0xa9, 'A', 'R', 'T'};
+static const char nt_m4a_aart[4] = {'a', 'A', 'R', 'T'};
+static const char nt_m4a_alb[4] = {(char)0xa9, 'a', 'l', 'b'};
+static const char nt_m4a_day[4] = {(char)0xa9, 'd', 'a', 'y'};
+static const char nt_m4a_lyr[4] = {(char)0xa9, 'l', 'y', 'r'};
+
+static int nt_write_m4a(const nt_job_t *j) {
+    int ret = NT_OK, sfd = -1, dfd = -1, cfd = -1;
+    unsigned char *buf = (unsigned char *)0, *mbuf = (unsigned char *)0;
+    long ssize = 0, csize = 0, moov_at = -1, mdat_at = -1, moov_size = 0;
+    unsigned moov_hdr = 0;
+    const char *lyrics = j->lyrics;
+    unsigned lyr_len = 0, yr_len = 0;
+    char yr[12];
+
+    if (j->year) yr_len = nt_dec(j->year, yr);
+    if (lyrics) {
+        const unsigned char *p = (const unsigned char *)lyrics;
+        if (p[0] == 0xef && p[1] == 0xbb && p[2] == 0xbf) lyrics += 3;
+        lyr_len = nt_len(lyrics);
+    }
+
+    sfd = open(j->src, O_RDONLY, 0);
+    if (sfd < 0) {
+        ret = nt_errcode();
+        goto done;
+    }
+    ssize = lseek(sfd, 0, 2);
+    if (ssize < 0) {
+        ret = nt_errcode();
+        goto done;
+    }
+
+    int has_ftyp = 0, moovs = 0, has_mdat = 0;
+    long p = 0;
+    while (p < ssize) {
+        nt_box_t b;
+        int rc = nt_mp4_box_file(sfd, ssize, p, &b);
+        if (rc < 0) {
+            ret = nt_errcode();
+            goto done;
+        }
+        if (!rc) {
+            ret = NT_EFORMAT;
+            goto done;
+        }
+        if (nt_box_is(b.type, "ftyp")) {
+            has_ftyp = 1;
+        } else if (nt_box_is(b.type, "moov")) {
+            if (++moovs > 1) {
+                ret = NT_EFORMAT;
+                goto done;
+            }
+            moov_at = b.off;
+            moov_size = b.size;
+            moov_hdr = b.hdr;
+        } else if (nt_box_is(b.type, "mdat")) {
+            if (mdat_at < 0) mdat_at = b.off;
+            has_mdat = 1;
+        }
+        p = b.off + b.size;
+    }
+    if (!has_ftyp || moovs != 1 || !has_mdat) {
+        ret = NT_EFORMAT;
+        goto done;
+    }
+
+    mbuf = (unsigned char *)calloc((unsigned)moov_size, 1);
+    if (!mbuf) {
+        ret = NT_EIO;
+        goto done;
+    }
+    if (!nt_read_exact(sfd, moov_at, mbuf, (unsigned)moov_size)) {
+        ret = nt_errcode();
+        goto done;
+    }
+
+    if (j->cover_path && j->cover_path[0]) {
+        cfd = open(j->cover_path, O_RDONLY, 0);
+        if (cfd < 0) {
+            ret = nt_errcode();
+            goto done;
+        }
+        csize = lseek(cfd, 0, 2);
+        if (csize <= 0 || lseek(cfd, 0, 0) != 0) {
+            ret = csize < 0 ? nt_errcode() : NT_EIO;
+            goto done;
+        }
+    }
+    unsigned tlen = nt_len(j->title), arlen = nt_len(j->artist), aalen = nt_len(j->album_artist);
+    unsigned ablen = nt_len(j->album);
+    unsigned long long entries = 0;
+    if (tlen) entries += 24ull + tlen;
+    if (arlen) entries += 24ull + arlen;
+    if (aalen) entries += 24ull + aalen;
+    if (ablen) entries += 24ull + ablen;
+    if (lyr_len) entries += 24ull + lyr_len;
+    if (yr_len) entries += 24ull + yr_len;
+    if (j->track) entries += 30;
+    if (j->disc) entries += 30;
+    if (cfd >= 0) entries += 24ull + (unsigned long long)csize;
+    unsigned long long ilst_total = 8ull + entries;
+    unsigned long long meta_total = 8ull + 4ull + 33ull + ilst_total;
+    unsigned long long udta_total = 8ull + meta_total;
+    if (udta_total > 0xffffffffULL) {
+        ret = NT_EFORMAT;
+        goto done;
+    }
+
+    long kept = 0;
+    long q = (long)moov_hdr;
+    while (q < moov_size) {
+        nt_box_t b;
+        if (!nt_mp4_box_mem(mbuf, moov_size, q, &b)) {
+            ret = NT_EFORMAT;
+            goto done;
+        }
+        if (!nt_box_is(b.type, "udta") && !nt_box_is(b.type, "meta")) kept += b.size;
+        q = b.off + b.size;
+    }
+    unsigned long long new_payload = (unsigned long long)kept + udta_total;
+    unsigned long long mtotal = (new_payload + 8 <= 0xffffffffULL ? 8ull : 16ull) + new_payload;
+    long long delta = moov_at < mdat_at ? (long long)mtotal - (long long)moov_size : 0;
+    if (!nt_mp4_patch(mbuf, (long)moov_hdr, moov_size, delta, 0)) {
+        ret = NT_EFORMAT;
+        goto done;
+    }
+
+    buf = (unsigned char *)calloc(NT_CHUNK, 1);
+    if (!buf) {
+        ret = NT_EIO;
+        goto done;
+    }
+    dfd = open(j->dst, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (dfd < 0) {
+        ret = nt_errcode();
+        goto done;
+    }
+    p = 0;
+    while (p < ssize) {
+        nt_box_t b;
+        int rc = nt_mp4_box_file(sfd, ssize, p, &b);
+        if (rc <= 0) {
+            ret = rc < 0 ? nt_errcode() : NT_EFORMAT;
+            goto done;
+        }
+        if (b.off == moov_at) {
+            if (!nt_mp4_head(dfd, "moov", new_payload, 1)) {
+                ret = nt_errcode();
+                goto done;
+            }
+            long r = (long)moov_hdr;
+            while (r < moov_size) {
+                nt_box_t c;
+                if (!nt_mp4_box_mem(mbuf, moov_size, r, &c)) {
+                    ret = NT_EFORMAT;
+                    goto done;
+                }
+                if (!nt_box_is(c.type, "udta") && !nt_box_is(c.type, "meta")) {
+                    if (!nt_write_all(dfd, mbuf + c.off, (unsigned)c.size)) {
+                        ret = nt_errcode();
+                        goto done;
+                    }
+                }
+                r = c.off + c.size;
+            }
+            static const unsigned char z4[4] = {0, 0, 0, 0};
+            static const unsigned char hdlr[25] = {0, 0, 0, 0, 0, 0, 0, 0, 'm', 'd', 'i', 'r', 0,
+                                                   0, 0, 0, 0, 0, 0, 0, 0, 0,   0,   0,   0};
+            if (!nt_mp4_head(dfd, "udta", meta_total, 0) || !nt_mp4_head(dfd, "meta", 4ull + 33ull + ilst_total, 0) ||
+                !nt_write_all(dfd, z4, 4) || !nt_mp4_head(dfd, "hdlr", 25, 0) || !nt_write_all(dfd, hdlr, 25) ||
+                !nt_mp4_head(dfd, "ilst", entries, 0)) {
+                ret = nt_errcode();
+                goto done;
+            }
+            if ((tlen && !nt_mp4_text(dfd, nt_m4a_nam, j->title, tlen)) ||
+                (arlen && !nt_mp4_text(dfd, nt_m4a_art, j->artist, arlen)) ||
+                (aalen && !nt_mp4_text(dfd, nt_m4a_aart, j->album_artist, aalen)) ||
+                (ablen && !nt_mp4_text(dfd, nt_m4a_alb, j->album, ablen)) ||
+                (lyr_len && !nt_mp4_text(dfd, nt_m4a_lyr, lyrics, lyr_len)) ||
+                (yr_len && !nt_mp4_text(dfd, nt_m4a_day, yr, yr_len)) ||
+                (j->track && !nt_mp4_pair(dfd, "trkn", j->track)) || (j->disc && !nt_mp4_pair(dfd, "disk", j->disc)) ||
+                (cfd >= 0 && (!nt_mp4_head(dfd, "covr", 16ull + (unsigned long long)csize, 0) ||
+                              !nt_mp4_data(dfd, 13, (unsigned long long)csize) || !nt_copy_fd(cfd, dfd, csize, buf)))) {
+                ret = nt_errcode();
+                goto done;
+            }
+        } else {
+            if (lseek(sfd, b.off, 0) != b.off || !nt_copy_fd(sfd, dfd, b.size, buf)) {
+                ret = nt_errcode();
+                goto done;
+            }
+        }
+        p = b.off + b.size;
+    }
+    if (fsync(dfd) != 0) {
+        ret = nt_errcode();
+        goto done;
+    }
+    if (close(dfd) != 0) {
+        dfd = -1;
+        ret = nt_errcode();
+        goto done;
+    }
+    dfd = -1;
+
+done:
+    if (buf) free(buf);
+    if (mbuf) free(mbuf);
+    if (cfd >= 0) close(cfd);
+    if (sfd >= 0) close(sfd);
+    if (dfd >= 0) close(dfd);
+    if (ret != NT_OK) unlink(j->dst);
+    return ret;
+}
+
 static int nt_write_mp3(const nt_job_t *j) {
     int ret = NT_OK, sfd = -1, dfd = -1, cfd = -1;
     unsigned char *buf = (unsigned char *)0;
@@ -604,5 +985,6 @@ int nt_write(const nt_job_t *j) {
     if (!j || !j->src || !j->dst) return NT_EFORMAT;
     if (j->type == 1) return nt_write_mp3(j);
     if (j->type == 2) return nt_write_flac(j);
+    if (j->type == 3) return nt_write_m4a(j);
     return NT_EFORMAT;
 }
