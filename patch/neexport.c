@@ -6,6 +6,8 @@
 #include "stock.h"
 #include "common.h"
 #include "home.h"
+#include "i18n.h"
+#include "nepage.h"
 #include "neaudio.h"
 #include "necover.h"
 #include "nelyric.h"
@@ -254,7 +256,7 @@ typedef struct {
 static struct {
     xe_song_t *songs;
     int n, cur, active, armed, cancel, finished;
-    unsigned timer, auth_gen, seq, req_gen;
+    unsigned timer, auth_gen, seq, req_gen, ui_gen;
     int req_kind;
     char target[NE_EXPORT_PATH];
     xe_job_t *job;
@@ -265,6 +267,8 @@ static int xe_timer_cb(const void *unused);
 static void xe_update_timer(void);
 static void xe_finish(void);
 static void *xe_worker(void *arg);
+
+static void xe_changed(void) { ++xe.ui_gen; }
 
 static void xe_free_songs(void) {
     if (xe.songs) free(xe.songs);
@@ -300,6 +304,7 @@ static void xe_finish(void) {
     xe.finished = 1;
     xe.cancel = 0;
     ne_cache_export_clear();
+    xe_changed();
 }
 
 static int xe_type_supported(const char *type) { return xe_type(type) != (const char *)0; }
@@ -476,12 +481,41 @@ const char *ne_export_err_key(int err) {
 
 /* -------------------------------------------------------------------------------------------------------------------------------------------- UI step */
 
+static void xe_announce(void) {
+    unsigned moved = 0;
+    if (xe.songs)
+        for (int i = 0; i < xe.n; ++i)
+            if (xe.songs[i].state == 2) ++moved;
+    unsigned fail = ne_export_fail_count(), warn = ne_export_warn_count();
+    char msg[192], part[64];
+    if (moved == 1)
+        snprintf(msg, sizeof msg, "%s", TR("Moved 1 song"));
+    else
+        m1_fmt(msg, sizeof msg, TR("Moved %d songs"), (int)moved);
+    if (fail) {
+        m1_fmt(part, sizeof part, TR("%d failed"), (int)fail);
+        m1_cat(msg, sizeof msg, " \xc2\xb7 ");
+        m1_cat(msg, sizeof msg, part);
+    }
+    if (warn) {
+        if (warn == 1)
+            snprintf(part, sizeof part, "%s", TR("1 warning"));
+        else
+            m1_fmt(part, sizeof part, TR("%d warnings"), (int)warn);
+        m1_cat(msg, sizeof msg, " \xc2\xb7 ");
+        m1_cat(msg, sizeof msg, part);
+    }
+    pod_toast(msg);
+}
+
 static unsigned xe_next_gen(void) { return ++xe.seq; }
 
 static void xe_merge_detail(xe_song_t *s, const ne_meta_t *m) {
     if (m->title[0]) {
+        int changed = strcmp(s->title, m->title) != 0;
         xe_copy(s->meta_title, sizeof s->meta_title, m->title);
         xe_copy(s->title, sizeof s->title, m->title);
+        if (changed) xe_changed();
     }
     if (m->artist[0]) xe_copy(s->meta_artist, sizeof s->meta_artist, m->artist);
     if (m->album[0]) xe_copy(s->meta_album, sizeof s->meta_album, m->album);
@@ -514,6 +548,7 @@ static int xe_tmp_path(char *out, unsigned cap, const char *base) {
 static void xe_song_fail(xe_song_t *s, int err) {
     s->state = 3;
     s->err = err;
+    xe_changed();
 }
 
 static int xe_job_start(xe_song_t *s) {
@@ -571,7 +606,10 @@ static void xe_step(void) {
         pct = j->pct;
         pthread_mutex_unlock(xe_mu);
         xe_song_t *s = (xe.cur >= 0 && xe.cur < xe.n) ? &xe.songs[xe.cur] : (xe_song_t *)0;
-        if (s && pct < 100) s->pct = pct;
+        if (s && pct < 100 && s->pct != pct) {
+            s->pct = pct;
+            xe_changed();
+        }
         if (!done) {
             xe_update_timer();
             return;
@@ -584,6 +622,7 @@ static void xe_step(void) {
                 s->err = 0;
                 ne_cache_remove(s->id);
                 xe.cur++;
+                xe_changed();
                 if (xe.cancel) {
                     free(j);
                     xe_finish();
@@ -601,6 +640,7 @@ static void xe_step(void) {
                 s->state = 3;
                 s->err = rc;
                 xe.cur++;
+                xe_changed();
             }
         }
         free(j);
@@ -620,6 +660,7 @@ static void xe_step(void) {
     }
     for (;;) {
         if (xe.cur >= xe.n) {
+            xe_announce();
             xe_finish();
             return;
         }
@@ -633,6 +674,7 @@ static void xe_step(void) {
             s->lrc_cache[0] = 0;
             s->cover_waits = 0;
             s->lyric_tried = 0;
+            xe_changed();
             if (!xe_type_supported(s->cache_type)) {
                 xe_song_fail(s, NE_XE_FORMAT);
                 xe.cur++;
@@ -778,7 +820,9 @@ static void xe_step(void) {
 static int xe_timer_cb(const void *unused) {
     (void)unused;
     xe.timer = 0;
+    unsigned g = xe.ui_gen;
     xe_step();
+    if (xe.ui_gen != g) nemusic_export_changed();
     xe_update_timer();
     return RET_OK;
 }

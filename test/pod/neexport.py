@@ -1663,4 +1663,364 @@ def cached_select_tests(ctx):
            f'Move to Folder on a marked song arms only that song id ({m.export_log})')
 
 
-SECTIONS = [tag_tests, protect_tests, api_export_tests, move_picker_tests, path_tests, flow_tests, cached_select_tests]
+def ui_flow_tests(ctx):
+    """Export progress page and completion/background feedback: Moving Songs frame rows/chrome, done/failed toast,
+    cached list/footer refresh, background completion toast, Cancel/Back cancel, Clear All/logout cancel ordering."""
+    expect = ctx.expect
+    import pod_i18n
+    NE = sibling('netease')
+    O = NE.O
+    ROW_SIZE = 172
+    XE_OK, XE_EXISTS, XE_FORMAT, XE_CARD, XE_IO, XE_TRY, XE_CANCEL = range(7)
+    MP3_SRC = b'ID3\x03\x00\x00\x00\x00\x00\x00OLD' + b'\xff\xfb' + b'A' * 120
+    COVER = jpeg_header(16) + b'COVER' * 4
+    ROOT = '/mnt/mmc/Music'
+    NDIR = NE.NE_AUDIO_DIR
+
+    def no_tmp(m):
+        return not any(k.endswith('.m1tmp') for k in m.fs)
+
+    def route(req):
+        url = req['url']
+        if url.endswith('/api/nuser/account/get'):
+            return NE._body({'code': 200, 'profile': {'userId': 42, 'nickname': 'Move Tester', 'vipType': 0},
+                             'account': {'id': 42}})
+        if url.endswith('/api/song/like/get'):
+            return NE._body({'code': 200, 'ids': []})
+        if url.endswith('/api/v3/song/detail'):
+            return {'rc': 0, 'code': 500, 'body': b''}
+        if url.endswith('/api/song/lyric'):
+            return NE._body({'code': 200, 'lrc': {'lyric': ''}})
+        if url.endswith('/api/logout'):
+            return NE._body({'code': 200})
+        return NE._body({'code': 200})
+
+    def cache_entries(m, specs):
+        entries = []
+        for i, sp in enumerate(specs):
+            typ = sp.get('type', 'mp3')
+            NE._cache_file(m, sp['id'], typ, sp.get('data', MP3_SRC))
+            entries.append({'id': sp['id'], 'title': sp['title'], 'sub': sp.get('artist', 'Move Artist'),
+                            'album': sp.get('album', 'Move Album'), 'art': sp.get('art', ''), 'level': 'lossless',
+                            'type': typ, 'size': sp.get('size', 600000), 'dur': 1000, 'last': 100 - i, 'saved': i + 1})
+            art = sp.get('art', '')
+            if art:
+                p = NE._cache_cover_path(m, art)
+                m.fs[p] = COVER
+                m.present.add(p)
+            if sp.get('lyric'):
+                lp = m.alloc(96)
+                m.call(PSYMS['ne_lyric_cache_path'], a0=m.cstr(sp['id']), a1=lp, a2=96, count=2_000_000)
+                m.fs[m.read_cstr(lp)] = b'\xef\xbb\xbf' + sp['lyric'].encode()
+        NE._cache_index(m, entries, next_seq=300)
+
+    def make_m(specs, logged=False):
+        m = NE.page_m(route, logged=logged)
+        cache_entries(m, specs)
+        expect(NE.page_open(m) == 0, 'the NetEase page opens for the export progress test')
+        if logged:
+            pcb = m.timers[0][0]
+            for _ in range(4):
+                if m.call(PSYMS['ne_api_step'], count=200_000_000) == 0:
+                    break
+                m.call(pcb, a0=0, count=120_000_000)
+        return m
+
+    def row(m, i):
+        out = m.alloc(ROW_SIZE)
+        m.u.mem_write(out, bytes(ROW_SIZE))
+        if m.call(PSYMS['ne_export_row'], a0=i, a1=out, count=2_000_000) != 1:
+            return None
+        raw = bytes(m.u.mem_read(out, ROW_SIZE))
+        state, pct, err = struct.unpack_from('<iIi', raw, 160)
+        return {'id': raw[:32].split(b'\0', 1)[0].decode('utf-8', 'replace'),
+                'title': raw[32:160].split(b'\0', 1)[0].decode('utf-8', 'replace'),
+                'state': state, 'pct': pct, 'err': err}
+
+    def active(m):
+        return s32(m.call(PSYMS['ne_export_active'], count=1_000_000))
+
+    def err_key(m, err):
+        return m.read_cstr(m.call(PSYMS['ne_export_err_key'], a0=err, count=500_000))
+
+    def run_thread(m):
+        while m.thread is not None:
+            fn, arg = m.thread
+            m.thread = None
+            m.call(fn, a0=arg, count=1 << 30)
+
+    def tick_export(m, cb, drain=True):
+        m.call(cb, a0=0, count=120_000_000)
+        calls = list(m.calls)
+        if drain:
+            while m.thread is not None:
+                fn, arg = m.thread
+                m.thread = None
+                m.call(fn, a0=arg, count=1 << 30)
+                calls += list(m.calls)
+        return calls
+
+    def fire_fg(m):
+        fn, fctx = m.bound[(m.window, O['EVT_WINDOW_TO_FG'])]
+        m.call(fn, a0=fctx, a1=0, count=120_000_000)
+
+    def fire_bg(m):
+        fn, bctx = m.bound[(m.window, O['EVT_WINDOW_TO_BG'])]
+        m.call(fn, a0=bctx, a1=0, count=10_000_000)
+
+    def click_calls(m, name):
+        NE.page_click(m, name)
+        return list(m.calls)
+
+    def begin_export(m, target=ROOT):
+        before = len(m.timers)
+        ok = s32(m.call(PSYMS['ne_export_begin'], a0=m.cstr(target), count=20_000_000))
+        new = m.timers[before:]
+        cb = new[0][0] if new else None
+        expect(ok == 1 and cb is not None, f'export begins and starts its own timer ({ok}, {cb})')
+        return cb
+
+    def select_and_start(m, artist, album, count, target=ROOT):
+        NE.page_tap(m, NE.text_y(m, 'Cached Songs'))
+        NE.page_tap(m, NE.text_y(m, artist))
+        NE.page_tap(m, NE.text_y(m, album))
+        NE.page_click(m, 'btn_more')
+        NE.page_click(m, 'rp_item0')
+        NE.page_click(m, 'btn_selall')
+        expect(m.wtext.get(m.widgets['label_title']) == f'{count} Selected',
+               f'all selected cached rows are marked before Move to Folder ({m.wtext.get(m.widgets["label_title"])})')
+        m.traps[PSYMS['lupick_open_move']] = 'picker_move'
+        m.handlers[PSYMS['lupick_open_move']] = 'picker_move'
+        NE.page_click(m, 'ne_move')
+        expect(active(m) == 0 and s32(m.call(PSYMS['ne_export_count'], count=1_000_000)) == count
+               and m.wtext.get(m.widgets['label_title']) == f'{count} Selected',
+               'Move to Folder arms the export and keeps selection active while the picker is open')
+        cb = begin_export(m, target)
+        expect(active(m) == 1, 'ne_export_begin starts the armed session')
+        return cb
+
+    # Every new key is translated in all 13 languages, and the error keys map to their words.
+    for k in ('Moving Songs', 'Moving %d', 'Moved 1 song', 'Moved %d songs', 'File exists', 'Unsupported format',
+              '1 warning', '%d warnings'):
+        expect(k in pod_i18n.TEXT and all(pod_i18n.TEXT[k][loc] for loc in pod_i18n.LOCALES),
+               f'{k} is translated in all 13 languages')
+    m0 = NE.page_m(route, logged=False)
+    for e, want in ((XE_EXISTS, 'File exists'), (XE_FORMAT, 'Unsupported format'), (XE_CARD, 'Card is full'),
+                    (XE_TRY, 'Try Again')):
+        expect(err_key(m0, e) == want, f'ne_export_err_key maps {e} to {want} ({err_key(m0, e)})')
+
+    # 1. Progress frame, rows Waiting -> Moving -> Done / Failed: File exists, completion toast with counts,
+    # cached list and footer rebuilt on return.
+    art1 = 'https://p1.music.126.net/move-4101.jpg'
+    specs = [
+        {'id': '4101', 'title': 'Alpha Song', 'artist': 'Move Artist', 'album': 'Move Album', 'art': art1,
+         'lyric': '[00:01.00]Alpha'},
+        {'id': '4102', 'title': 'Beta Song', 'artist': 'Move Artist', 'album': 'Move Album'},
+        {'id': '4103', 'title': 'Conflict Song', 'artist': 'Move Artist', 'album': 'Move Album'},
+        {'id': '4104', 'title': 'Keep Song', 'artist': 'Other Artist', 'album': 'Other Album'},
+    ]
+    m = make_m(specs, logged=False)
+    conflict_dst = f'{ROOT}/Move Artist/Move Album/Conflict Song.mp3'
+    m.fs[conflict_dst] = b'OLD DEST'
+    m.watch[PSYMS['ne_export_close']] = 'export_close'
+    cb = select_and_start(m, 'Move Artist', 'Move Album', 3)
+    expect(m.wtext.get(m.widgets['label_title']) == '3 Selected',
+           'selection stays active until NetEase returns to the foreground')
+    fire_fg(m)
+    expect(m.wtext.get(m.widgets['nemusic_title']) == 'Moving Songs'
+           and m.wtext.get(m.widgets['label_title']) == 'Moving Songs'
+           and vis(m, 'ne_play') == (0, 0) and vis(m, 'ne_shuffle') == (0, 0)
+           and vis(m, 'btn_backtoplayer') == (0, 0) and vis(m, 'btn_more') == (0, 0)
+           and vis(m, 'btn_selall') == (0, 0) and vis(m, 'ne_bar') == (0, 0)
+           and vis(m, 'ne_cancel') == (1, 1) and vis(m, 'btn_return') == (1, 1)
+           and m.props.get((m.widgets['btn_return'], 'style:normal:icon')) == 'ah_nav_back',
+           'returning with an active export exits selection, pushes the Moving Songs frame with Back and Cancel, and hides Play/Shuffle/Now Playing/More')
+    texts, styles, _, _ = NE.page_paint(m)
+    plain = [t for t, _ in texts]
+    expect(plain.count('Waiting') == 3 and 'Alpha Song' in plain and 'Beta Song' in plain and 'Conflict Song' in plain
+           and 'Keep Song' not in plain and 'label_row_title' in styles and 'label_row_sub' in styles,
+           f'the Moving Songs frame lists the selected songs Waiting with the track row styles ({plain})')
+    ys = {t: rc[1] for (t, rc), st in zip(texts, styles) if st == 'label_row_title'}
+    expect(ys.get('Alpha Song', 0) + 64 == ys.get('Beta Song') and ys.get('Beta Song', 0) + 64 == ys.get('Conflict Song')
+           and m.props.get((m.sv, 'virtual_h')) >= 104 + 3 * 64,
+           f'the progress rows keep the 64 px track pitch and scroll height ({ys}, {m.props.get((m.sv, "virtual_h"))})')
+    for _ in range(20):
+        r0 = row(m, 0)
+        if r0 and r0['state'] == 2:
+            break
+        tick_export(m, cb)
+    r0 = row(m, 0)
+    plain = NE.paint_text(m)
+    expect(r0 and r0['state'] == 2 and 'Done' in plain
+           and any(t.startswith('Moving ') and t.endswith('%') for t in plain)
+           and vis(m, 'ne_cancel') == (1, 1),
+           f'after the first worker finishes row 0 is Done, the next is Moving N%, and Cancel is visible ({plain})')
+    calls = []
+    for _ in range(400):
+        if not active(m):
+            break
+        calls += tick_export(m, cb)
+    toast_list = [c[1] for c in calls if c[0] == 'toast']
+    expect(active(m) == 0 and any(t.startswith('Moved 2 songs') and '1 failed' in t and '1 warning' in t for t in toast_list),
+           f'completing 2 moves with one failure and one warning shows the counted toast ({toast_list})')
+    plain = NE.paint_text(m)
+    expect(plain.count('Done') >= 2 and 'Failed: File exists' in plain and vis(m, 'ne_cancel') == (0, 0)
+           and vis(m, 'btn_return') == (1, 1),
+           f'the finished page shows Done rows, Failed: File exists, keeps Back and hides Cancel ({plain}, {vis(m, "ne_cancel")})')
+    a_dst = f'{ROOT}/Move Artist/Move Album/Alpha Song.mp3'
+    b_dst = f'{ROOT}/Move Artist/Move Album/Beta Song.mp3'
+    expect(a_dst in m.fs and b_dst in m.fs and m.fs.get(conflict_dst) == b'OLD DEST'
+           and f'{NDIR}/4101.mp3' not in m.fs and f'{NDIR}/4102.mp3' not in m.fs
+           and f'{NDIR}/4103.mp3' in m.fs and f'{NDIR}/4104.mp3' in m.fs and no_tmp(m),
+           'moved songs leave the cache, the conflicting and unselected songs stay cached with the old target untouched, no temps')
+    back_calls = click_calls(m, 'btn_return')
+    expect(m.wtext.get(m.widgets['label_title']) == 'Move Album' and 'Conflict Song' in NE.paint_text(m)
+           and 'Alpha Song' not in NE.paint_text(m) and 'Beta Song' not in NE.paint_text(m)
+           and any(c[0] == 'export_close' for c in back_calls)
+           and m.call(PSYMS['ne_export_count'], count=1_000_000) == 0,
+           f'Back leaves the finished progress page, closes its rows and shows the remaining failed song ({NE.paint_text(m)})')
+    NE.page_click(m, 'btn_return')
+    NE.page_click(m, 'btn_return')
+    plain = NE.paint_text(m)
+    expect('Move Artist' in plain and 'Other Artist' in plain and any('2 songs' in t for t in plain)
+           and m.call(PSYMS['ne_cache_total'], count=2_000_000) == 2 * 600000,
+           f'returning to Cached Songs rebuilds the list and footer for the 2 remaining songs ({plain}, {m.call(PSYMS["ne_cache_total"], count=2_000_000)})')
+
+    # 2. Background/other-page completion: page timer off, export timer keeps running, toast still fires once;
+    # returning shows the completed result page.
+    art2 = 'https://p1.music.126.net/move-4201.jpg'
+    m = make_m([{'id': '4201', 'title': 'Background Song', 'artist': 'Back Artist', 'album': 'Back Album',
+                 'art': art2, 'lyric': '[00:01.00]Back'}], logged=False)
+    cb = select_and_start(m, 'Back Artist', 'Back Album', 1)
+    fire_fg(m)
+    expect(vis(m, 'ne_cancel') == (1, 1), 'the progress frame is showing before backgrounding')
+    bg_calls = []
+    fn, bctx = m.bound[(m.window, O['EVT_WINDOW_TO_BG'])]
+    m.call(fn, a0=bctx, a1=0, count=10_000_000)
+    bg_calls += list(m.calls)
+    expect(any(c[0] == 'timer_remove' for c in bg_calls), 'EVT_WINDOW_TO_BG removes the page timer')
+    for _ in range(200):
+        if not active(m):
+            break
+        bg_calls += tick_export(m, cb)
+    bg_toasts = [c[1] for c in bg_calls if c[0] == 'toast']
+    expect(active(m) == 0 and bg_toasts == ['Moved 1 song'],
+           f'the export completes and toasts Moved 1 song with no page timer ({bg_toasts})')
+    fg_calls = []
+    fire_fg(m)
+    fg_calls += list(m.calls)
+    expect(not [c for c in fg_calls if c[0] == 'toast'], 'returning to the foreground does not toast the completed export again')
+    plain = NE.paint_text(m)
+    expect(m.wtext.get(m.widgets['label_title']) == 'Moving Songs' and 'Background Song' in plain and 'Done' in plain
+           and vis(m, 'ne_cancel') == (0, 0),
+           f'returning to NetEase shows the completed Moving Songs result with Done and no Cancel ({plain})')
+    NE.page_click(m, 'btn_return')
+    expect(f'{ROOT}/Back Artist/Back Album/Background Song.mp3' in m.fs and f'{NDIR}/4201.mp3' not in m.fs
+           and m.wtext.get(m.widgets['label_title']) == 'Back Album' and no_tmp(m),
+           'leaving the completed background export returns to the rebuilt cached tracks list')
+
+    # 3. Cancel and Back during an active export cancel it, keep the current song cached with no temps, and exit the page.
+    m = make_m([
+        {'id': '4301', 'title': 'First Cancel', 'artist': 'Cancel Artist', 'album': 'Cancel Album'},
+        {'id': '4302', 'title': 'Second Cancel', 'artist': 'Cancel Artist', 'album': 'Cancel Album'}], logged=False)
+    m.watch[PSYMS['ne_export_cancel']] = 'export_cancel'
+    cb = select_and_start(m, 'Cancel Artist', 'Cancel Album', 2)
+    fire_fg(m)
+    for _ in range(30):
+        r0 = row(m, 0)
+        if r0 and r0['state'] == 2:
+            break
+        tick_export(m, cb)
+    expect(row(m, 0)['state'] == 2 and active(m) == 1, 'cancel scenario has the first song moved and the second still active')
+    cancel_calls = click_calls(m, 'ne_cancel')
+    expect(any(c[0] == 'export_cancel' for c in cancel_calls) and active(m) == 0
+           and m.wtext.get(m.widgets['label_title']) == 'Cancel Album'
+           and 'Second Cancel' in NE.paint_text(m) and 'First Cancel' not in NE.paint_text(m)
+           and f'{NDIR}/4301.mp3' not in m.fs and f'{NDIR}/4302.mp3' in m.fs
+           and f'{ROOT}/Cancel Artist/Cancel Album/Second Cancel.mp3' not in m.fs and no_tmp(m),
+           f'Cancel takes the Cancel pill out, cancels the session, keeps the current song cached and exits the page ({cancel_calls})')
+
+    # Back on the progress page while active calls ne_export_cancel too.
+    m = make_m([
+        {'id': '4311', 'title': 'Back Cancel', 'artist': 'Back Artist 2', 'album': 'Back Album 2'},
+        {'id': '4312', 'title': 'Back Keep', 'artist': 'Back Artist 2', 'album': 'Back Album 2'}], logged=False)
+    m.watch[PSYMS['ne_export_cancel']] = 'export_cancel'
+    cb = select_and_start(m, 'Back Artist 2', 'Back Album 2', 2)
+    fire_fg(m)
+    back_calls = click_calls(m, 'btn_return')
+    expect(any(c[0] == 'export_cancel' for c in back_calls) and active(m) == 0
+           and m.wtext.get(m.widgets['label_title']) == 'Back Album 2'
+           and f'{NDIR}/4311.mp3' in m.fs and f'{NDIR}/4312.mp3' in m.fs and no_tmp(m),
+           'Back on the active progress page calls ne_export_cancel, leaves the page and preserves the cached songs')
+
+    # 4. Clear All with an asynchronous cancel pending defers cache clearing until the export has cleaned up.
+    m = make_m([
+        {'id': '4401', 'title': 'Clear First', 'artist': 'Clear Artist', 'album': 'Clear Album', 'art': art2,
+         'lyric': '[00:01.00]Clear1'},
+        {'id': '4402', 'title': 'Clear Second', 'artist': 'Clear Artist', 'album': 'Clear Album'}], logged=False)
+    m.watch[PSYMS['ne_export_cancel']] = 'export_cancel'
+    m.watch[PSYMS['ne_cache_clear']] = 'ne_cache_clear'
+    cb = select_and_start(m, 'Clear Artist', 'Clear Album', 2)
+    fire_fg(m)
+    for _ in range(30):
+        r0 = row(m, 0)
+        if r0 and r0['state'] == 2:
+            break
+        tick_export(m, cb)
+    expect(row(m, 0)['state'] == 2 and active(m) == 1 and row(m, 1)['state'] == 1,
+           'Clear All scenario has the first song moved and the second active')
+    # Run the second song to its worker without draining it, leaving xe.job active for an asynchronous cancel.
+    tick_export(m, cb, drain=False)
+    run_thread(m)
+    tick_export(m, cb, drain=False)
+    expect(m.thread is not None and active(m) == 1 and row(m, 1)['state'] == 1,
+           'the second song has an active worker job before Cancel')
+    cancel_calls = click_calls(m, 'ne_cancel')
+    expect(any(c[0] == 'export_cancel' for c in cancel_calls) and active(m) == 1,
+           'Cancel with an active worker keeps the session active until the worker stops and cleans up')
+    NE.page_click(m, 'btn_return')
+    NE.page_click(m, 'btn_return')
+    expect(m.wtext.get(m.widgets['label_title']) == 'Cached Songs', 'the cancelled progress page returns to the Cached Songs root')
+    m.confirm_yes = True
+    NE.page_click(m, 'btn_more')
+    clear_calls = click_calls(m, 'rp_item2')
+    expect(any(c[0] == 'export_cancel' for c in clear_calls)
+           and not any(c[0] == 'ne_cache_clear' for c in clear_calls)
+           and active(m) == 1 and f'{NDIR}/4402.mp3' in m.fs,
+           f'Clear All calls ne_export_cancel and waits for cleanup before ne_cache_clear ({clear_calls})')
+    if m.thread is not None:
+        run_thread(m)
+    finish_calls = tick_export(m, cb)
+    expect(active(m) == 0 and any(c[0] == 'ne_cache_clear' for c in finish_calls)
+           and f'{NDIR}/4402.mp3' not in m.fs and m.call(PSYMS['ne_cache_total'], count=2_000_000) == 0
+           and no_tmp(m) and m.props.get((m.widgets['label_status'], 'visible')) == 1
+           and m.wtext.get(m.widgets['label_status']) == 'No Results',
+           f'after cleanup finishes the pending Clear All removes the remaining cache ({finish_calls}, {m.wtext.get(m.widgets["label_status"])})')
+
+    # 5. Logout/session reset cancels an active export before the session list is cleared.
+    m = make_m([
+        {'id': '4501', 'title': 'Logout One', 'artist': 'Logout Artist', 'album': 'Logout Album'},
+        {'id': '4502', 'title': 'Logout Two', 'artist': 'Logout Artist', 'album': 'Logout Album'}], logged=True)
+    m.watch[PSYMS['ne_export_cancel']] = 'export_cancel'
+    m.watch[PSYMS['ne_list_clear']] = 'ne_list_clear'
+    cb = select_and_start(m, 'Logout Artist', 'Logout Album', 2)
+    fire_fg(m)
+    expect(active(m) == 1 and m.wtext.get(m.widgets['label_title']) == 'Moving Songs', 'logged-in export starts its progress page')
+    gen = s32(m.call(PSYMS['ne_auth_gen'], count=1_000_000))
+    expect(s32(m.call(PSYMS['ne_api_logout'], a0=gen, count=2_000_000)) == 0, 'the scripted logout queues')
+    run_thread(m)
+    expect(m.call(PSYMS['ne_api_logged_in'], count=1_000_000) == 0, 'the logout worker clears the login state')
+    out_calls = []
+    fire_fg(m)
+    out_calls += list(m.calls)
+    cancel_at = next((i for i, c in enumerate(out_calls) if c[0] == 'export_cancel'), -1)
+    list_at = next((i for i, c in enumerate(out_calls) if c[0] == 'ne_list_clear'), -1)
+    expect(cancel_at >= 0 and list_at > cancel_at and active(m) == 0
+           and m.wtext.get(m.widgets['label_title']) == 'NetEase Cloud Music'
+           and 'Sign in to NetEase Cloud Music' in NE.paint_text(m)
+           and f'{NDIR}/4501.mp3' in m.fs and f'{NDIR}/4502.mp3' in m.fs and no_tmp(m)
+           and m.call(PSYMS['ne_export_count'], count=1_000_000) == 0,
+           f'logout cancels the active export before resetting the session and keeps the cached songs ({out_calls})')
+
+
+SECTIONS = [tag_tests, protect_tests, api_export_tests, move_picker_tests, path_tests, flow_tests, cached_select_tests, ui_flow_tests]

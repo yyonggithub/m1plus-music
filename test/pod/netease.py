@@ -1698,7 +1698,7 @@ class PageMachine(PlayMachine):
 
 PAGE_NAMES = ('nemusic_listview', 'nemusic_scrollview', 'nemusic_view', 'label_status', 'ne_spin', 'label_title', 'nemusic_title', 'img_nb_fade',
               'label_row_title', 'label_row_sub', 'label_badge', 'label_chip_on', 'label_chip_off', 'label_quality_value', 'label_search_text', 'label_search_hint', 'label_search_chip', 'label_search_chip_on', 'ne_play', 'ne_shuffle', 'btn_more', 'ne_scan', 'ne_import',
-              'btn_selall', 'ne_bar', 'ne_dl', 'ne_next', 'ne_after', 'ne_pladd', 'ne_pldel', 'ne_move', 'ne_select', 'label_grid_title', 'label_grid_sub',
+              'btn_selall', 'ne_bar', 'ne_dl', 'ne_next', 'ne_after', 'ne_pladd', 'ne_pldel', 'ne_move', 'ne_cancel', 'ne_select', 'label_grid_title', 'label_grid_sub',
               'sg_rail', 'sg_bubble', 'sg_bubble_letter', 'label_hdr', 'label_rail', 'label_rail_on',
               'ne_sfield', 'ne_sfield_text', 'ne_sfield_hint', 'ne_sfield_clear',
               'btn_return', 'btn_backtoplayer', 'rm_scrim', 'rm_card', 'rp_scrim', 'rp_card',
@@ -3115,7 +3115,7 @@ def ui_tests(ctx):
     expect(tree.name == 'm1plus_nemusic_page' and all(f(n) is not None for n in (
         'btn_return', 'btn_backtoplayer', 'label_title', 'nemusic_title', 'nemusic_listview', 'nemusic_scrollview', 'nemusic_view',
         'label_status', 'ne_spin', 'label_row_title', 'label_row_sub', 'label_badge', 'label_chip_on', 'label_chip_off', 'label_quality_value', 'ne_play', 'ne_shuffle', 'btn_more',
-        'btn_selall', 'ne_bar', 'ne_dl', 'ne_next', 'ne_after', 'ne_pladd', 'ne_pldel', 'ne_move', 'ne_select', 'label_grid_title', 'label_grid_sub',
+        'btn_selall', 'ne_bar', 'ne_dl', 'ne_next', 'ne_after', 'ne_pladd', 'ne_pldel', 'ne_move', 'ne_cancel', 'ne_select', 'label_grid_title', 'label_grid_sub',
         'sg_rail', 'sg_bubble', 'sg_bubble_letter', 'label_hdr', 'label_rail', 'label_rail_on',
         'vs_scrim', 'vs_card', 'vs_hair', 'vs_glyph4', 'vs_glyph5', 'vs_glyph6', 'vs_glyph7',
         'ne_sfield', 'ne_sfield_mag', 'ne_sfield_hint', 'ne_sfield_text', 'ne_sfield_clear',
@@ -3131,6 +3131,9 @@ def ui_tests(ctx):
            and f('ne_move').get('visible') == 'false' and f('ne_move').get('sensitive') == 'false'
            and f('ne_move').get('tr_text') == 'Move to Folder' and f('ne_move').get('style:normal:bg_color') == '#E5E5EA'
            and f('ne_move').get('style:disable:text_color') == '#98989D' and f('ne_move').get('style:normal:font_size') == '18'
+           and f('ne_cancel').get('visible') == 'false' and f('ne_cancel').get('sensitive') == 'false'
+           and f('ne_cancel').get('tr_text') == 'Cancel' and f('ne_cancel').get('style:normal:bg_color') == '#E5E5EA'
+           and (f('ne_cancel').x, f('ne_cancel').y, f('ne_cancel').w, f('ne_cancel').h) == (16, O['WIN_H'] - O['SG_BAR_H'] + (O['SG_BAR_H'] - O['SG_PILL_H']) // 2, 288, O['SG_PILL_H'])
            and f('rp_item5') is not None
            and bar.w == 300 and [c.x for c in bar.children] == [0, 60, 120, 180, 240, 6]
            and [c.name for c in bar.children] == ['ne_dl', 'ne_next', 'ne_after', 'ne_pladd', 'ne_pldel', 'ne_move']

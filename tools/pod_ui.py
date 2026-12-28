@@ -3895,6 +3895,11 @@ def build_nemusic_page(page):
     flat_pill(move, LP_PILL_RGB, LP_PILL_DOWN_RGB, o['SG_PILL_R'], RAISED_RGB, '#000000', SG_PILL_PX, LP_PILL_DIM_RGB)
     bar.children.append(move)
     root.children.append(bar)
+    cancel = hidden(Widget('button', 16, CLIENT_H - o['SG_BAR_H'] + (o['SG_BAR_H'] - o['SG_PILL_H']) // 2,
+                           SCREEN_W - 32, o['SG_PILL_H'], [
+                               ('name', 'ne_cancel'), ('enable', 'true'), pod_i18n.text_prop('Cancel')]))
+    flat_pill(cancel, LP_PILL_RGB, LP_PILL_DOWN_RGB, o['SG_PILL_R'], RAISED_RGB, '#000000', SG_PILL_PX, LP_PILL_DIM_RGB)
+    root.children.append(cancel)
     root.children.extend(row_menu(album=True))
     root.children.extend(popup_menu())
     return root

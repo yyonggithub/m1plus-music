@@ -19,7 +19,7 @@ artist = 歌手 / Künstler ...).
 """
 
 LOCALES = ['en_US', 'zh_CN', 'zh_HK', 'ja_JP', 'ko_KR', 'fr_FR', 'ge_DE', 'sp_ES', 'it_IT', 'th_TH', 'po_PL', 'ru_RU', 'uk_UK']
-COUNT_PREFIXES = ('%d', 'Added %d', 'Downloading %d', 'Skipped %d', 'See All (', 'Remove %d ', 'Scan %d ', 'Disc %d')   # keys whose text holds the count as %d (the checks of tools/mod_strings.py and test/pod/i18n.py)
+COUNT_PREFIXES = ('%d', 'Added %d', 'Downloading %d', 'Moving %d', 'Moved %d songs', 'Skipped %d', 'See All (', 'Remove %d ', 'Scan %d ', 'Disc %d')   # keys whose text holds the count as %d (the checks of tools/mod_strings.py and test/pod/i18n.py)
 TWINS = {'de_DE': 'ge_DE', 'es_ES': 'sp_ES', 'pl_PL': 'po_PL'}      # unreachable stub tables -> the table that holds their language
 ALL_TABLES = sorted(LOCALES + list(TWINS))
 
@@ -2658,6 +2658,24 @@ TEXT.update([
     _t('Remove', '移除', '移除', '削除', '제거', 'Retirer', 'Entfernen', 'Eliminar', 'Rimuovi', 'นำออก', 'Usuń', 'Удалить', 'Видалити'),
     _t('Clear All', '全部清除', '全部清除', 'すべて消去', '모두 지우기', 'Tout effacer', 'Alle löschen', 'Borrar todo', 'Cancella tutto', 'ล้างทั้งหมด', 'Wyczyść wszystko',
        'Очистить всё', 'Очистити все'),
+    # Cache export / move progress (patch/nepage.c NP_MOVE, patch/neexport.c): the frame title, per-row progress and
+    # error words, and the completion toast with its failure/warning counts (singular count keys by n == 1).
+    _t('Moving Songs', '正在移动歌曲', '正在移動歌曲', '曲を移動中', '곡 이동 중', 'Déplacement des titres', 'Titel werden verschoben',
+       'Moviendo canciones', 'Spostamento brani', 'กำลังย้ายเพลง', 'Przenoszenie utworów', 'Перемещение песен', 'Переміщення пісень'),
+    _t('Moving %d', '正在移动 %d', '正在移動 %d', '移動中 %d', '이동 중 %d', 'Déplacement %d', 'Verschiebe %d',
+       'Moviendo %d', 'Spostamento %d', 'กำลังย้าย %d', 'Przenoszenie: %d', 'Перемещение: %d', 'Переміщення: %d'),
+    _t('Moved 1 song', '已移动 1 首歌曲', '已移動 1 首歌曲', '1曲を移動しました', '1곡 이동됨', '1 titre déplacé', '1 Titel verschoben',
+       '1 canción movida', '1 brano spostato', 'ย้ายแล้ว 1 เพลง', 'Przeniesiono 1 utwór', 'Перемещена 1 песня', 'Переміщено 1 пісню'),
+    _t('Moved %d songs', '已移动 %d 首歌曲', '已移動 %d 首歌曲', '%d曲を移動しました', '%d곡 이동됨', '%d titres déplacés', '%d Titel verschoben',
+       '%d canciones movidas', '%d brani spostati', 'ย้ายแล้ว %d เพลง', 'Przeniesiono utwory: %d', 'Перемещено песен: %d', 'Переміщено пісень: %d'),
+    _t('File exists', '文件已存在', '檔案已存在', 'ファイルが既に存在します', '파일이 이미 존재함', 'Le fichier existe déjà', 'Datei existiert bereits',
+       'El archivo ya existe', 'Il file esiste già', 'ไฟล์มีอยู่แล้ว', 'Plik już istnieje', 'Файл уже существует', 'Файл уже існує'),
+    _t('Unsupported format', '不支持的格式', '不支援的格式', '未対応の形式', '지원되지 않는 형식', 'Format non pris en charge', 'Nicht unterstütztes Format',
+       'Formato no compatible', 'Formato non supportato', 'รูปแบบไม่รองรับ', 'Nieobsługiwany format', 'Неподдерживаемый формат', 'Непідтримуваний формат'),
+    _t('1 warning', '1 个警告', '1 個警告', '警告 1 件', '경고 1개', '1 avertissement', '1 Warnung',
+       '1 advertencia', '1 avviso', 'คำเตือน 1 รายการ', '1 ostrzeżenie', '1 предупреждение', '1 попередження'),
+    _t('%d warnings', '%d 个警告', '%d 個警告', '警告 %d 件', '경고 %d개', '%d avertissements', '%d Warnungen',
+       '%d advertencias', '%d avvisi', 'คำเตือน %d รายการ', 'Ostrzeżenia: %d', 'Предупреждений: %d', 'Попереджень: %d'),
     _t('Clear all cached songs?', '清除所有缓存歌曲？', '清除所有快取歌曲？', 'キャッシュ曲をすべて消去しますか？', '캐시된 곡을 모두 지울까요?', 'Effacer toutes les chansons en cache ?',
        'Alle zwischengespeicherten Titel löschen?', '¿Borrar todas las canciones en caché?', 'Cancellare tutti i brani in cache?', 'ล้างเพลงแคชทั้งหมด?',
        'Wyczyścić wszystkie utwory w pamięci?', 'Удалить все сохранённые песни?', 'Видалити всі збережені пісні?'),
