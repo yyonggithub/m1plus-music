@@ -1,0 +1,78 @@
+"""NetEase cache export (patch/neexport.c, patch/netag.c; docs/modules/neexport.md): container tag writing,
+sanitized paths, background move worker, selection UI and API detail/lyric fetching."""
+import struct
+from harness import *   # noqa: F401,F403  (test/patch.py initialises the harness before loading a module)
+
+NT_SRC = '/mnt/mmc/ne-audio/1001.mp3'
+NT_DST = '/mnt/mmc/Music/Artist/Album/1001.mp3.m1tmp'
+NT_COVER = '/mnt/mmc/ne-covers/cover.jpg'
+NT_TYPE = {'mp3': 1, 'flac': 2, 'm4a': 3}
+
+
+def s32(v): return v - (1 << 32) if v & 0x80000000 else v
+
+
+def _nt_job(m, src, dst, type='mp3', title=None, artist=None, album_artist=None, album=None, lyrics=None,
+            track=0, disc=0, year=0, cover_path=None):
+    """48-byte nt_job_t: src@0..cover_path@44 (patch/netag.h)."""
+    def ptr(s): return m.cstr(s) if s is not None else 0
+    t = NT_TYPE.get(type.lower(), 0) if isinstance(type, str) else type
+    job = m.alloc(48)
+    m.u.mem_write(job, struct.pack('<12I', ptr(src), ptr(dst), t, ptr(title), ptr(artist), ptr(album_artist),
+                                   ptr(album), ptr(lyrics), track, disc, year, ptr(cover_path)))
+    return job
+
+
+def tag_tests(ctx):
+    """nt_type_of and nt_write MP3 ID3v2.4 frames, cover, lyrics, old-tag skip and unknown type refusal."""
+    expect = ctx.expect
+    m = Machine()
+    src_data = b'ID3\x03\x00\x00\x00\x00\x00\x00OLD' + b'\xff\xfb' + b'A' * 64
+    cover = jpeg_header(16) + b'X' * 8
+    m.fs[NT_SRC] = src_data
+    m.fs[NT_COVER] = cover
+    job = _nt_job(m, NT_SRC, NT_DST, 'mp3', title='歌 Song', artist='Artist', album_artist='Album Artist',
+                  album='Album', lyrics='[00:01.00]你好', track=3, disc=1, year=2020, cover_path=NT_COVER)
+    r = s32(m.call(PSYMS['nt_write'], a0=job, count=2_000_000))
+    expect(r == 0 and NT_DST not in m.fail, 'nt_write returns NT_OK for an mp3 job')
+    data = bytes(m.fs[NT_DST])
+    expect(data.startswith(b'ID3\x04\x00\x00') and b'\x00' in data[6:10], 'mp3 output starts with an ID3v2.4 header')
+    expect(b'TIT2' in data and '歌 Song'.encode() in data and b'TPE1' in data and b'TPE2' in data and b'TALB' in data,
+           'ID3 text frames are written in UTF-8')
+    expect(b'TRCK' in data and b'3/0' in data and b'TPOS' in data and b'1/0' in data and b'TDRC' in data and b'2020' in data,
+           'track/disc/year frames are written')
+    expect(b'USLT' in data and b'APIC' in data and b'image/jpeg' in data and cover in data,
+           'USLT lyrics and APIC JPEG cover are written')
+    expect('[00:01.00]你好'.encode() in data, 'the USLT text is the UTF-8 lyrics')
+    expect(data.endswith(b'\xff\xfb' + b'A' * 64) and b'OLD' not in data,
+           'the old ID3v2 tag is skipped and audio bytes are copied unchanged')
+
+    expect(m.call(PSYMS['nt_type_of'], a0=m.cstr('MP3')) == 1
+           and m.call(PSYMS['nt_type_of'], a0=m.cstr('flac')) == 2
+           and m.call(PSYMS['nt_type_of'], a0=m.cstr('M4A')) == 3
+           and m.call(PSYMS['nt_type_of'], a0=m.cstr('ogg')) == 0,
+           'nt_type_of maps mp3/flac/m4a case-insensitively and refuses others')
+
+    m = Machine()
+    m.fs[NT_SRC] = src_data
+    job = _nt_job(m, NT_SRC, NT_DST, 'mp3', title='Song', lyrics='\ufeff[00:01.00]你好')
+    expect(s32(m.call(PSYMS['nt_write'], a0=job, count=2_000_000)) == 0
+           and b'\xef\xbb\xbf' not in m.fs[NT_DST] and '[00:01.00]你好'.encode() in m.fs[NT_DST],
+           'a UTF-8 BOM on the lyrics is not written into USLT')
+
+    m = Machine()
+    src, dst = '/mnt/mmc/ne-audio/2.ogg', '/mnt/mmc/Music/bad.m1tmp'
+    m.fs[src] = b'data'
+    job = _nt_job(m, src, dst, 'ogg')
+    r = s32(m.call(PSYMS['nt_write'], a0=job, count=200_000))
+    expect(r == -1 and dst not in m.fs, 'an unknown type returns NT_EFORMAT and creates no dst')
+
+    m = Machine()
+    m.fs[NT_SRC] = src_data
+    m.fail.add(('write', NT_DST))
+    job = _nt_job(m, NT_SRC, NT_DST, 'mp3', title='Song')
+    r = s32(m.call(PSYMS['nt_write'], a0=job, count=2_000_000))
+    expect(r == -2 and NT_DST not in m.fs, 'a failed write removes dst and returns NT_EIO')
+
+
+SECTIONS = [tag_tests]
