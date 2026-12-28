@@ -151,7 +151,7 @@ static const char *const np_search_cat_slugs[NP_SEARCH_CAT_N] = {"artists", "alb
 static unsigned np_seq __attribute__((section(".scratch")));
 /* Pending actions that must survive the NetEase window being destroyed and reopened. */
 static struct {
-    int clear, reset, reset_clear;
+    int clear, reset, reset_clear, move_close;
 } npx __attribute__((section(".scratch")));
 
 static struct {
@@ -2706,14 +2706,15 @@ static void np_move_leave(int cancel) {
     if (active) {
         if (cancel) {
             np.move_close = 1;
-        } else {
-            np.move_close = 0;
+            npx.move_close = 1;
+        } else if (!np.move_close) {
             np.move_bg = 1;
         }
     } else {
         np.move_close = 0;
         np.move_seen = 0;
         np.move_bg = 0;
+        npx.move_close = 0;
         if (ne_export_count() > 0) ne_export_close();
     }
     np_load(0);
@@ -2767,6 +2768,7 @@ static void np_move_sync(void) {
     if (np.move_close) {
         if (!active) {
             np.move_close = 0;
+            npx.move_close = 0;
             np.move_seen = 0;
             if (ne_export_count() > 0) ne_export_close();
             if (np_move_kind()) {
@@ -4696,14 +4698,18 @@ static void np_session_reset(int clear) {
     if (ne_export_active()) {
         npx.reset = 1;
         if (clear) npx.reset_clear = 1;
+        npx.move_close = 0;
         np.move_close = 0;
         np.move_seen = 0;
+        np.move_bg = 0;
         return;
     }
     npx.reset = 0;
     npx.reset_clear = 0;
+    npx.move_close = 0;
     np.move_close = 0;
     np.move_seen = 0;
+    np.move_bg = 0;
     if (ne_export_count() > 0) ne_export_close();
     np_view_reset();
     np.qpending = 0;
@@ -4817,7 +4823,6 @@ static int neg_on_bg(void *ctx, void *e) {
 static int neg_on_destroy(void *ctx, void *e) {
     (void)e;
     if (ctx != np.win || !ctx) return RET_OK;
-    ne_export_cancel();
     if (!ne_export_active() && ne_export_count() > 0) ne_export_close();
     np_cache_flush();
     if (np.waiting_kind && np.req_gen) ne_api_drop(np.waiting_kind, np.req_gen);
@@ -5417,10 +5422,14 @@ int nemusic_open(void) {
         return 0;
     }
     memset(&np, 0, sizeof np);
-    ne_export_cancel();
-    if (ne_export_active())
-        np.move_close = 1;
-    else {
+    if (ne_export_active()) {
+        np.move_seen = 1;
+        if (npx.move_close)
+            np.move_close = 1;
+        else
+            np.move_bg = 1;
+    } else {
+        npx.move_close = 0;
         if (ne_export_count() > 0) ne_export_close();
         np_move_sync();
     }

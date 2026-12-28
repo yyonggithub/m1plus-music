@@ -2209,6 +2209,38 @@ def ui_flow_tests(ctx):
            and m.wtext.get(m.widgets['label_title']) == 'Back Album' and no_tmp(m),
            'leaving the completed background export returns to the rebuilt cached tracks list')
 
+    # 2c. Hardware Back closes the NetEase window. An active export keeps running in the background,
+    # and reopening NetEase shows the root Exporting... folder instead of cancelling the session.
+    m = make_m([{'id': '4321', 'title': 'Hardware Song', 'artist': 'Hardware Artist',
+                 'album': 'Hardware Album'}], logged=False)
+    m.watch[PSYMS['ne_export_cancel']] = 'export_cancel'
+    cb = select_and_start(m, 'Hardware Artist', 'Hardware Album', 1)
+    fire_fg(m)
+    expect(m.wtext.get(m.widgets['label_title']) == 'Moving Songs' and active(m) == 1,
+           'the active export shows the progress page before hardware Back')
+    dfn, dctx = m.bound[(m.window, O['EVT_DESTROY'])]
+    m.call(dfn, a0=dctx, a1=0, count=10_000_000)
+    expect(m.call(PSYMS['nemusic_active'], count=200_000) == 0 and active(m) == 1
+           and f'{NDIR}/4321.mp3' in m.fs and no_tmp(m),
+           'hardware Back closing the NetEase window keeps the active export running in the background')
+    expect(NE.page_open(m) == 0 and active(m) == 1
+           and 'Exporting...' in NE.paint_text(m) and 'Cached Songs' in NE.paint_text(m),
+           f'reopening NetEase during the background export shows the root Exporting... folder ({NE.paint_text(m)})')
+    NE.page_tap(m, NE.text_y(m, 'Exporting...'))
+    expect(m.wtext.get(m.widgets['label_title']) == 'Moving Songs' and active(m) == 1,
+           'tapping Exporting... after reopening NetEase returns to the still-active progress page')
+    for _ in range(200):
+        if not active(m):
+            break
+        tick_export(m, cb)
+    hw_dst = f'{ROOT}/Hardware Artist/Hardware Album/Hardware Song.mp3'
+    expect(active(m) == 0 and hw_dst in m.fs and f'{NDIR}/4321.mp3' not in m.fs and no_tmp(m),
+           'the export that survived hardware Back completes and moves the song')
+    if m.wtext.get(m.widgets['label_title']) == 'Moving Songs':
+        NE.page_click(m, 'btn_return')
+    expect('Exporting...' not in NE.paint_text(m) and 'Cached Songs' in NE.paint_text(m),
+           f'the root Exporting... folder disappears after the background export completes ({NE.paint_text(m)})')
+
     # 3. Cancel and Back during an active export cancel it, keep the current song cached with no temps, and exit the page.
     m = make_m([
         {'id': '4301', 'title': 'First Cancel', 'artist': 'Cancel Artist', 'album': 'Cancel Album'},

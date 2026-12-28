@@ -515,7 +515,7 @@ git commit -m "feat(nepage): multi-select and move action on Cached Songs"
 - 从 Cached Songs 选择并开始导出后，NetEase 页出现 `Moving Songs` 帧；初始每行 `Waiting`，推进一首次 worker 后行变 `Done`，`Cancel` 可见；失败曲行含 `Failed: File exists`；
 - 会话结束出现 `Moved 2 songs` toast（用 `toasts(m)` helper），返回 Cached Songs 后列表只剩失败/未选歌曲且 footer 用量更新；
 - 模拟切走页面（切到 Now Playing 或 `EVT_WINDOW_TO_BG`）再跑导出 timer，完成后仍弹 toast；回到 NetEase 页显示完成结果或缓存页；
-- 按 Back/硬件 Back 只退出进度页并切到后台，不调 `ne_export_cancel`，导出继续完成；按 Cancel 调 `ne_export_cancel`，当前曲保留缓存、无临时文件、页面退出；
+- 按 Back/硬件 Back 只退出进度页并切到后台，不调 `ne_export_cancel`，导出继续完成；硬件 Back 销毁并重新打开 NetEase 窗口后仍保留活动导出并在根页面显示 `导出中...` 入口；按 Cancel 调 `ne_export_cancel`，当前曲保留缓存、无临时文件、页面退出；
 - 导出期间 NetEase 根页面底部显示 `导出中...` 文件夹入口，点击回到正在进行的 `NP_MOVE`；完成后（以及取消清理完成后）入口不再显示；
 - 进度页隐藏 Play/Shuffle/Now Playing，保持 navbar Back 与现有滚动/行样式；`ne_export_err_key` 映射四类错误文案。
 

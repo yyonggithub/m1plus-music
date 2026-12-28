@@ -232,10 +232,12 @@ in step); tapping it pushes `NP_MOVE` without cancelling, and it disappears when
 `np_move_leave(0)`) only pops back and backgrounds the export (`np.move_bg`), so `np_move_sync` does
 not re-push it. Cancel (`np_on_cancel` -> `np_move_leave(1)`) calls `ne_export_cancel`, pops back
 immediately, and when a worker is still cleaning up records `np.move_close` to close finished rows
-and rebuild the cached page once cleanup ends; with no active worker it closes rows at once. If the
-NetEase window is destroyed, `neg_on_destroy` cancels exports and closes non-active rows; reopening
-cancels or closes as appropriate. Background completion still toasts once and shows the completed
-`NP_MOVE` result on return (without repeating the toast).
+and rebuild the cached page once cleanup ends; with no active worker it closes rows at once. When
+the NetEase window is destroyed (hardware Back), an active export keeps running in the background
+and its result rows stay open; reopening restores the backgrounded state (`np.move_bg`, or
+`npx.move_close` for a pending cancel cleanup) so the root shows `Exporting...` until the session
+ends, and closes non-active result rows only when no export is active. Background completion still
+toasts once and shows the completed `NP_MOVE` result on return (without repeating the toast).
 
 **Deferred Clear All and logout** use `.scratch` state that survives page destruction/reopen:
 
