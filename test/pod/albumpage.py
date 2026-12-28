@@ -25,7 +25,7 @@ RED = (190, 50, 55)
 NAMES = ['So What', 'Freddie Freeloader', 'Blue in Green', 'All Blues', 'Flamenco Sketches', 'Flamenco Sketches (Alt)', 'So What (Alt)', 'Blue in Green (Alt)']
 WIDGETS = ('view_grid', 'btn_return', 'btn_backtoplayer', 'btn_selall', 'sg_bar', 'sg_add', 'sg_del', 'btn_play', 'btn_shuffle', 'label_status', 'label_row_num', 'label_row_title', 'label_row_dim', 'label_row_disc', 'label_row_val',
            'ab_title', 'ab_title2', 'ab_artist', 'ab_meta', 'ab_foot', 'ab_spin', 'ab_glyph', 'ab_play_text', 'label_title', 'img_ah_tint',
-           'btn_more', 'vs_scrim', 'vs_card', 'vs_hair') + tuple(f'vs_item{i}' for i in range(9)) + tuple(f'vs_label{i}' for i in range(9)) + tuple(f'vs_tick{i}' for i in range(6)) + tuple(f'vs_sub{i}' for i in range(4)) + tuple(f'vs_glyph{i}' for i in range(4, 9)) + ('rp_scrim', 'rp_card', 'rp_hair0', 'rp_hair1') + tuple(f'rp_{k}{i}' for k in ('item', 'icon', 'label') for i in range(5))
+           'btn_more', 'vs_scrim', 'vs_card', 'vs_hair') + tuple(f'vs_item{i}' for i in range(9)) + tuple(f'vs_label{i}' for i in range(9)) + tuple(f'vs_tick{i}' for i in range(6)) + tuple(f'vs_sub{i}' for i in range(4)) + tuple(f'vs_glyph{i}' for i in range(4, 9)) + ('rp_scrim', 'rp_card', 'rp_hair0', 'rp_hair1') + tuple(f'rp_{k}{i}' for k in ('item', 'icon', 'label') for i in range(O['RM_POPUP_ROWS']))
 NAV_BTNS = ('btn_return', 'btn_backtoplayer', 'btn_more', 'btn_selall', 'sg_add', 'sg_del')
 BAR_BLACK = O['NP_BAR_STOCK']
 

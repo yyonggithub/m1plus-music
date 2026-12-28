@@ -3889,7 +3889,12 @@ def build_nemusic_page(page):
     root.children.extend(view_sort_card(sort_keys=('Default', 'Title', 'Tracks', 'Plays'), view_keys=('Grid', 'List'),
                                         act_keys=('Select', 'Add to My Albums'),
                                         act_glyphs=('pod_ic_vsselect', 'pod_ic_vsadd')))
-    root.children.append(select_bar('ne_bar', [('ne_dl', 'dl'), ('ne_next', 'next'), ('ne_after', 'after'), ('ne_pladd', 'pladd'), ('ne_pldel', 'pldel')]))
+    bar = select_bar('ne_bar', [('ne_dl', 'dl'), ('ne_next', 'next'), ('ne_after', 'after'), ('ne_pladd', 'pladd'), ('ne_pldel', 'pldel')])
+    move = hidden(Widget('button', 6, (SB_BTN_H - o['SG_PILL_H']) // 2, 288, o['SG_PILL_H'], [
+        ('name', 'ne_move'), ('enable', 'true'), pod_i18n.text_prop('Move to Folder')]))
+    flat_pill(move, LP_PILL_RGB, LP_PILL_DOWN_RGB, o['SG_PILL_R'], RAISED_RGB, '#000000', SG_PILL_PX, LP_PILL_DIM_RGB)
+    bar.children.append(move)
+    root.children.append(bar)
     root.children.extend(row_menu(album=True))
     root.children.extend(popup_menu())
     return root

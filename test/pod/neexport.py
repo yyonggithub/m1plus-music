@@ -1495,4 +1495,172 @@ def flow_tests(ctx):
     expect(active(m) == 0, 'cancel on an active session with no worker ends it at once')
 
 
-SECTIONS = [tag_tests, protect_tests, api_export_tests, move_picker_tests, path_tests, flow_tests]
+def cached_select_tests(ctx):
+    """Cached Songs three-level selection and Move to Folder entry (patch/nepage.c): popup Select at artist/album/song
+    levels, marks/chrome, Select All, group expansion to song ids in current sort order with dedupe, arm + move picker."""
+    expect = ctx.expect
+    import pod_i18n
+    NE = sibling('netease')
+    O = NE.O
+    entries = [
+        {'id': '2001', 'title': 'Zeta', 'sub': 'Artist A', 'album': 'Album A1', 'art': '',
+         'size': 1000, 'dur': 1000, 'last': 40, 'saved': 4, 'plays': 2, 'type': 'flac'},
+        {'id': '2002', 'title': 'Alpha', 'sub': 'Artist A', 'album': 'Album A2', 'art': '',
+         'size': 1000, 'dur': 1000, 'last': 30, 'saved': 3, 'plays': 1, 'type': 'flac'},
+        {'id': '2003', 'title': 'Beta', 'sub': 'Artist B', 'album': 'Album B1', 'art': '',
+         'size': 1000, 'dur': 1000, 'last': 20, 'saved': 2, 'plays': 5, 'type': 'flac'},
+        {'id': '2004', 'title': 'Gamma', 'sub': 'Artist C', 'album': 'Album C1', 'art': '',
+         'size': 1000, 'dur': 1000, 'last': 10, 'saved': 1, 'plays': 9, 'type': 'flac'},
+    ]
+
+    def new_page():
+        m = NE.page_m([], logged=False)
+        for e in entries:
+            NE._cache_file(m, e['id'], 'flac', b'fLaC' + b'c' * 40)
+        NE._cache_index(m, entries, next_seq=100)
+        m.wifi = -1
+        expect(NE.page_open(m) == 0, 'the NetEase page opens for cached selection')
+        NE.page_tap(m, NE.text_y(m, 'Cached Songs'))
+        expect('Artist A' in NE.paint_text(m), 'the cached artist list is shown')
+        return m
+
+    def popup(m):
+        NE.page_click(m, 'btn_more')
+
+    def labels(m, n=5):
+        return [m.wtext.get(m.widgets[f'rp_label{i}']) for i in range(n)]
+
+    def select_from_popup(m, n=5):
+        popup(m)
+        got = labels(m, n)
+        expect(vis(m, 'rp_card') == (1, 1) and 'Select' in got,
+               f'the cached popup offers Select ({got})')
+        NE.page_click(m, f'rp_item{got.index("Select")}')
+
+    def install_export_traps(m, arm_ret=1, picker_ret=0):
+        m.export_log = []
+        m.export_ret = {'arm': arm_ret, 'picker': picker_ret}
+        for sym, name in (('ne_export_arm', 'arm'), ('lupick_open_move', 'picker')):
+            m.traps[PSYMS[sym]] = name
+            m.handlers[PSYMS[sym]] = name
+        orig = m._hook
+
+        def hook(u, address, size, _):
+            if address == PSYMS['ne_export_arm']:
+                a0, a1 = u.reg_read(UC_MIPS_REG_A0), u.reg_read(UC_MIPS_REG_A1)
+                ids = [m.read_cstr(m.word(a0 + 4 * i)) for i in range(a1)] if a0 else []
+                m.export_log.append(('arm', ids))
+                u.reg_write(UC_MIPS_REG_V0, m.export_ret['arm'] & 0xffffffff)
+                u.reg_write(UC_MIPS_REG_PC, u.reg_read(UC_MIPS_REG_RA))
+                return
+            if address == PSYMS['lupick_open_move']:
+                m.export_log.append(('picker',))
+                u.reg_write(UC_MIPS_REG_V0, m.export_ret['picker'] & 0xffffffff)
+                u.reg_write(UC_MIPS_REG_PC, u.reg_read(UC_MIPS_REG_RA))
+                return
+            return orig(u, address, size, _)
+
+        m._hook = hook
+
+    expect('Move to Folder' in pod_i18n.TEXT and all(pod_i18n.TEXT['Move to Folder'][loc] for loc in pod_i18n.LOCALES),
+           'Move to Folder is translated in all 13 languages')
+
+    # 1. Root popup has six rows with Select first; selection chrome, ne_move enable state, Select All and Back restore.
+    m = new_page()
+    popup(m)
+    got = labels(m, O['RM_POPUP_ROWS'])
+    expect(vis(m, 'rp_card') == (1, 1) and got == ['Select', 'Settings', 'Clear All', 'Recent', 'Most Played', 'A–Z']
+           and vis(m, 'rp_item5') == (1, 1)
+           and m.props.get((m.widgets['rp_icon0'], 'image')) == 'pod_ic_vsselect',
+           f'the Cached Songs root popup has six rows with Select first ({got})')
+    NE.page_click(m, 'rp_item0')
+    expect(vis(m, 'btn_selall') == (1, 1) and vis(m, 'ne_bar') == (1, 1)
+           and m.wtext.get(m.widgets['label_title']) == 'Select Items'
+           and vis(m, 'ne_move') == (1, 0) and m.props.get((m.widgets['ne_move'], 'enable')) == 0
+           and all(vis(m, n) == (0, 0) for n in ('ne_dl', 'ne_next', 'ne_after', 'ne_pladd', 'ne_pldel'))
+           and vis(m, 'btn_more') == (0, 0) and vis(m, 'btn_backtoplayer') == (0, 0)
+           and vis(m, 'ne_play') == (0, 0) and vis(m, 'ne_shuffle') == (0, 0),
+           'Cached select shows Select All and ne_bar with only Move to Folder dimmed, hiding the other controls')
+    NE.page_tap(m, NE.text_y(m, 'Artist A'))
+    expect(m.wtext.get(m.widgets['label_title']) == '1 Selected' and vis(m, 'ne_move') == (1, 1)
+           and m.props.get((m.widgets['ne_move'], 'enable')) == 1,
+           'marking a cached row reads 1 Selected and enables Move to Folder')
+    NE.page_click(m, 'btn_selall')
+    expect(m.wtext.get(m.widgets['label_title']) == '3 Selected'
+           and m.wtext.get(m.widgets['btn_selall']) == 'Deselect All' and vis(m, 'ne_move') == (1, 1),
+           'Select All marks all three artist rows and reads Deselect All')
+    NE.page_click(m, 'btn_selall')
+    expect(m.wtext.get(m.widgets['label_title']) == 'Select Items'
+           and m.wtext.get(m.widgets['btn_selall']) == 'Select All' and vis(m, 'ne_move') == (1, 0),
+           'Deselect All clears cached marks and dims Move to Folder')
+    NE.page_click(m, 'btn_return')
+    expect(vis(m, 'ne_bar') == (0, 0) and vis(m, 'ne_move') == (0, 0) and vis(m, 'btn_selall') == (0, 0)
+           and vis(m, 'btn_more') == (1, 1) and vis(m, 'btn_backtoplayer') == (1, 1)
+           and vis(m, 'ne_play') == (1, 1) and vis(m, 'ne_shuffle') == (1, 1)
+           and m.wtext.get(m.widgets['label_title']) == 'Cached Songs'
+           and m.props.get((m.widgets['btn_return'], 'style:normal:icon')) == 'ah_nav_back',
+           'Back leaves cached selection and restores the normal layout')
+
+    # 2. Artist row expands to its songs in current sort order; Move to Folder arms then opens the move picker, keeps
+    # selection on disarm, and arm failure stays in selection. Select All across artists dedupes ids.
+    m = new_page()
+    select_from_popup(m, O['RM_POPUP_ROWS'])
+    NE.page_tap(m, NE.text_y(m, 'Artist A'))
+    expect(m.wtext.get(m.widgets['label_title']) == '1 Selected', 'the root artist row is marked')
+    install_export_traps(m, arm_ret=2)
+    NE.page_click(m, 'ne_move')
+    expect(m.export_log == [('arm', ['2001', '2002']), ('picker',)],
+           f'Move to Folder arms the expanded artist song ids then opens the move picker ({m.export_log})')
+    expect(vis(m, 'ne_bar') == (1, 1) and vis(m, 'ne_move') == (1, 1)
+           and m.wtext.get(m.widgets['label_title']) == '1 Selected',
+           'Move to Folder keeps cached selection and marks active')
+    m.call(PSYMS['ne_export_disarm'], count=1_000_000)
+    expect(vis(m, 'ne_bar') == (1, 1) and vis(m, 'ne_move') == (1, 1)
+           and m.wtext.get(m.widgets['label_title']) == '1 Selected',
+           'picker cancel (ne_export_disarm) keeps the original cached marks')
+    NE.page_click(m, 'btn_selall')
+    m.export_log.clear()
+    m.export_ret['arm'] = 0
+    NE.page_click(m, 'ne_move')
+    expect(m.export_log == [('arm', ['2001', '2002', '2003', '2004'])]
+           and vis(m, 'ne_bar') == (1, 1) and m.wtext.get(m.widgets['label_title']) == '3 Selected'
+           and vis(m, 'ne_move') == (1, 1),
+           f'arm failure stays in cached selection and Select All expands artist groups once in order ({m.export_log})')
+
+    # 3. Album level popup offers Select with six-row capacity; selecting all albums expands and dedupes in order.
+    m = new_page()
+    NE.page_tap(m, NE.text_y(m, 'Artist A'))
+    expect(m.wtext.get(m.widgets['label_title']) == 'Artist A', 'the artist album level opens')
+    popup(m)
+    got = labels(m, 5)
+    expect(vis(m, 'rp_card') == (1, 1) and got == ['Select', 'Settings', 'Recent', 'Most Played', 'A–Z']
+           and vis(m, 'rp_item5')[0] == 0,
+           f'the cached album level popup has five rows including Select ({got})')
+    NE.page_click(m, 'rp_item0')
+    NE.page_click(m, 'btn_selall')
+    expect(m.wtext.get(m.widgets['label_title']) == '2 Selected', 'two albums are marked')
+    install_export_traps(m, arm_ret=2)
+    NE.page_click(m, 'ne_move')
+    expect(m.export_log == [('arm', ['2001', '2002']), ('picker',)],
+           f'selected albums expand to their songs in current order without duplicates ({m.export_log})')
+
+    # 4. Album tracks level popup offers Select; marking a single song arms only that id.
+    m = new_page()
+    NE.page_tap(m, NE.text_y(m, 'Artist A'))
+    NE.page_tap(m, NE.text_y(m, 'Album A1'))
+    expect('Zeta' in NE.paint_text(m), 'the cached album tracks level opens')
+    popup(m)
+    got = labels(m, 5)
+    expect(vis(m, 'rp_card') == (1, 1) and got == ['Select', 'Settings', 'Recent', 'Most Played', 'A–Z']
+           and vis(m, 'rp_item5')[0] == 0,
+           f'the cached tracks level popup has five rows including Select ({got})')
+    NE.page_click(m, 'rp_item0')
+    NE.page_tap(m, NE.text_y(m, 'Zeta'))
+    expect(m.wtext.get(m.widgets['label_title']) == '1 Selected', 'a cached track row is marked')
+    install_export_traps(m, arm_ret=1)
+    NE.page_click(m, 'ne_move')
+    expect(m.export_log == [('arm', ['2001']), ('picker',)],
+           f'Move to Folder on a marked song arms only that song id ({m.export_log})')
+
+
+SECTIONS = [tag_tests, protect_tests, api_export_tests, move_picker_tests, path_tests, flow_tests, cached_select_tests]

@@ -1698,14 +1698,14 @@ class PageMachine(PlayMachine):
 
 PAGE_NAMES = ('nemusic_listview', 'nemusic_scrollview', 'nemusic_view', 'label_status', 'ne_spin', 'label_title', 'nemusic_title', 'img_nb_fade',
               'label_row_title', 'label_row_sub', 'label_badge', 'label_chip_on', 'label_chip_off', 'label_quality_value', 'label_search_text', 'label_search_hint', 'label_search_chip', 'label_search_chip_on', 'ne_play', 'ne_shuffle', 'btn_more', 'ne_scan', 'ne_import',
-              'btn_selall', 'ne_bar', 'ne_dl', 'ne_next', 'ne_after', 'ne_pladd', 'ne_pldel', 'ne_select', 'label_grid_title', 'label_grid_sub',
+              'btn_selall', 'ne_bar', 'ne_dl', 'ne_next', 'ne_after', 'ne_pladd', 'ne_pldel', 'ne_move', 'ne_select', 'label_grid_title', 'label_grid_sub',
               'sg_rail', 'sg_bubble', 'sg_bubble_letter', 'label_hdr', 'label_rail', 'label_rail_on',
               'ne_sfield', 'ne_sfield_text', 'ne_sfield_hint', 'ne_sfield_clear',
               'btn_return', 'btn_backtoplayer', 'rm_scrim', 'rm_card', 'rp_scrim', 'rp_card',
               'vs_scrim', 'vs_card', 'vs_hair', 'vs_glyph4', 'vs_glyph5', 'vs_glyph6', 'vs_glyph7')
 PAGE_NAMES += tuple(f'vs_item{i}' for i in range(8)) + tuple(f'vs_label{i}' for i in range(8)) + tuple(f'vs_tick{i}' for i in range(6)) + tuple(f'vs_sub{i}' for i in range(4))
 PAGE_NAMES += tuple(f'rm_item{i}' for i in range(6)) + tuple(f'rm_label{i}' for i in range(6)) + tuple(f'rm_icon{i}' for i in range(6)) + ('rm_hair0', 'rm_hair1')
-PAGE_NAMES += tuple(f'rp_item{i}' for i in range(5)) + tuple(f'rp_label{i}' for i in range(5)) + tuple(f'rp_icon{i}' for i in range(5)) + ('rp_hair0', 'rp_hair1')
+PAGE_NAMES += tuple(f'rp_item{i}' for i in range(O['RM_POPUP_ROWS'])) + tuple(f'rp_label{i}' for i in range(O['RM_POPUP_ROWS'])) + tuple(f'rp_icon{i}' for i in range(O['RM_POPUP_ROWS'])) + ('rp_hair0', 'rp_hair1')
 NE_ICON_NAMES = ('pod_ic_netease', 'pod_ic_lsstats', 'pod_ic_artists', 'pod_ic_podcasts', 'pod_ic_fav', 'pod_ic_eq', 'pod_ic_playlists', 'pod_ic_search',
                  'pod_ic_recentadd', 'pod_ic_rd_browser', 'pod_ic_recent', 'pod_ic_albums', 'pod_ic_songs', 'pod_ic_vssettings')
 
@@ -3115,7 +3115,7 @@ def ui_tests(ctx):
     expect(tree.name == 'm1plus_nemusic_page' and all(f(n) is not None for n in (
         'btn_return', 'btn_backtoplayer', 'label_title', 'nemusic_title', 'nemusic_listview', 'nemusic_scrollview', 'nemusic_view',
         'label_status', 'ne_spin', 'label_row_title', 'label_row_sub', 'label_badge', 'label_chip_on', 'label_chip_off', 'label_quality_value', 'ne_play', 'ne_shuffle', 'btn_more',
-        'btn_selall', 'ne_bar', 'ne_dl', 'ne_next', 'ne_after', 'ne_pladd', 'ne_pldel', 'ne_select', 'label_grid_title', 'label_grid_sub',
+        'btn_selall', 'ne_bar', 'ne_dl', 'ne_next', 'ne_after', 'ne_pladd', 'ne_pldel', 'ne_move', 'ne_select', 'label_grid_title', 'label_grid_sub',
         'sg_rail', 'sg_bubble', 'sg_bubble_letter', 'label_hdr', 'label_rail', 'label_rail_on',
         'vs_scrim', 'vs_card', 'vs_hair', 'vs_glyph4', 'vs_glyph5', 'vs_glyph6', 'vs_glyph7',
         'ne_sfield', 'ne_sfield_mag', 'ne_sfield_hint', 'ne_sfield_text', 'ne_sfield_clear',
@@ -3128,7 +3128,12 @@ def ui_tests(ctx):
            and dl.get('style:normal:icon') == 'sg_bar_dl' and f('ne_next').get('style:normal:icon') == 'sg_bar_next'
            and f('ne_after').get('style:normal:icon') == 'sg_bar_after' and f('ne_pladd').get('style:normal:icon') == 'sg_bar_pladd'
            and f('ne_pldel').get('style:normal:icon') == 'sg_bar_pldel' and f('ne_select').get('visible') == 'false'
-           and bar.w == 300 and [c.x for c in bar.children] == [0, 60, 120, 180, 240]
+           and f('ne_move').get('visible') == 'false' and f('ne_move').get('sensitive') == 'false'
+           and f('ne_move').get('tr_text') == 'Move to Folder' and f('ne_move').get('style:normal:bg_color') == '#E5E5EA'
+           and f('ne_move').get('style:disable:text_color') == '#98989D' and f('ne_move').get('style:normal:font_size') == '18'
+           and f('rp_item5') is not None
+           and bar.w == 300 and [c.x for c in bar.children] == [0, 60, 120, 180, 240, 6]
+           and [c.name for c in bar.children] == ['ne_dl', 'ne_next', 'ne_after', 'ne_pladd', 'ne_pldel', 'ne_move']
            and f('vs_scrim').get('visible') == 'false' and f('vs_card').get('visible') == 'false'
            and f('vs_sub0').get('visible') == 'false' and f('vs_label0').get('tr_text') == 'Default'
            and [f(f'vs_label{i}').get('tr_text') for i in range(4)] == ['Default', 'Title', 'Tracks', 'Plays']
@@ -3142,7 +3147,7 @@ def ui_tests(ctx):
                    for n in ('sg_bar_dl', 'sg_bar_next', 'sg_bar_after', 'sg_bar_pladd', 'sg_bar_pldel', 'pod_ic_vsadd', 'pod_ic_vstrash', 'pod_ic_vsselect'))
            and not any(os.path.exists(os.path.join(WORK, 'rootfs/release/assets/default/raw/images/xx', n + '.png'))
                        for n in ('sg_bar_like', 'pod_nav_sort', 'pod_nav_sort_down')),
-           'the NetEase asset holds the view-sort card without Download, a five-slot select bar (Download, Play Next, Play After, Add/Remove Playlist) without Like, and no sort-button icons')
+           'the NetEase asset holds the view-sort card without Download, a five-slot select bar (Download, Play Next, Play After, Add/Remove Playlist) plus hidden Move to Folder, a six-row popup, and no sort-button icons')
     sf, sh, st, sc = f('ne_sfield'), f('ne_sfield_hint'), f('ne_sfield_text'), f('ne_sfield_clear')
     expect(f('label_title').w == 156 and f('nemusic_title').w == 296 and f('btn_search') is None
            and f('btn_more').x == 214 and f('btn_more').get('style:normal:icon') == 'pod_nav_more'
@@ -6865,13 +6870,14 @@ def cache_tests(ctx):
     expect('Artist B' in t and 'Artist A' not in t and any(x.startswith('1 song') for x in t),
            f'Back returns to the artist root and refreshes the usage ({t})')
     page_click(mc, 'btn_more')
-    labels = [mc.wtext.get(mc.widgets[f'rp_label{i}']) for i in range(5)]
-    expect(mc.props.get((mc.widgets['rp_card'], 'visible')) == 1 and labels == ['Settings', 'Clear All', 'Recent', 'Most Played', 'A–Z'],
-           f'the Cached Songs popup separates Settings, Clear All and sorting ({labels})')
-    mc.confirm_yes = False; page_click(mc, 'rp_item1')
+    labels = [mc.wtext.get(mc.widgets[f'rp_label{i}']) for i in range(O['RM_POPUP_ROWS'])]
+    expect(mc.props.get((mc.widgets['rp_card'], 'visible')) == 1
+           and labels == ['Select', 'Settings', 'Clear All', 'Recent', 'Most Played', 'A–Z'],
+           f'the Cached Songs popup offers Select first, then Settings, Clear All and sorting ({labels})')
+    mc.confirm_yes = False; page_click(mc, f'rp_item{labels.index("Clear All")}')
     expect('Artist B' in paint_text(mc) and f'{NE_AUDIO_DIR}/7102.mp3' in mc.fs,
            'Clear All cancel keeps the cached songs')
-    page_click(mc, 'btn_more'); mc.confirm_yes = True; page_click(mc, 'rp_item1')
+    page_click(mc, 'btn_more'); mc.confirm_yes = True; page_click(mc, f'rp_item{labels.index("Clear All")}')
     expect(f'{NE_AUDIO_DIR}/7102.mp3' not in mc.fs and paint_text(mc) == []
            and mc.wtext.get(mc.widgets['label_status']) == 'No Results',
            'Clear All after confirmation removes the remaining cached file and shows the empty state')
@@ -10106,7 +10112,7 @@ def cached_group_tests(ctx):
 
     def sort_by(m, label):
         page_click(m, 'btn_more')
-        labels = [m.wtext.get(m.widgets[f'rp_label{i}']) for i in range(5)]
+        labels = [m.wtext.get(m.widgets[f'rp_label{i}']) for i in range(O['RM_POPUP_ROWS'])]
         expect(label in labels, f'the cached ... popup offers {label} ({labels})')
         page_click(m, f'rp_item{labels.index(label)}')
 
@@ -10137,10 +10143,10 @@ def cached_group_tests(ctx):
     expect(order(m, ['Artist A', 'Artist B', 'Artist C', 'Unknown']) == ['Artist A', 'Artist B', 'Artist C', 'Unknown'],
            'Most Played sorts artist groups by summed play count then recent use')
     page_click(m, 'btn_more')
-    labels = [m.wtext.get(m.widgets[f'rp_label{i}']) for i in range(5)]
-    expect(labels == ['Settings', 'Clear All', 'Recent', 'Most Played', 'A–Z']
-           and [m.props.get((m.widgets[f'rp_icon{i}'], 'image')) for i in range(2, 5)] == ['', 'sg_tick', ''],
-           f'the cached ... popup groups Settings, Clear All and sort rows ({labels})')
+    labels = [m.wtext.get(m.widgets[f'rp_label{i}']) for i in range(O['RM_POPUP_ROWS'])]
+    expect(labels == ['Select', 'Settings', 'Clear All', 'Recent', 'Most Played', 'A–Z']
+           and [m.props.get((m.widgets[f'rp_icon{i}'], 'image')) for i in range(3, 6)] == ['', 'sg_tick', ''],
+           f'the cached ... popup groups Select, Settings, Clear All and sort rows ({labels})')
     page_click(m, 'btn_return')
     sort_by(m, 'A–Z')
     expect(order(m, ['Artist A', 'Artist B', 'Artist C', 'Unknown']) == ['Artist A', 'Artist B', 'Artist C', 'Unknown'],
@@ -10190,9 +10196,9 @@ def cached_group_tests(ctx):
     expect(order(m, ['Artist A', 'Artist B', 'Artist C', 'Unknown']) == ['Artist A', 'Artist B', 'Artist C', 'Unknown'],
            'Back keeps A–Z on the Cached Songs artist root')
     page_click(m, 'btn_more')
-    labels = [m.wtext.get(m.widgets[f'rp_label{i}']) for i in range(5)]
-    expect(labels == ['Settings', 'Clear All', 'Recent', 'Most Played', 'A–Z'],
-           f'the cached root ... popup groups Settings, Clear All and sorting ({labels})')
+    labels = [m.wtext.get(m.widgets[f'rp_label{i}']) for i in range(O['RM_POPUP_ROWS'])]
+    expect(labels == ['Select', 'Settings', 'Clear All', 'Recent', 'Most Played', 'A–Z'],
+           f'the cached root ... popup groups Select, Settings, Clear All and sorting ({labels})')
     page_click(m, 'btn_return')
     page_click(m, 'btn_return')
     expect('Cached Songs' in paint_text(m), 'Back from the cached root returns to the NetEase main page')
@@ -10203,11 +10209,11 @@ def cached_group_tests(ctx):
            'a reopened page resets the sort to Recent')
     sort_by(m, 'Most Played'); hit(m, 'Artist A')
     page_click(m, 'btn_more')
-    labels = [m.wtext.get(m.widgets[f'rp_label{i}']) for i in range(4)]
-    expect(labels == ['Settings', 'Recent', 'Most Played', 'A–Z']
-           and m.props.get((m.widgets['rp_icon2'], 'image')) == 'sg_tick'
-           and m.props.get((m.widgets['rp_item4'], 'visible')) == 0,
-           f'a cached subpage popup puts Settings above sorting ({labels})')
+    labels = [m.wtext.get(m.widgets[f'rp_label{i}']) for i in range(5)]
+    expect(labels == ['Select', 'Settings', 'Recent', 'Most Played', 'A–Z']
+           and m.props.get((m.widgets['rp_icon3'], 'image')) == 'sg_tick'
+           and m.props.get((m.widgets['rp_item5'], 'visible')) == 0,
+           f'a cached subpage popup puts Select and Settings above sorting ({labels})')
     page_click(m, 'btn_return'); page_click(m, 'btn_return')
     hit(m, 'Artist C')
     expect('Unknown' in paint_text(m) and '1 song' in paint_text(m), 'an empty album groups under Unknown')
@@ -10287,7 +10293,7 @@ def cached_group_tests(ctx):
     # Clear All from the top empties groups and hides Clear All
     m = make_m()
     m.confirm_yes = True
-    page_click(m, 'btn_more'); page_click(m, 'rp_item1')
+    page_click(m, 'btn_more'); page_click(m, 'rp_item2')
     expect(paint_text(m) == []
            and m.wtext.get(m.widgets['label_status']) == 'No Results',
            'Clear All from the cached root shows No Results')
@@ -11433,7 +11439,7 @@ def selection_tests(ctx):
         texts, styles, blits, fills = page_paint(m, off)
         return texts, styles, blits, fills
 
-    # 1. the Select entry appears on every supported cloud list, never on Cached Songs/Downloads
+    # 1. the Select entry appears on every supported list, never on Downloads
     m = open_daily()
     open_card(m)
     expect(vis(m, 'vs_item6') == (1, 1) and vis(m, 'vs_item7') == (0, 0)
@@ -11466,18 +11472,23 @@ def selection_tests(ctx):
     m.click('vs_scrim')
 
     m = open_logged()
+    _cache_file(m, '1901', 'flac', b'fLaC' + b'c' * 40)
+    _cache_index(m, [{'id': '1901', 'title': 'Cached Select', 'sub': 'Artist', 'album': 'Album',
+                      'size': 1000, 'dur': 1000, 'last': 2, 'saved': 1}], next_seq=100)
     page_tap(m, text_y(m, 'Cached Songs'))
     page_click(m, 'btn_more')
+    labels = [m.wtext.get(m.widgets[f'rp_label{i}']) for i in range(O['RM_POPUP_ROWS'])]
     expect(vis(m, 'rp_card') == (1, 1) and vis(m, 'vs_card') == (0, 0)
-           and vis(m, 'vs_item6')[0] == 0 and vis(m, 'vs_item7')[0] == 0,
-           'Cached Songs keeps its popup "..." and has no Select entry')
+           and vis(m, 'vs_item6')[0] == 0 and vis(m, 'vs_item7')[0] == 0
+           and labels == ['Select', 'Settings', 'Clear All', 'Recent', 'Most Played', 'A–Z'],
+           f'Cached Songs keeps its popup "..." and offers Select ({labels})')
     page_click(m, 'rp_scrim')
 
     # Recently Played is a cloud list: its popup carries Select
     m = open_logged()
     enter(m, 'My Music', 'Recently Played'); load(m)
     page_click(m, 'btn_more')
-    labels = [m.wtext.get(m.widgets[f'rp_label{i}']) for i in range(5)]
+    labels = [m.wtext.get(m.widgets[f'rp_label{i}']) for i in range(O['RM_POPUP_ROWS'])]
     expect(vis(m, 'rp_card') == (1, 1) and 'Select' in labels and labels.index('Select') == 3,
            f'a recently played popup offers Select ({labels})')
     page_click(m, 'rp_item3')
@@ -11491,7 +11502,7 @@ def selection_tests(ctx):
     enter(m, 'Podcasts', 'My Subscriptions'); load(m)
     page_tap(m, text_y(m, 'Podcast X')); load(m)
     page_click(m, 'btn_more')
-    labels = [m.wtext.get(m.widgets[f'rp_label{i}']) for i in range(5)]
+    labels = [m.wtext.get(m.widgets[f'rp_label{i}']) for i in range(O['RM_POPUP_ROWS'])]
     expect(vis(m, 'rp_card') == (1, 1) and 'Select' in labels and labels.index('Select') == 3,
            f'podcast programs popup offers Select ({labels})')
     page_click(m, 'rp_item3')
@@ -11519,7 +11530,7 @@ def selection_tests(ctx):
     off = max(0, m.props.get((m.sv, 'virtual_h'), O['GRID_VIEW_H']) - O['GRID_VIEW_H'])
     page_tap(m, text_y(m, 'Downloads', off=off), off=off)
     page_click(m, 'btn_more')
-    labels = [m.wtext.get(m.widgets[f'rp_label{i}']) for i in range(5)]
+    labels = [m.wtext.get(m.widgets[f'rp_label{i}']) for i in range(O['RM_POPUP_ROWS'])]
     expect(vis(m, 'rp_card') == (1, 1) and 'Select' not in labels,
            f'Downloads keeps its popup without Select ({labels})')
     page_click(m, 'rp_scrim')

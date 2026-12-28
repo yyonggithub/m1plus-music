@@ -2474,6 +2474,8 @@ TEXT.update([
        'Escanear carpetas', 'Scansiona cartelle', 'สแกนโฟลเดอร์', 'Skanuj foldery', 'Сканировать папки', 'Сканувати папки'),
     _t('Move Here', '移到这里', '移到此處', 'ここに移動', '여기로 이동', 'Déplacer ici', 'Hierher verschieben',
        'Mover aquí', 'Sposta qui', 'ย้ายมาที่นี่', 'Przenieś tutaj', 'Переместить сюда', 'Перемістити сюди'),
+    _t('Move to Folder', '移到文件夹', '移至資料夾', 'フォルダに移動', '폴더로 이동', 'Déplacer vers le dossier', 'In Ordner verschieben',
+       'Mover a carpeta', 'Sposta nella cartella', 'ย้ายไปยังโฟลเดอร์', 'Przenieś do folderu', 'Переместить в папку', 'Перемістити до папки'),
     _t('MUSIC CARD', '音乐卡', '音樂卡', 'ミュージックカード', '뮤직 카드', 'CARTE MUSIQUE', 'MUSIKKARTE',
        'TARJETA DE MÚSICA', 'SCHEDA MUSICA', 'การ์ดเพลง', 'KARTA MUZYCZNA', 'КАРТА С МУЗЫКОЙ', 'КАРТКА З МУЗИКОЮ'),
     _t('You can choose up to 256 folders.', '最多可选择 256 个文件夹。', '最多可選擇 256 個資料夾。', '選択できるフォルダは 256 個までです。', '폴더는 최대 256개까지 선택할 수 있습니다.',
