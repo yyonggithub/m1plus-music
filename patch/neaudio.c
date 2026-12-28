@@ -31,6 +31,8 @@ static struct {
     char protect_cur[NE_ID];
     char protect_ids[NE_QUEUE_MAX][NE_ID];
     unsigned short protect_slot[1024];
+    char (*export_ids)[NE_ID];
+    int nexport;
 } cs __attribute__((section(".scratch")));
 #define ce cs.ce
 #define ce_map cs.ce_map
@@ -797,6 +799,39 @@ void ne_cache_protect_set(const char *current_id, const char *const *ids, int n)
     }
 }
 
+void ne_cache_export_clear(void) {
+    if (cs.export_ids) free(cs.export_ids);
+    cs.export_ids = (char (*)[NE_ID])0;
+    cs.nexport = 0;
+}
+
+void ne_cache_export_protect(const char *const *ids, int n) {
+    ne_cache_export_clear();
+    if (!ids || n <= 0) return;
+    int cap = n > NE_AUDIO_MAX_ENTRIES ? NE_AUDIO_MAX_ENTRIES : n;
+    char (*arr)[NE_ID] = (char (*)[NE_ID])calloc((unsigned)cap, sizeof *arr);
+    if (!arr) return;
+    int k = 0;
+    for (int i = 0; i < n && k < cap; ++i) {
+        if (!ids[i] || !ids[i][0]) continue;
+        int dup = 0;
+        for (int j = 0; j < k; ++j)
+            if (c_same(arr[j], ids[i])) {
+                dup = 1;
+                break;
+            }
+        if (dup) continue;
+        c_copy(arr[k], NE_ID, ids[i]);
+        if (arr[k][0]) ++k;
+    }
+    if (!k) {
+        free(arr);
+        return;
+    }
+    cs.export_ids = arr;
+    cs.nexport = k;
+}
+
 static int cache_protected(const char *id) {
     if (!id || !id[0]) return 0;
     if (protect_cur[0] && c_same(protect_cur, id)) return 1;
@@ -805,6 +840,8 @@ static int cache_protected(const char *id) {
         if (c_same(protect_ids[cs.protect_slot[h] - 1], id)) return 1;
         h = (h + 1) & 1023u;
     }
+    for (int i = 0; i < cs.nexport; ++i)
+        if (c_same(cs.export_ids[i], id)) return 1;
     return 0;
 }
 

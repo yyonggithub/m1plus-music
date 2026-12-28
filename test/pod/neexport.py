@@ -276,4 +276,71 @@ def tag_tests(ctx):
     expect(r == -2 and NT_DST not in m.fs, 'a failed M4A write removes dst and returns NT_EIO')
 
 
-SECTIONS = [tag_tests]
+def protect_tests(ctx):
+    """Export protection set (ne_cache_export_protect/clear) merges with playback protection during cache eviction."""
+    expect = ctx.expect
+    NE = sibling('netease')
+    m = NE._ne_cache_m()
+    data = b'fLaC' + b'x' * 2996
+    for sid in ('101', '102', '103'):
+        NE._cache_file(m, sid, 'flac', data)
+    NE._cache_index(m, [
+        {'id': '101', 'title': 'One', 'size': 3000, 'last': 1, 'saved': 1},
+        {'id': '102', 'title': 'Two', 'size': 3000, 'last': 2, 'saved': 2},
+        {'id': '103', 'title': 'Three', 'size': 3000, 'last': 3, 'saved': 3},
+    ])
+
+    def lookup(sid):
+        return s32(m.call(PSYMS['ne_cache_lookup'], a0=m.cstr(sid), a1=0, count=5_000_000))
+
+    def set_reserved(v):
+        m.call(PSYMS['ne_cache_set_reserved'], a0=v & 0xffffffff, a1=v >> 32, count=1_000_000)
+
+    def protect(current, ids):
+        arr = m.alloc(4 * len(ids)) if ids else 0
+        for i, sid in enumerate(ids or ()):
+            m.setword(arr + 4 * i, m.cstr(sid))
+        m.call(PSYMS['ne_cache_protect_set'], a0=m.cstr(current) if current else 0, a1=arr,
+               a2=len(ids or ()), count=1_000_000)
+
+    def export_protect(ids):
+        arr = m.alloc(4 * len(ids))
+        for i, sid in enumerate(ids):
+            m.setword(arr + 4 * i, m.cstr(sid))
+        m.call(PSYMS['ne_cache_export_protect'], a0=arr, a1=len(ids), count=1_000_000)
+
+    def download_cap(need):
+        cap_addr = m.alloc(8)
+        m.u.mem_write(cap_addr, bytes(8))
+        r = s32(m.call(PSYMS['ne_cache_download_cap'], a0=need & 0xffffffff, a1=need >> 32, a2=cap_addr,
+                      count=5_000_000))
+        return r, struct.unpack('<Q', bytes(m.u.mem_read(cap_addr, 8)))[0]
+
+    full = 8 << 30
+    set_reserved(full - 9000)
+    protect(None, ['101'])
+    export_protect(['102'])
+    r, cap = download_cap(3000)
+    expect(r == 1 and cap == 3000 and lookup('101') == 1 and lookup('102') == 1 and lookup('103') == 0
+           and f'{NE.NE_AUDIO_DIR}/103.flac' not in m.fs,
+           f'a download needing room evicts only the unprotected 103, keeping playback 101 and export 102 ({r}, {cap})')
+
+    set_reserved(full - 6000)
+    protect('103', None)
+    r, cap = download_cap(3000)
+    expect(r == 1 and cap == 3000 and lookup('101') == 0 and lookup('102') == 1
+           and f'{NE.NE_AUDIO_DIR}/101.flac' not in m.fs and f'{NE.NE_AUDIO_DIR}/102.flac' in m.fs,
+           f'replacing the playback set with 103 leaves export 102 protected and evicts 101 ({r}, {cap})')
+
+    set_reserved(full - 3000)
+    r = download_cap(3000)[0]
+    expect(r == 0 and lookup('102') == 1,
+           'while export protection still holds 102, a full cache with no unprotected entry refuses room')
+
+    m.call(PSYMS['ne_cache_export_clear'], count=1_000_000)
+    r, cap = download_cap(3000)
+    expect(r == 1 and cap == 3000 and lookup('102') == 0 and f'{NE.NE_AUDIO_DIR}/102.flac' not in m.fs,
+           f'after ne_cache_export_clear the next request evicts 102 ({r}, {cap})')
+
+
+SECTIONS = [tag_tests, protect_tests]
