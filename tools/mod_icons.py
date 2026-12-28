@@ -1486,7 +1486,17 @@ SELBAR_PIECES = {'sg_bar_add': ('list-plus', WHITE, (0, 2 * SELBAR_SLOT)), 'sg_b
                  'sg_bar_pldel': ('list-x', SELBAR_RED, (-4 * SELBAR_SLOT, NEBAR_SLOT - 4 * SELBAR_SLOT))}   # a playlist's Edit: Delete (left slot) | + (right slot, a 16 px plus: fit-to-box makes it look bigger than the trash); NetEase select bar: Download, Play Next, Play After, Add to Playlist, Remove from Playlist
 SELBAR_NAMES = sorted(['sg_selall_glass', 'sg_selall_glass_down'] + [n + s for n in SELBAR_PIECES for s in ('', '_down', '_off')])
 ZOPFLI_PACKED = ({n + s for n in ('sg_bar_next', 'sg_bar_after', 'sg_bar_pladd', 'sg_bar_pldel') for s in ('', '_down', '_off')} |
-                 {'tape_shell_normal'})   # zopfli-packed where rootfs headroom is tight (12 small slices and the tape shell sprite)
+                 {'tape_shell_normal', 'tape_shell_chrome', 'tape_shell_metal', 'tape_tex', 'ipod_placeholder', 'ipod_podcasts',
+                  'sg_bar_one_down', 'pod_nav_globe_down', 'pod_ic_ar_art', 'pod_nav_search_down', 'pod_nav_restore_down',
+                  'dm_disc_down', 'dm_disc', 'pod_nav_gridl_down', 'sg_bar_del_down', 'pod_nav_settings_down',
+                  'ah_nav_close_down', 'sg_bar_dl_down', 'drop_sleep', 'pod_nav_selectl_down', 'sg_bar_one',
+                  'ah_nav_close', 'drop_cc_artist', 'sg_bar_edel_down', 'pod_nav_globe', 'ah_nav_play_down',
+                  'drop_shot', 'sg_bar_one_off', 'ah_nav_np', 'ah_nav_done_down', 'pod_nav_coverflow_down',
+                  'ah_nav_done', 'drop_cc_artist_off', 'sg_bar_add_down', 'ah_nav_back_down', 'drop_dlnaopen',
+                  'pod_nav_listplus_down', 'pod_nav_listl_down', 'm1plus', 'm1plus_down', 'pod_nav_bprev_down',
+                  'ah_nav_back', 'drop_sleepopen', 'dp_back_down', 'sg_bar_eplus_down', 'pod_nav_more_down',
+                  'drop_equalizer', 'pod_ic_rd_art', 'dp_back', 'pod_nav_restore', 'pod_nav_search',
+                  'drop_cc_pm_order', 'drop_cc_nextep', 'drop_cc_pm_off', 'drop_cc_sleep', 'pod_nav_gridl'})   # zopfli-packed where rootfs headroom is tight (the select bar slices, the tape shells/texture, the Pod's pictures and selected menu/glass/drop pictures)
 ALBUM += SELBAR_NAMES
 
 def selbar_images():
