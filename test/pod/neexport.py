@@ -23,8 +23,24 @@ def _nt_job(m, src, dst, type='mp3', title=None, artist=None, album_artist=None,
     return job
 
 
+def _flac_blocks(data):
+    """[(type, payload, last)] from a FLAC stream starting at its fLaC marker."""
+    assert data.startswith(b'fLaC')
+    p, out = 4, []
+    while p + 4 <= len(data):
+        h = data[p:p + 4]
+        last = 1 if h[0] & 0x80 else 0
+        n = int.from_bytes(h[1:4], 'big')
+        p += 4
+        out.append((h[0] & 0x7f, data[p:p + n], last))
+        p += n
+        if last:
+            break
+    return out
+
+
 def tag_tests(ctx):
-    """nt_type_of and nt_write MP3 ID3v2.4 frames, cover, lyrics, old-tag skip and unknown type refusal."""
+    """nt_type_of and nt_write MP3 ID3v2.4 and FLAC Vorbis-comment tags, covers, lyrics, old-tag skip and refusals."""
     expect = ctx.expect
     m = Machine()
     src_data = b'ID3\x03\x00\x00\x00\x00\x00\x00OLD' + b'\xff\xfb' + b'A' * 64
@@ -73,6 +89,48 @@ def tag_tests(ctx):
     job = _nt_job(m, NT_SRC, NT_DST, 'mp3', title='Song')
     r = s32(m.call(PSYMS['nt_write'], a0=job, count=2_000_000))
     expect(r == -2 and NT_DST not in m.fs, 'a failed write removes dst and returns NT_EIO')
+
+    m = Machine()
+    old_vc = struct.pack('<I', 1) + b'v' + struct.pack('<I', 1) + struct.pack('<I', 9) + b'TITLE=Old'
+    flac_src = (b'ID3\x03\x00\x00\x00\x00\x00\x00JUNK' + b'fLaC'
+                + bytes([0x00, 0x00, 0x00, 0x22]) + b'\x00' * 34
+                + bytes([0x84]) + len(old_vc).to_bytes(3, 'big') + old_vc
+                + b'\xff\xf8' + b'F' * 64)
+    m.fs[NT_SRC] = flac_src
+    m.fs[NT_COVER] = cover
+    job = _nt_job(m, NT_SRC, NT_DST, 'flac', title='歌 Song', artist='Artist', album_artist='Album Artist',
+                  album='Album', lyrics='[00:01.00]你好', track=3, disc=1, year=2020, cover_path=NT_COVER)
+    r = s32(m.call(PSYMS['nt_write'], a0=job, count=2_000_000))
+    expect(r == 0 and NT_DST not in m.fail, 'nt_write returns NT_OK for a flac job')
+    data = bytes(m.fs[NT_DST])
+    expect(not data.startswith(b'ID3') and data.startswith(b'fLaC'), 'leading ID3v2 before FLAC is dropped')
+    blocks = _flac_blocks(data)
+    expect([b[0] for b in blocks][:2] == [0, 4] and blocks[-1][2] == 1
+           and all(b[2] == 0 for b in blocks[:-1]), 'metadata layout ends with the last flag')
+    vc = blocks[1][1]
+    expect(b'TITLE=\xe6\xad\x8c Song' in vc and b'ARTIST=Artist' in vc and b'ALBUM=Album' in vc
+           and b'TRACKNUMBER=3' in vc and b'DATE=2020' in vc and b'LYRICS=[00:01.00]' in vc,
+           'Vorbis comments carry UTF-8 tags and lyrics')
+    expect(b'ALBUMARTIST=Album Artist' in vc and b'DISCNUMBER=1' in vc,
+           'Vorbis comments include album artist and disc number')
+    expect(any(b[0] == 6 for b in blocks) and b'\x03' in blocks[-1][1] and b'image/jpeg' in blocks[-1][1]
+           and cover in blocks[-1][1], 'a front-cover PICTURE block is written')
+    expect(data.endswith(b'\xff\xf8' + b'F' * 64) and b'Old' not in data,
+           'old VORBIS_COMMENT is replaced and audio frames are unchanged')
+
+    m = Machine()
+    m.fs[NT_SRC] = b'not a flac file'
+    job = _nt_job(m, NT_SRC, NT_DST, 'flac', title='Song')
+    r = s32(m.call(PSYMS['nt_write'], a0=job, count=200_000))
+    expect(r == -1 and NT_DST not in m.fs, 'non-FLAC input returns NT_EFORMAT and creates no dst')
+
+    m = Machine()
+    m.fs[NT_SRC] = flac_src
+    m.fs[NT_COVER] = cover
+    m.fail.add(('write', NT_DST))
+    job = _nt_job(m, NT_SRC, NT_DST, 'flac', title='Song', cover_path=NT_COVER)
+    r = s32(m.call(PSYMS['nt_write'], a0=job, count=2_000_000))
+    expect(r == -2 and NT_DST not in m.fs, 'a failed FLAC write removes dst and returns NT_EIO')
 
 
 SECTIONS = [tag_tests]

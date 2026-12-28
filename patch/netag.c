@@ -1,8 +1,10 @@
 /* Container tag writer for exported NetEase cache songs (patch/netag.h, docs/modules/neexport.md): MP3
- * ID3v2.4 (UTF-8 text frames, USLT lyrics, APIC front cover).
+ * ID3v2.4 (UTF-8 text frames, USLT lyrics, APIC front cover) and FLAC metadata blocks (VORBIS_COMMENT,
+ * front-cover PICTURE).
  *
- * The layout is the public specification: ID3v2.4 (id3.org). The writer makes the whole new file at j->dst
- * in 64 KiB chunks and leaves the source untouched; any failure removes j->dst.
+ * The layouts are the public specifications: ID3v2.4 (id3.org), FLAC and Vorbis comment (xiph.org). The
+ * writer makes the whole new file at j->dst in 64 KiB chunks and leaves the source untouched; any failure
+ * removes j->dst.
  */
 #include "offsets.inc"
 #include "stock.h"
@@ -11,6 +13,7 @@
 #define NT_CHUNK 65536u
 #define NT_ENOSPC_ERRNO 28
 #define NT_ID3_MAX 0x0fffffffu
+#define NT_FLAC_MAX 0x00ffffffu
 
 static unsigned nt_len(const char *s) {
     unsigned n = 0;
@@ -112,6 +115,28 @@ static int nt_add(unsigned long long *total, unsigned long long v) {
     return 1;
 }
 
+static int nt_fadd(unsigned long long *total, unsigned long long v) {
+    if (v > NT_FLAC_MAX - *total) return 0;
+    *total += v;
+    return 1;
+}
+
+static unsigned nt_be24(const unsigned char *p) { return (unsigned)p[0] << 16 | (unsigned)p[1] << 8 | p[2]; }
+
+static void nt_put_le32(unsigned char *p, unsigned v) {
+    p[0] = (unsigned char)v;
+    p[1] = (unsigned char)(v >> 8);
+    p[2] = (unsigned char)(v >> 16);
+    p[3] = (unsigned char)(v >> 24);
+}
+
+static void nt_put_be32(unsigned char *p, unsigned v) {
+    p[0] = (unsigned char)(v >> 24);
+    p[1] = (unsigned char)(v >> 16);
+    p[2] = (unsigned char)(v >> 8);
+    p[3] = (unsigned char)v;
+}
+
 static int nt_add_text(unsigned long long *total, const char *s) {
     unsigned n = nt_len(s);
     return !n || nt_add(total, 11ull + n);
@@ -184,6 +209,266 @@ static void nt_pair(unsigned v, char *out) {
     out[n++] = '/';
     out[n++] = '0';
     out[n] = 0;
+}
+
+/* The first FLAC stream marker at or after *at: 1 found, 0 none, -1 read error. */
+static int nt_flac_sync(int fd, long size, long *at) {
+    unsigned char buf[4096];
+    long p = *at;
+    while (p < size) {
+        if (size - p < 4) return 0;
+        long want = size - p;
+        if (want > (long)sizeof buf) want = (long)sizeof buf;
+        if (!nt_read_exact(fd, p, buf, (unsigned)want)) return -1;
+        for (long i = 0; i + 3 < want; ++i)
+            if (buf[i] == 'f' && buf[i + 1] == 'L' && buf[i + 2] == 'a' && buf[i + 3] == 'C') {
+                *at = p + i;
+                return 1;
+            }
+        if (want < (long)sizeof buf) return 0;
+        p += want - 3; /* (a marker across the chunk boundary) */
+    }
+    return 0;
+}
+
+/* The first audio byte after the metadata blocks following the fLaC marker: 1 ok, 0 malformed, -1 read error. */
+static int nt_flac_meta_end(int fd, long at, long size, long *end) {
+    long p = at;
+    int first = 1;
+    for (;;) {
+        unsigned char h[4];
+        if (p > size || size - p < 4) return 0;
+        if (!nt_read_exact(fd, p, h, 4)) return -1;
+        unsigned len = nt_be24(h + 1), type = h[0] & 0x7f;
+        if (type == 127 || (first && (type != 0 || len != 34))) return 0;
+        first = 0;
+        p += 4;
+        if ((unsigned long)len > (unsigned long)(size - p)) return 0;
+        p += (long)len;
+        if (h[0] & 0x80) {
+            *end = p;
+            return 1;
+        }
+    }
+}
+
+static int nt_flac_head(int fd, unsigned type, unsigned len, int last) {
+    unsigned char h[4];
+    h[0] = (unsigned char)((last ? 0x80 : 0) | (type & 0x7f));
+    h[1] = (unsigned char)(len >> 16);
+    h[2] = (unsigned char)(len >> 8);
+    h[3] = (unsigned char)len;
+    return nt_write_all(fd, h, 4);
+}
+
+static int nt_flac_copy_meta(int sfd, int dfd, long at, long end, unsigned char *buf) {
+    long p = at;
+    while (p < end) {
+        unsigned char h[4];
+        if (!nt_read_exact(sfd, p, h, 4)) return 0;
+        unsigned len = nt_be24(h + 1), type = h[0] & 0x7f;
+        long data = p + 4;
+        if (type != 4 && type != 6) {
+            if (!nt_flac_head(dfd, type, len, 0)) return 0;
+            if (len && (lseek(sfd, data, 0) != data || !nt_copy_fd(sfd, dfd, len, buf))) return 0;
+        }
+        p = data + (long)len;
+    }
+    return 1;
+}
+
+static int nt_vc_add(unsigned long long *total, const char *key, unsigned len, unsigned *count) {
+    if (!len) return 1;
+    ++*count;
+    return nt_fadd(total, 4ull + nt_len(key) + 1 + len);
+}
+
+static int nt_vc_put(int fd, const char *key, const char *val, unsigned len) {
+    if (!len) return 1;
+    unsigned klen = nt_len(key);
+    unsigned char h[4];
+    nt_put_le32(h, klen + 1 + len);
+    return nt_write_all(fd, h, 4) && nt_write_all(fd, key, klen) && nt_write_all(fd, "=", 1) &&
+           nt_write_all(fd, val, len);
+}
+
+/* FLAC PICTURE payload: front cover (3), MIME image/jpeg, empty description, unknown dimensions, 24-bit depth. */
+static int nt_pic_head(int fd, long cover_size) {
+    static const char mime[] = "image/jpeg";
+    unsigned char p[42];
+    nt_put_be32(p, 3);
+    nt_put_be32(p + 4, 10);
+    for (unsigned i = 0; i < 10; ++i) p[8 + i] = (unsigned char)mime[i];
+    nt_put_be32(p + 18, 0);
+    nt_put_be32(p + 22, 0);
+    nt_put_be32(p + 26, 0);
+    nt_put_be32(p + 30, 24);
+    nt_put_be32(p + 34, 0);
+    nt_put_be32(p + 38, (unsigned)cover_size);
+    return nt_write_all(fd, p, 42);
+}
+
+static int nt_write_flac(const nt_job_t *j) {
+    int ret = NT_OK, sfd = -1, dfd = -1, cfd = -1;
+    unsigned char *buf = (unsigned char *)0;
+    long ssize = 0, meta_at = 0, meta_end = 0, csize = 0;
+    const char *lyrics = j->lyrics;
+    const char *vendor = "m1plus";
+    unsigned lyr_len = 0, vlen = nt_len(vendor), ncom = 0;
+    char trk[12], dsc[12], yr[12];
+    unsigned trk_len = 0, dsc_len = 0, yr_len = 0;
+    unsigned long long vc = 0;
+
+    if (j->track) trk_len = nt_dec(j->track, trk);
+    if (j->disc) dsc_len = nt_dec(j->disc, dsc);
+    if (j->year) yr_len = nt_dec(j->year, yr);
+    if (lyrics) {
+        const unsigned char *p = (const unsigned char *)lyrics;
+        if (p[0] == 0xef && p[1] == 0xbb && p[2] == 0xbf) lyrics += 3;
+        lyr_len = nt_len(lyrics);
+    }
+
+    sfd = open(j->src, O_RDONLY, 0);
+    if (sfd < 0) {
+        ret = nt_errcode();
+        goto done;
+    }
+    ssize = lseek(sfd, 0, 2);
+    if (ssize < 0) {
+        ret = nt_errcode();
+        goto done;
+    }
+    long id3_end = 0;
+    int id3_rc = nt_id3_end(sfd, ssize, &id3_end);
+    if (id3_rc < 0) {
+        ret = nt_errcode();
+        goto done;
+    }
+    if (!id3_rc) {
+        ret = NT_EFORMAT;
+        goto done;
+    }
+    long stream_at = id3_end;
+    if (id3_end > 0) {
+        int sync_rc = nt_flac_sync(sfd, ssize, &stream_at);
+        if (sync_rc < 0) {
+            ret = nt_errcode();
+            goto done;
+        }
+        if (!sync_rc) {
+            ret = NT_EFORMAT;
+            goto done;
+        }
+    }
+    if (ssize < stream_at + 4) {
+        ret = NT_EFORMAT;
+        goto done;
+    }
+    unsigned char magic[4];
+    if (!nt_read_exact(sfd, stream_at, magic, 4)) {
+        ret = nt_errcode();
+        goto done;
+    }
+    if (magic[0] != 'f' || magic[1] != 'L' || magic[2] != 'a' || magic[3] != 'C') {
+        ret = NT_EFORMAT;
+        goto done;
+    }
+    meta_at = stream_at + 4;
+    int meta_rc = nt_flac_meta_end(sfd, meta_at, ssize, &meta_end);
+    if (meta_rc < 0) {
+        ret = nt_errcode();
+        goto done;
+    }
+    if (!meta_rc) {
+        ret = NT_EFORMAT;
+        goto done;
+    }
+
+    if (j->cover_path && j->cover_path[0]) {
+        cfd = open(j->cover_path, O_RDONLY, 0);
+        if (cfd < 0) {
+            ret = nt_errcode();
+            goto done;
+        }
+        csize = lseek(cfd, 0, 2);
+        if (csize <= 0 || lseek(cfd, 0, 0) != 0) {
+            ret = csize < 0 ? nt_errcode() : NT_EIO;
+            goto done;
+        }
+        if (csize > (long)(NT_FLAC_MAX - 42u)) {
+            ret = NT_EFORMAT;
+            goto done;
+        }
+    }
+
+    if (!nt_fadd(&vc, 4ull + vlen) || !nt_fadd(&vc, 4) || !nt_vc_add(&vc, "TITLE", nt_len(j->title), &ncom) ||
+        !nt_vc_add(&vc, "ARTIST", nt_len(j->artist), &ncom) || !nt_vc_add(&vc, "ALBUM", nt_len(j->album), &ncom) ||
+        !nt_vc_add(&vc, "ALBUMARTIST", nt_len(j->album_artist), &ncom) ||
+        !nt_vc_add(&vc, "TRACKNUMBER", trk_len, &ncom) || !nt_vc_add(&vc, "DISCNUMBER", dsc_len, &ncom) ||
+        !nt_vc_add(&vc, "DATE", yr_len, &ncom) || !nt_vc_add(&vc, "LYRICS", lyr_len, &ncom)) {
+        ret = NT_EFORMAT;
+        goto done;
+    }
+
+    buf = (unsigned char *)calloc(NT_CHUNK, 1);
+    if (!buf) {
+        ret = NT_EIO;
+        goto done;
+    }
+    dfd = open(j->dst, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (dfd < 0) {
+        ret = nt_errcode();
+        goto done;
+    }
+
+    unsigned char b4[4];
+    if (!nt_write_all(dfd, "fLaC", 4) || !nt_flac_copy_meta(sfd, dfd, meta_at, meta_end, buf) ||
+        !nt_flac_head(dfd, 4, (unsigned)vc, cfd < 0)) {
+        ret = nt_errcode();
+        goto done;
+    }
+    nt_put_le32(b4, vlen);
+    if (!nt_write_all(dfd, b4, 4) || !nt_write_all(dfd, vendor, vlen)) {
+        ret = nt_errcode();
+        goto done;
+    }
+    nt_put_le32(b4, ncom);
+    if (!nt_write_all(dfd, b4, 4) || !nt_vc_put(dfd, "TITLE", j->title, nt_len(j->title)) ||
+        !nt_vc_put(dfd, "ARTIST", j->artist, nt_len(j->artist)) ||
+        !nt_vc_put(dfd, "ALBUM", j->album, nt_len(j->album)) ||
+        !nt_vc_put(dfd, "ALBUMARTIST", j->album_artist, nt_len(j->album_artist)) ||
+        !nt_vc_put(dfd, "TRACKNUMBER", trk, trk_len) || !nt_vc_put(dfd, "DISCNUMBER", dsc, dsc_len) ||
+        !nt_vc_put(dfd, "DATE", yr, yr_len) || !nt_vc_put(dfd, "LYRICS", lyrics, lyr_len)) {
+        ret = nt_errcode();
+        goto done;
+    }
+    if (cfd >= 0 && (!nt_flac_head(dfd, 6, (unsigned)(42 + csize), 1) || !nt_pic_head(dfd, csize) ||
+                     !nt_copy_fd(cfd, dfd, csize, buf))) {
+        ret = nt_errcode();
+        goto done;
+    }
+    if (meta_end < ssize && (lseek(sfd, meta_end, 0) != meta_end || !nt_copy_fd(sfd, dfd, ssize - meta_end, buf))) {
+        ret = nt_errcode();
+        goto done;
+    }
+    if (fsync(dfd) != 0) {
+        ret = nt_errcode();
+        goto done;
+    }
+    if (close(dfd) != 0) {
+        dfd = -1;
+        ret = nt_errcode();
+        goto done;
+    }
+    dfd = -1;
+
+done:
+    if (buf) free(buf);
+    if (cfd >= 0) close(cfd);
+    if (sfd >= 0) close(sfd);
+    if (dfd >= 0) close(dfd);
+    if (ret != NT_OK) unlink(j->dst);
+    return ret;
 }
 
 static int nt_write_mp3(const nt_job_t *j) {
@@ -318,5 +603,6 @@ done:
 int nt_write(const nt_job_t *j) {
     if (!j || !j->src || !j->dst) return NT_EFORMAT;
     if (j->type == 1) return nt_write_mp3(j);
+    if (j->type == 2) return nt_write_flac(j);
     return NT_EFORMAT;
 }
