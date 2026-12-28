@@ -1772,6 +1772,20 @@ def ui_flow_tests(ctx):
         NE.page_click(m, name)
         return list(m.calls)
 
+    def open_login(m):
+        names = ('ne_qr_card', 'ne_qr_code', 'ne_login_status', 'ne_login_nick', 'ne_login_vip', 'ne_login_retry',
+                 'ne_login_import', 'ne_login_logout')
+        for n in names:
+            if n not in m.widgets:
+                w = m.alloc(0x180)
+                m.u.mem_write(w, bytes(0x180))
+                m.widgets[n] = w
+        m.windows['m1plus_nelogin'] = 0x20002000
+        before = len(m.timers)
+        r = s32(m.call(PSYMS['nelogin_open'], count=20_000_000))
+        new = [t for t in m.timers[before:] if t[1] == 250]
+        return r, (new[0][0] if new else None)
+
     def begin_export(m, target=ROOT):
         before = len(m.timers)
         ok = s32(m.call(PSYMS['ne_export_begin'], a0=m.cstr(target), count=20_000_000))
@@ -1953,6 +1967,49 @@ def ui_flow_tests(ctx):
            and f'{NDIR}/4311.mp3' in m.fs and f'{NDIR}/4312.mp3' in m.fs and no_tmp(m),
            'Back on the active progress page calls ne_export_cancel, leaves the page and preserves the cached songs')
 
+    # 3b. Cancel with an active worker that completes during cleanup rebuilds the cached list/footer on completion.
+    m = make_m([
+        {'id': '4351', 'title': 'First Cleanup', 'artist': 'Cleanup Artist', 'album': 'Cleanup Album', 'art': art2,
+         'lyric': '[00:01.00]CD1'},
+        {'id': '4352', 'title': 'Race Cleanup', 'artist': 'Cleanup Artist', 'album': 'Cleanup Album', 'art': art2,
+         'lyric': '[00:01.00]CD2'},
+        {'id': '4353', 'title': 'Stay Cached', 'artist': 'Other Cleanup', 'album': 'Other Album'}], logged=False)
+    m.watch[PSYMS['ne_export_cancel']] = 'export_cancel'
+    cb = select_and_start(m, 'Cleanup Artist', 'Cleanup Album', 2)
+    fire_fg(m)
+    for _ in range(30):
+        r0 = row(m, 0)
+        if r0 and r0['state'] == 2:
+            break
+        tick_export(m, cb)
+    expect(row(m, 0)['state'] == 2 and active(m) == 1 and row(m, 1)['state'] == 1,
+           'cleanup race scenario has the first song moved and the second active')
+    # The second song has cached cover/lyrics: consume its detail, then start the file worker and let it finish
+    # successfully before the UI timer processes the job result; Cancel still sees the job pending cleanup.
+    tick_export(m, cb, drain=False)
+    expect(m.thread is not None and active(m) == 1 and row(m, 1)['state'] == 1,
+           'the second song worker is active')
+    run_thread(m)
+    race_dst = f'{ROOT}/Cleanup Artist/Cleanup Album/Race Cleanup.mp3'
+    expect(race_dst in m.fs and f'{NDIR}/4352.mp3' in m.fs and active(m) == 1,
+           'the second worker finished its file before Cancel but its cache row is not removed until the engine step')
+    cancel_calls = click_calls(m, 'ne_cancel')
+    expect(any(c[0] == 'export_cancel' for c in cancel_calls) and active(m) == 1,
+           'Cancel on a job whose worker finished keeps the session active until cleanup')
+    NE.page_click(m, 'btn_return')
+    NE.page_click(m, 'btn_return')
+    plain = NE.paint_text(m)
+    expect(m.wtext.get(m.widgets['label_title']) == 'Cached Songs' and 'Cleanup Artist' in plain
+           and 'Other Cleanup' in plain and any('2 songs' in t for t in plain),
+           f'the cached root still shows the song until cleanup finishes ({plain})')
+    finish_calls = tick_export(m, cb)
+    plain = NE.paint_text(m)
+    expect(active(m) == 0 and f'{NDIR}/4352.mp3' not in m.fs and f'{NDIR}/4353.mp3' in m.fs
+           and 'Cleanup Artist' not in plain and 'Other Cleanup' in plain
+           and any('1 song' in t for t in plain)
+           and m.call(PSYMS['ne_cache_total'], count=2_000_000) == 600000 and no_tmp(m),
+           f'cleanup completion rebuilds the cached list and footer so the moved song is gone ({plain}, {finish_calls})')
+
     # 4. Clear All with an asynchronous cancel pending defers cache clearing until the export has cleaned up.
     m = make_m([
         {'id': '4401', 'title': 'Clear First', 'artist': 'Clear Artist', 'album': 'Clear Album', 'art': art2,
@@ -1997,30 +2054,144 @@ def ui_flow_tests(ctx):
            and m.wtext.get(m.widgets['label_status']) == 'No Results',
            f'after cleanup finishes the pending Clear All removes the remaining cache ({finish_calls}, {m.wtext.get(m.widgets["label_status"])})')
 
-    # 5. Logout/session reset cancels an active export before the session list is cleared.
+    # 4b. A pending Clear All survives NetEase window destruction and reopen during the wait, then clears when cleanup ends.
     m = make_m([
-        {'id': '4501', 'title': 'Logout One', 'artist': 'Logout Artist', 'album': 'Logout Album'},
-        {'id': '4502', 'title': 'Logout Two', 'artist': 'Logout Artist', 'album': 'Logout Album'}], logged=True)
-    m.watch[PSYMS['ne_export_cancel']] = 'export_cancel'
-    m.watch[PSYMS['ne_list_clear']] = 'ne_list_clear'
-    cb = select_and_start(m, 'Logout Artist', 'Logout Album', 2)
+        {'id': '4601', 'title': 'Survive First', 'artist': 'Survive Artist', 'album': 'Survive Album', 'art': art2,
+         'lyric': '[00:01.00]SV1'},
+        {'id': '4602', 'title': 'Survive Second', 'artist': 'Survive Artist', 'album': 'Survive Album', 'art': art2,
+         'lyric': '[00:01.00]SV2'}], logged=False)
+    m.watch[PSYMS['ne_cache_clear']] = 'ne_cache_clear'
+    cb = select_and_start(m, 'Survive Artist', 'Survive Album', 2)
     fire_fg(m)
-    expect(active(m) == 1 and m.wtext.get(m.widgets['label_title']) == 'Moving Songs', 'logged-in export starts its progress page')
-    gen = s32(m.call(PSYMS['ne_auth_gen'], count=1_000_000))
-    expect(s32(m.call(PSYMS['ne_api_logout'], a0=gen, count=2_000_000)) == 0, 'the scripted logout queues')
+    for _ in range(30):
+        r0 = row(m, 0)
+        if r0 and r0['state'] == 2:
+            break
+        tick_export(m, cb)
+    tick_export(m, cb, drain=False)
+    expect(row(m, 0)['state'] == 2 and active(m) == 1 and m.thread is not None and row(m, 1)['state'] == 1,
+           'reopen Clear All scenario has an active worker on the second song')
+    click_calls(m, 'ne_cancel')
+    expect(active(m) == 1, 'cancel keeps the active worker pending cleanup')
+    NE.page_click(m, 'btn_return')
+    NE.page_click(m, 'btn_return')
+    m.confirm_yes = True
+    NE.page_click(m, 'btn_more')
+    clear_calls = click_calls(m, 'rp_item2')
+    expect(not any(c[0] == 'ne_cache_clear' for c in clear_calls)
+           and active(m) == 1 and f'{NDIR}/4602.mp3' in m.fs,
+           f'confirmed Clear All waits for the active worker before clearing ({clear_calls})')
+    dfn, dctx = m.bound[(m.window, O['EVT_DESTROY'])]
+    m.call(dfn, a0=dctx, a1=0, count=10_000_000)
+    expect(m.call(PSYMS['nemusic_active'], count=200_000) == 0 and active(m) == 1
+           and f'{NDIR}/4602.mp3' in m.fs,
+           'destroying NetEase while Clear All waits keeps the pending action and the active cleanup')
+    expect(NE.page_open(m) == 0 and active(m) == 1 and f'{NDIR}/4602.mp3' in m.fs,
+           'reopening NetEase while the worker cancels does not drop the pending Clear All')
+    if m.thread is not None:
+        run_thread(m)
+    finish_calls = tick_export(m, cb)
+    expect(active(m) == 0 and any(c[0] == 'ne_cache_clear' for c in finish_calls)
+           and m.call(PSYMS['ne_cache_total'], count=2_000_000) == 0
+           and f'{NDIR}/4601.mp3' not in m.fs and f'{NDIR}/4602.mp3' not in m.fs and no_tmp(m),
+           f'cleanup clears the cache once even after destroy/reopen ({finish_calls})')
+    NE.page_tap(m, NE.text_y(m, 'Cached Songs'))
+    expect(NE.paint_text(m) == [] and m.props.get((m.widgets['label_status'], 'visible')) == 1
+           and m.wtext.get(m.widgets['label_status']) == 'No Results',
+           f'the reopened page lists no cached rows after the surviving Clear All completed ({NE.paint_text(m)})')
+
+    # 5. Actual Nelogin Sign Out with an active export worker cancels and waits for cleanup before ne_api_logout()/
+    # ne_dl_clear(); then logout completes and NetEase resets to the unlogged root. External auth reset also defers
+    # session/list clearing until an active export cleanup completes.
+    m = make_m([
+        {'id': '4501', 'title': 'Logout Song', 'artist': 'Logout Artist', 'album': 'Logout Album', 'art': art2,
+         'lyric': '[00:01.00]LG1'}], logged=True)
+    login_r, login_cb = open_login(m)
+    if m.thread is not None:
+        run_thread(m)
+    if login_cb:
+        m.call(login_cb, a0=0, count=120_000_000)
+    expect(login_r == 0 and login_cb and m.call(PSYMS['nelogin_state'], count=100_000) == NE.NL_LOGGED_IN_VIEW,
+           'the Nelogin account page opens alongside the NetEase page')
+    m.watch[PSYMS['ne_export_cancel']] = 'export_cancel'
+    m.watch[PSYMS['ne_api_logout']] = 'api_logout'
+    m.watch[PSYMS['ne_dl_clear']] = 'dl_clear'
+    m.watch[PSYMS['ne_list_clear']] = 'list_clear'
+    cb = select_and_start(m, 'Logout Artist', 'Logout Album', 1)
+    fire_fg(m)
+    tick_export(m, cb, drain=False)
     run_thread(m)
-    expect(m.call(PSYMS['ne_api_logged_in'], count=1_000_000) == 0, 'the logout worker clears the login state')
+    tick_export(m, cb, drain=False)
+    expect(active(m) == 1 and m.thread is not None and row(m, 0)['state'] == 1,
+           'the export has an active worker before Sign Out')
+    gen0 = s32(m.call(PSYMS['ne_auth_gen'], count=1_000_000))
+    m.confirm_yes = True
+    logout_calls = click_calls(m, 'ne_login_logout')
+    expect(any(c[0] == 'export_cancel' for c in logout_calls) and active(m) == 1
+           and not any(c[0] == 'api_logout' for c in logout_calls)
+           and not any(c[0] == 'dl_clear' for c in logout_calls)
+           and not any(c[0] == 'list_clear' for c in logout_calls)
+           and NE.NE_COOKIE in m.fs and m.call(PSYMS['ne_api_logged_in'], count=1_000_000) == 1
+           and s32(m.call(PSYMS['ne_auth_gen'], count=1_000_000)) == gen0
+           and not [r for r in m.site.reqs if r['url'].endswith('/api/logout')],
+           f'Sign Out cancels the active export and defers logout/download clearing until cleanup ({logout_calls})')
+    run_thread(m)
+    finish_calls = tick_export(m, cb)
+    expect(active(m) == 0 and any(c[0] == 'dl_clear' for c in finish_calls)
+           and any(c[0] == 'api_logout' for c in finish_calls)
+           and any(r['url'].endswith('/api/logout') for r in m.site.reqs),
+           f'export cleanup completion then clears downloads and queues /api/logout ({finish_calls})')
+    logout_tick_calls = []
+    if login_cb:
+        m.call(login_cb, a0=0, count=120_000_000)
+        logout_tick_calls += list(m.calls)
+    expect(('navigator_back',) in logout_tick_calls
+           and m.call(PSYMS['ne_api_logged_in'], count=1_000_000) == 0
+           and NE.NE_COOKIE not in m.fs
+           and s32(m.call(PSYMS['ne_auth_gen'], count=1_000_000)) == gen0 + 1,
+           'the logout result clears the cookie/login, bumps auth_gen and closes the sign-in page')
     out_calls = []
     fire_fg(m)
     out_calls += list(m.calls)
-    cancel_at = next((i for i, c in enumerate(out_calls) if c[0] == 'export_cancel'), -1)
-    list_at = next((i for i, c in enumerate(out_calls) if c[0] == 'ne_list_clear'), -1)
-    expect(cancel_at >= 0 and list_at > cancel_at and active(m) == 0
+    expect(m.wtext.get(m.widgets['label_title']) == 'NetEase Cloud Music'
+           and 'Sign in to NetEase Cloud Music' in NE.paint_text(m)
+           and f'{NDIR}/4501.mp3' in m.fs and no_tmp(m)
+           and m.call(PSYMS['ne_export_count'], count=1_000_000) == 0,
+           f'NetEase resets to the unlogged root after logout, keeping the cancelled song cached ({out_calls})')
+
+    # External auth reset (direct ne_api_logout while a worker runs) defers the NetEase session/list reset.
+    m = make_m([
+        {'id': '4511', 'title': 'Reset Song', 'artist': 'Reset Artist', 'album': 'Reset Album', 'art': art2,
+         'lyric': '[00:01.00]RS1'}], logged=True)
+    m.watch[PSYMS['ne_export_cancel']] = 'export_cancel'
+    m.watch[PSYMS['ne_list_clear']] = 'list_clear'
+    cb = select_and_start(m, 'Reset Artist', 'Reset Album', 1)
+    fire_fg(m)
+    tick_export(m, cb, drain=False)
+    run_thread(m)
+    tick_export(m, cb, drain=False)
+    expect(active(m) == 1 and m.thread is not None, 'external auth reset scenario has an active export worker')
+    gen1 = s32(m.call(PSYMS['ne_auth_gen'], count=1_000_000))
+    worker = m.thread
+    expect(worker is not None and s32(m.call(PSYMS['ne_api_logout'], a0=gen1, count=2_000_000)) == 0,
+           'direct logout request queues')
+    m.thread = worker
+    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'direct logout job runs')
+    expect(m.call(PSYMS['ne_api_logged_in'], count=1_000_000) == 0, 'direct logout clears login state')
+    reset_calls = []
+    fire_fg(m)
+    reset_calls += list(m.calls)
+    expect(any(c[0] == 'export_cancel' for c in reset_calls)
+           and not any(c[0] == 'list_clear' for c in reset_calls)
+           and active(m) == 1 and f'{NDIR}/4511.mp3' in m.fs,
+           f'auth reset cancels but does not clear the session list while the export is still active ({reset_calls})')
+    run_thread(m)
+    finish_calls = tick_export(m, cb)
+    expect(active(m) == 0 and any(c[0] == 'list_clear' for c in finish_calls)
            and m.wtext.get(m.widgets['label_title']) == 'NetEase Cloud Music'
            and 'Sign in to NetEase Cloud Music' in NE.paint_text(m)
-           and f'{NDIR}/4501.mp3' in m.fs and f'{NDIR}/4502.mp3' in m.fs and no_tmp(m)
-           and m.call(PSYMS['ne_export_count'], count=1_000_000) == 0,
-           f'logout cancels the active export before resetting the session and keeps the cached songs ({out_calls})')
+           and f'{NDIR}/4511.mp3' in m.fs and no_tmp(m),
+           f'once cleanup finishes the deferred auth reset clears the session list and resets NetEase ({finish_calls})')
 
 
 SECTIONS = [tag_tests, protect_tests, api_export_tests, move_picker_tests, path_tests, flow_tests, cached_select_tests, ui_flow_tests]

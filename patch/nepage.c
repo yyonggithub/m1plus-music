@@ -149,6 +149,10 @@ static const char *const np_search_cat_keys[NP_SEARCH_CAT_N] = {"Artists", "Albu
 static const char *const np_search_cat_slugs[NP_SEARCH_CAT_N] = {"artists", "albums", "songs", "playlists"};
 
 static unsigned np_seq __attribute__((section(".scratch")));
+/* Pending actions that must survive the NetEase window being destroyed and reopened. */
+static struct {
+    int clear, reset, reset_clear;
+} npx __attribute__((section(".scratch")));
 
 static struct {
     void *win, *list_w, *sv, *view, *status, *spin, *title, *big, *fade, *st_title, *st_sub, *st_badge, *st_chip_on,
@@ -220,7 +224,7 @@ static struct {
     int search_layout_ready;
     int pill_y;
     unsigned likes_ver;
-    int move_seen, move_close, clear_wait;
+    int move_seen, move_close;
 } np __attribute__((section(".scratch")));
 
 static void np_filter_rows(ne_rows_t *rows, int kind);
@@ -274,7 +278,9 @@ static void np_move_push(void);
 static void np_move_leave(void);
 static void np_move_rows_fill(void);
 static int np_move_rows_sync(void);
+static void np_cached_refresh(void);
 static void np_clear_cached_apply(void);
+static void np_session_reset(int clear);
 static int np_on_cancel(void *ctx, void *e);
 
 static const char *np_art_init_label(int i) { return i == 0 ? TR(np_art_init_keys[i]) : np_art_init_keys[i]; }
@@ -2699,12 +2705,28 @@ static void np_move_leave(void) {
 }
 
 static void np_move_sync(void) {
-    if (!np.win) return;
     int active = ne_export_active();
-    if (np.clear_wait && !active) {
-        np.clear_wait = 0;
+    if (npx.clear && !active) {
+        npx.clear = 0;
         np_clear_cached_apply();
     }
+    if (npx.reset && !active) {
+        npx.reset = 0;
+        int clear = npx.reset_clear;
+        npx.reset_clear = 0;
+        if (np.win) {
+            np_session_reset(clear);
+        } else {
+            if (clear) {
+                ne_list_clear();
+                ne_dl_clear();
+            }
+            if (ne_export_count() > 0) ne_export_close();
+        }
+        return;
+    }
+    if (!np.win) return;
+    if (npx.reset) return;
     if (np.move_close) {
         if (!active) {
             np.move_close = 0;
@@ -2713,7 +2735,8 @@ static void np_move_sync(void) {
             if (np_move_kind()) {
                 if (np.depth > 0) --np.depth;
                 np_load(0);
-            }
+            } else
+                np_cached_refresh();
         }
         return;
     }
@@ -2749,19 +2772,16 @@ static void np_move_sync(void) {
             if (np.depth > 0) --np.depth;
             np_load(0);
         } else if (np_is_cached_page()) {
-            np_build_cached_rows();
-            grid_placeholder(&np.g);
-            np_update_layout();
-            np_update_status();
-            np_title_update();
-            np.dirty = 1;
-            np_redraw();
+            np_cached_refresh();
         }
         return;
     }
 }
 
-void nemusic_export_changed(void) { np_move_sync(); }
+void nemusic_export_changed(void) {
+    np_move_sync();
+    nelogin_export_changed();
+}
 
 static void np_load(int keep) {
     (void)keep;
@@ -3450,6 +3470,17 @@ static void np_remove_cached_row(int r) {
     np_redraw();
 }
 
+static void np_cached_refresh(void) {
+    if (!np.win || !np_is_cached_page()) return;
+    np_build_cached_rows();
+    grid_placeholder(&np.g);
+    np_update_layout();
+    np_update_status();
+    np_title_update();
+    np.dirty = 1;
+    np_redraw();
+}
+
 static void np_clear_cached_apply(void) {
     if (!ne_export_active() && ne_export_count() > 0) ne_export_close();
     if (ne_cache_clear() < 0) {
@@ -3459,13 +3490,7 @@ static void np_clear_cached_apply(void) {
     int kind = np.depth >= 0 && np.depth < NP_FRAMES ? np.stack[np.depth].kind : -1;
     if (np_is_cache_kind(kind)) {
         if (np.sv) widget_set_prop_int(np.sv, "yoffset", 0);
-        np_build_cached_rows();
-        grid_placeholder(&np.g);
-        np_update_layout();
-        np_update_status();
-        np_title_update();
-        np.dirty = 1;
-        np_redraw();
+        np_cached_refresh();
     } else if (np.win) {
         np.dirty = 1;
     }
@@ -3475,10 +3500,10 @@ static void np_clear_cached(void) {
     if (!pod_confirm(TR("Clear all cached songs?"))) return;
     ne_export_cancel();
     if (ne_export_active()) {
-        np.clear_wait = 1;
+        npx.clear = 1;
         return;
     }
-    np.clear_wait = 0;
+    npx.clear = 0;
     np_clear_cached_apply();
 }
 
@@ -4627,12 +4652,17 @@ static int np_on_cancel(void *ctx, void *e) {
 static void np_session_reset(int clear) {
     ne_export_cancel();
     if (ne_export_active()) {
-        np.move_close = 1;
-    } else {
+        npx.reset = 1;
+        if (clear) npx.reset_clear = 1;
         np.move_close = 0;
-        if (ne_export_count() > 0) ne_export_close();
+        np.move_seen = 0;
+        return;
     }
+    npx.reset = 0;
+    npx.reset_clear = 0;
+    np.move_close = 0;
     np.move_seen = 0;
+    if (ne_export_count() > 0) ne_export_close();
     np_view_reset();
     np.qpending = 0;
     ne_queue_cancel();
@@ -5348,8 +5378,10 @@ int nemusic_open(void) {
     ne_export_cancel();
     if (ne_export_active())
         np.move_close = 1;
-    else if (ne_export_count() > 0)
-        ne_export_close();
+    else {
+        if (ne_export_count() > 0) ne_export_close();
+        np_move_sync();
+    }
     np_view_reset();
     np.logged = ne_api_logged_in() ? 1 : 0;
     np.auth_gen = ne_auth_gen();

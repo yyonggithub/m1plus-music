@@ -10,6 +10,7 @@
 #include "necode.h"
 #include "nelogin.h"
 #include "nedl.h"
+#include "neexport.h"
 #include "neplay.h"
 
 #define NL_TICK_MS 250
@@ -28,6 +29,13 @@ static struct {
     char unikey[64], nick[96], uid[NE_ID];
     int vip;
 } nl __attribute__((section(".scratch")));
+/* Confirmed logout waiting for an active export to cancel and clean up (persists if the sign-in page closes). */
+static struct {
+    int pending;
+    unsigned gen;
+} nllog __attribute__((section(".scratch")));
+
+static void nl_logout_step(void);
 
 int nelogin_state(void) { return nl.state; }
 
@@ -88,7 +96,7 @@ static void nl_update(void) {
         }
         if (nl.status) widget_set_tr_text(nl.status, key);
     }
-    int busy = nl.state == NL_KEY_LOADING || nl.state == NL_VERIFYING || nl.logout_pending;
+    int busy = nl.state == NL_KEY_LOADING || nl.state == NL_VERIFYING || nl.logout_pending || nllog.pending;
     nl_show_btn(nl.retry, !busy);
     nl_show_btn(nl.import, !busy);
     nl_show_btn(nl.logout, logged && !busy);
@@ -179,6 +187,24 @@ static void nl_start_logout(void) {
     nl_update();
 }
 
+static void nl_logout_go(void) {
+    if (ne_playing_ours()) stop_player();
+    ne_play_stop();
+    ne_dl_clear();
+    if (nl.win)
+        nl_start_logout();
+    else
+        (void)ne_api_logout(++nllog.gen);
+}
+
+static void nl_logout_step(void) {
+    if (!nllog.pending || ne_export_active()) return;
+    nllog.pending = 0;
+    nl_logout_go();
+}
+
+void nelogin_export_changed(void) { nl_logout_step(); }
+
 static int nl_on_retry(void *ctx, void *e) {
     (void)ctx;
     (void)e;
@@ -197,8 +223,15 @@ static int nl_on_import(void *ctx, void *e) {
 static int nl_on_logout(void *ctx, void *e) {
     (void)ctx;
     (void)e;
-    if (!nl.win) return RET_OK;
+    if (!nl.win || nl.logout_pending || nllog.pending) return RET_OK;
     if (!pod_confirm(TR("Sign out of NetEase Cloud Music?"))) return RET_OK;
+    ne_export_cancel();
+    if (ne_export_active()) {
+        nllog.pending = 1;
+        nl.status_key = "Loading…";
+        nl_update();
+        return RET_OK;
+    }
     if (ne_playing_ours()) stop_player();
     ne_play_stop();
     ne_dl_clear();
@@ -359,6 +392,7 @@ static int nl_arm(void) {
 static int nl_tick(const void *timer) {
     (void)timer;
     if (!nl.win) return RET_OK;
+    nl_logout_step();
     if (!m1_screen_lit()) {
         nl_retime(POD_DARK_MS);
         return RET_REPEAT;
@@ -402,6 +436,7 @@ static int nl_on_fg(void *ctx, void *e) {
     (void)e;
     if (!nl.win) return RET_OK;
     nl_arm();
+    nl_logout_step();
     nl_update();
     return RET_OK;
 }
@@ -482,6 +517,12 @@ int nelogin_open(void) {
         memset(&nl, 0, sizeof nl);
         navigator_back();
         return -1;
+    }
+    nl_logout_step();
+    if (nl.logout_pending) return 0;
+    if (nllog.pending) {
+        nl_update();
+        return 0;
     }
     if (ne_api_logged_in()) {
         nl.state = NL_LOGGED_IN_VIEW;
