@@ -110,6 +110,20 @@ def _mp4_ilst(data):
     return find(0, len(data), [b'moov', b'udta', b'meta', b'ilst']) or b''
 
 
+def _mp4_hdlr(data):
+    def find(start, end, path):
+        for t, s, e in _mp4_boxes(data, start, end):
+            if t != path[0]:
+                continue
+            if len(path) == 1:
+                return bytes(data[s:e])
+            r = find(s + 4 if t == b'meta' else s, e, path[1:])
+            if r is not None:
+                return r
+        return None
+    return find(0, len(data), [b'moov', b'udta', b'meta', b'hdlr']) or b''
+
+
 def _mp4_stco_offsets(data):
     out = []
 
@@ -234,6 +248,7 @@ def tag_tests(ctx):
                and b'\xa9alb' in ilst, 'iTunes ilst text atoms are written')
         expect(b'trkn' in ilst and b'\x00\x03\x00\x00' in ilst and b'disk' in ilst and b'\xa9day' in ilst,
                'trkn/disk/year atoms are written')
+        expect(_mp4_hdlr(data) == b'\0' * 8 + b'mdirappl' + b'\0' * 9, 'meta hdlr marks mdir/appl')
         expect(b'covr' in ilst and cover in ilst and b'\xa9lyr' in ilst and '你好'.encode() in ilst,
                'covr JPEG and lyrics atoms are written')
         expect(_mp4_mdat(data) == audio and _mp4_stco_offsets(data)[0] == data.index(b'mdat') + 4,

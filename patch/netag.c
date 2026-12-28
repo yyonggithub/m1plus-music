@@ -803,8 +803,8 @@ static int nt_write_m4a(const nt_job_t *j) {
                 r = c.off + c.size;
             }
             static const unsigned char z4[4] = {0, 0, 0, 0};
-            static const unsigned char hdlr[25] = {0, 0, 0, 0, 0, 0, 0, 0, 'm', 'd', 'i', 'r', 0,
-                                                   0, 0, 0, 0, 0, 0, 0, 0, 0,   0,   0,   0};
+            static const unsigned char hdlr[25] = {0,   0,   0,   0, 0, 0, 0, 0, 'm', 'd', 'i', 'r', 'a',
+                                                   'p', 'p', 'l', 0, 0, 0, 0, 0, 0,   0,   0,   0};
             if (!nt_mp4_head(dfd, "udta", meta_total, 0) || !nt_mp4_head(dfd, "meta", 4ull + 33ull + ilst_total, 0) ||
                 !nt_write_all(dfd, z4, 4) || !nt_mp4_head(dfd, "hdlr", 25, 0) || !nt_write_all(dfd, hdlr, 25) ||
                 !nt_mp4_head(dfd, "ilst", entries, 0)) {
