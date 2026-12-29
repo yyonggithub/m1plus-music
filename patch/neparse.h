@@ -10,6 +10,9 @@
 #define NE_URL_MAX 512
 #define NE_ROWS_MAX 1000
 #define NE_LIKES_SET_MAX 8192
+#define NE_DESC_MAX 255
+#define NE_TAGS_MAX 255
+#define NE_ORDER_JSON_MAX 24576
 
 enum { NE_ROW_SONG = 1, NE_ROW_PLAYLIST, NE_ROW_PODCAST, NE_ROW_PROGRAM, NE_ROW_ALBUM, NE_ROW_ARTIST };
 enum { NE_BADGE_VIP = 1, NE_BADGE_TRIAL = 2, NE_BADGE_PLAYING = 4 };
@@ -63,6 +66,16 @@ typedef struct {
     unsigned char valid, trial;
 } ne_url_t;
 
+typedef struct {
+    char name[NE_TITLE], description[NE_DESC_MAX + 1], tags[NE_TAGS_MAX + 1];
+    unsigned track_count;
+    unsigned char owned, subscribed, privacy, complete;
+    int nids;
+    char (*ids)[NE_ID];
+    unsigned *added_at;
+    unsigned char *unavailable;
+} ne_playlist_info_t;
+
 /* 1 for the scopes whose list endpoints take limit/offset paging. */
 int ne_scope_paged(int scope);
 /* Releases out->v (if any) and zeroes out (more reset to -1, raw_n to 0). */
@@ -95,6 +108,16 @@ int ne_parse_song_meta(const char *j, unsigned n, const char *song_id, ne_meta_t
 /* Parses /api/v1/album/<id> into out (zeroed first): album id/name/cover/year and album artist (artist.name or artists[] joined), plus the
  * matching songs[] entry's track (no) and disc (disc/cd); 1 when the album object exists, 0 otherwise. */
 int ne_parse_album_meta(const char *j, unsigned n, const char *song_id, ne_meta_t *out);
+/* Parses the playlist detail answer into out (zeroed first): playlist name/description/tags/privacy/creator/subscribed,
+ * trackCount and, for a complete trackIds snapshot (all valid unique ids, count == trackCount, <= NE_ROWS_MAX), the
+ * ids, added_at seconds (trackIds[].at ms, 0 on missing/overflow) and unavailable flags (privileges[].st < 0).
+ * owned is 1 only when uid is non-NULL and matches creator.userId and the playlist is not subscribed.
+ * Returns 1 when the playlist object exists (complete=0 when the snapshot is absent/partial), 0 otherwise. */
+int ne_parse_playlist_info(const char *j, unsigned n, const char *uid, ne_playlist_info_t *out);
+/* Releases the snapshot arrays (if allocated) and zeroes p. */
+void ne_playlist_info_free(ne_playlist_info_t *p);
+/* The playlist id of a create answer (top-level id, else playlist.id), as safe digit text fitting cap; 1 on success, 0 otherwise. */
+int ne_parse_playlist_create(const char *j, unsigned n, char *id, unsigned cap);
 
 /* Cookie jar helpers: jar is a NUL-terminated "KEY=VALUE; KEY2=VALUE2" string, cap bytes with its NUL.
  * ne_cookie_merge folds one Set-Cookie line's whitelisted cookie into jar (control bytes refused, overflow leaves jar unchanged); returns 1 when it changed the jar.

@@ -720,6 +720,266 @@ int ne_parse_ids(const char *j, unsigned n, char ids[][NE_ID], int max, int *cou
     return 1;
 }
 
+/* Safe positive digit id text (no sign/space/path/empty/zero), fitting cap and under NE_ID. */
+static int ne_digits_id(const char *s, unsigned len, char *dst, unsigned cap) {
+    if (dst && cap) dst[0] = 0;
+    if (!s || !len || !dst || !cap || len >= cap || len >= NE_ID) return 0;
+    int nz = 0;
+    for (unsigned i = 0; i < len; ++i) {
+        if (s[i] < '0' || s[i] > '9') return 0;
+        if (s[i] != '0') nz = 1;
+    }
+    if (!nz) return 0;
+    memcpy(dst, s, len);
+    dst[len] = 0;
+    return 1;
+}
+
+/* A JSON string or number id field as exact safe digit text. */
+static int ne_strict_id(const char *j, unsigned n, const char *key, char *dst, unsigned cap) {
+    if (dst && cap) dst[0] = 0;
+    if (!j || !dst || !cap) return 0;
+    const char *v;
+    unsigned len;
+    int k = ne_span(j, n, key, &v, &len);
+    if (k == PJ_M_NONE) return 0;
+    if (k == PJ_M_STRING) {
+        if (len < 2 || len - 2 > 6u * (NE_ID - 1)) return 0;
+        char tmp[6 * (NE_ID - 1) + 1];
+        if (pj_member(j, n, key, tmp, sizeof tmp) != PJ_M_STRING) return 0;
+        return ne_digits_id(tmp, ne_len(tmp), dst, cap);
+    }
+    if (k != PJ_M_OTHER || !v || !len) return 0;
+    unsigned i = 0;
+    while (i < len && (v[i] == ' ' || v[i] == '\t' || v[i] == '\n' || v[i] == '\r')) ++i;
+    unsigned e = len;
+    while (e > i && (v[e - 1] == ' ' || v[e - 1] == '\t' || v[e - 1] == '\n' || v[e - 1] == '\r')) --e;
+    return ne_digits_id(v + i, e - i, dst, cap);
+}
+
+/* One decoded string of a string array element (wrapped as an object so pcjson decodes escapes). */
+static int ne_json_str_element(const char *ev, unsigned el, char *dst, unsigned cap) {
+    if (!ev || !el || ev[0] != '"' || !dst || cap < 2) return 0;
+    char stack[320];
+    char *obj = stack;
+    unsigned need = el + 7;
+    if (need > sizeof stack) {
+        obj = (char *)calloc(need, 1);
+        if (!obj) return 0;
+    }
+    memcpy(obj, "{\"a\":", 5);
+    memcpy(obj + 5, ev, el);
+    obj[5 + el] = '}';
+    obj[6 + el] = 0;
+    int ok = pj_member(obj, el + 6, "a", dst, cap) == PJ_M_STRING;
+    if (obj != stack) free(obj);
+    return ok;
+}
+
+static unsigned ne_utf8_prefix(const char *s, unsigned len, unsigned room) {
+    if (len <= room) return len;
+    unsigned take = room;
+    while (take > 0 && ((unsigned char)s[take] & 0xc0) == 0x80) --take;
+    return take;
+}
+
+/* tags[] joined with ';' up to NE_TAGS_MAX bytes. */
+static void ne_tags_join(const char *pl, unsigned pll, char *out, unsigned cap) {
+    if (out && cap) out[0] = 0;
+    if (!out || cap < 2) return;
+    const char *arr;
+    unsigned al;
+    if (!ne_arr(pl, pll, "tags", &arr, &al)) return;
+    unsigned at = 0;
+    const char *ev;
+    unsigned el;
+    char tag[NE_TAGS_MAX + 1];
+    while (pj_next(arr, al, &at, &ev, &el)) {
+        if (!ne_json_str_element(ev, el, tag, sizeof tag)) continue;
+        unsigned tl = ne_len(tag);
+        if (!tl) continue;
+        unsigned used = ne_len(out), room;
+        if (used) {
+            if (used + 2 > cap - 1) break;
+            room = cap - 1 - used - 1;
+        } else {
+            room = cap - 1;
+        }
+        unsigned take = ne_utf8_prefix(tag, tl, room);
+        if (!take) break;
+        if (used) out[used++] = ';';
+        memcpy(out + used, tag, take);
+        used += take;
+        out[used] = 0;
+    }
+}
+
+/* A millisecond timestamp field as whole seconds; 0 when missing, not digits or overflowing. */
+static unsigned ne_ms_to_sec(const char *j, unsigned n, const char *key) {
+    const char *v;
+    unsigned len;
+    int k = ne_span(j, n, key, &v, &len);
+    char tmp[32];
+    if (k == PJ_M_STRING) {
+        if (len < 2 || len - 2 > 20) return 0;
+        if (pj_member(j, n, key, tmp, sizeof tmp) != PJ_M_STRING) return 0;
+        v = tmp;
+        len = ne_len(tmp);
+    } else if (k == PJ_M_OTHER) {
+        unsigned i = 0, e = len;
+        while (i < len && (v[i] == ' ' || v[i] == '\t' || v[i] == '\n' || v[i] == '\r')) ++i;
+        while (e > i && (v[e - 1] == ' ' || v[e - 1] == '\t' || v[e - 1] == '\n' || v[e - 1] == '\r')) --e;
+        v += i;
+        len = e - i;
+    } else {
+        return 0;
+    }
+    if (!len) return 0;
+    unsigned sec = 0, ms = 0;
+    for (unsigned i = 0; i < len; ++i) {
+        if (v[i] < '0' || v[i] > '9') return 0;
+        ms = ms * 10 + (unsigned)(v[i] - '0');
+        unsigned carry = 0;
+        while (ms >= 1000) ms -= 1000, ++carry;
+        if (sec > 429496729u || (sec == 429496729u && carry > 5)) return 0;
+        sec = sec * 10 + carry;
+    }
+    return sec;
+}
+
+static int ne_track_entry(const char *ev, unsigned el, char *id, unsigned *at) {
+    if (!ev || !el || ev[0] != '{') return 0;
+    if (!ne_strict_id(ev, el, "id", id, NE_ID)) return 0;
+    if (at) *at = ne_ms_to_sec(ev, el, "at");
+    return 1;
+}
+
+__attribute__((used, retain)) int ne_parse_playlist_info(const char *j, unsigned n, const char *uid,
+                                                         ne_playlist_info_t *out) {
+    if (!out) return 0;
+    memset(out, 0, sizeof *out);
+    if (!j) return 0;
+    const char *pl;
+    unsigned pll;
+    if (!ne_obj(j, n, "playlist", &pl, &pll)) return 0;
+    ne_str(pl, pll, "name", out->name, sizeof out->name);
+    if (pj_member(pl, pll, "description", out->description, sizeof out->description) != PJ_M_STRING)
+        out->description[0] = 0;
+    ne_tags_join(pl, pll, out->tags, sizeof out->tags);
+    unsigned pv = ne_uint(pl, pll, "privacy");
+    out->privacy = (unsigned char)(pv <= 255 ? pv : 0);
+    out->track_count = ne_uint(pl, pll, "trackCount");
+    int sub = 0;
+    if (!ne_bool_member(pl, pll, "subscribed", &sub)) sub = ne_uint(pl, pll, "subscribed") ? 1 : 0;
+    out->subscribed = (unsigned char)(sub ? 1 : 0);
+    const char *cr;
+    unsigned crl;
+    char cid[NE_ID];
+    cid[0] = 0;
+    if (ne_obj(pl, pll, "creator", &cr, &crl)) ne_strict_id(cr, crl, "userId", cid, sizeof cid);
+    out->owned = (unsigned char)((uid && uid[0] && !out->subscribed && cid[0] && ne_same(cid, uid)) ? 1 : 0);
+
+    const char *tarr;
+    unsigned tal;
+    if (!ne_arr(pl, pll, "trackIds", &tarr, &tal) || out->track_count > NE_ROWS_MAX) return 1;
+    unsigned cnt = 0, at = 0;
+    const char *ev;
+    unsigned el;
+    char id[NE_ID];
+    unsigned *atp = (unsigned *)0;
+    while (pj_next(tarr, tal, &at, &ev, &el)) {
+        if (cnt >= NE_ROWS_MAX) return 1;
+        if (!ne_track_entry(ev, el, id, atp)) return 1;
+        ++cnt;
+    }
+    if (cnt != out->track_count) return 1;
+    if (cnt) {
+        out->ids = (char (*)[NE_ID])calloc(cnt, sizeof *out->ids);
+        out->added_at = (unsigned *)calloc(cnt, sizeof *out->added_at);
+        out->unavailable = (unsigned char *)calloc(cnt, sizeof *out->unavailable);
+        if (!out->ids || !out->added_at || !out->unavailable) {
+            free(out->ids);
+            free(out->added_at);
+            free(out->unavailable);
+            out->ids = (char (*)[NE_ID])0;
+            out->added_at = (unsigned *)0;
+            out->unavailable = (unsigned char *)0;
+            return 1;
+        }
+        at = 0;
+        unsigned i = 0;
+        int dup = 0, bad = 0;
+        while (i < cnt && pj_next(tarr, tal, &at, &ev, &el)) {
+            unsigned av = 0;
+            if (!ne_track_entry(ev, el, id, &av)) {
+                bad = 1;
+                break;
+            }
+            for (unsigned k = 0; k < i; ++k)
+                if (ne_same(out->ids[k], id)) {
+                    dup = 1;
+                    break;
+                }
+            if (dup) break;
+            ne_copy(out->ids[i], NE_ID, id, ne_len(id));
+            out->added_at[i] = av;
+            out->unavailable[i] = 0;
+            ++i;
+        }
+        if (bad || dup || i != cnt) {
+            free(out->ids);
+            free(out->added_at);
+            free(out->unavailable);
+            out->ids = (char (*)[NE_ID])0;
+            out->added_at = (unsigned *)0;
+            out->unavailable = (unsigned char *)0;
+            return 1;
+        }
+        out->nids = (int)cnt;
+    }
+    const char *pv_arr = (const char *)0;
+    unsigned pvl = 0;
+    if (!ne_arr(pl, pll, "privileges", &pv_arr, &pvl) && !ne_arr(j, n, "privileges", &pv_arr, &pvl)) pvl = 0;
+    if (pvl && out->nids > 0) {
+        unsigned pat = 0;
+        const char *pev;
+        unsigned pel;
+        while (pj_next(pv_arr, pvl, &pat, &pev, &pel)) {
+            if (!pev || !pel || pev[0] != '{') continue;
+            char pid[NE_ID];
+            if (!ne_strict_id(pev, pel, "id", pid, sizeof pid)) continue;
+            long st = 0;
+            if (!ne_int(pev, pel, "st", &st) || st >= 0) continue;
+            for (int k = 0; k < out->nids; ++k)
+                if (ne_same(out->ids[k], pid)) {
+                    out->unavailable[k] = 1;
+                    break;
+                }
+        }
+    }
+    out->complete = (unsigned char)(out->nids == (int)out->track_count && out->track_count <= NE_ROWS_MAX ? 1 : 0);
+    return 1;
+}
+
+__attribute__((used, retain)) void ne_playlist_info_free(ne_playlist_info_t *p) {
+    if (!p) return;
+    free(p->ids);
+    free(p->added_at);
+    free(p->unavailable);
+    memset(p, 0, sizeof *p);
+}
+
+__attribute__((used, retain)) int ne_parse_playlist_create(const char *j, unsigned n, char *id, unsigned cap) {
+    if (id && cap) id[0] = 0;
+    if (!j || !id || !cap) return 0;
+    if (ne_strict_id(j, n, "id", id, cap)) return 1;
+    const char *pl;
+    unsigned pll;
+    if (ne_obj(j, n, "playlist", &pl, &pll) && ne_strict_id(pl, pll, "id", id, cap)) return 1;
+    id[0] = 0;
+    return 0;
+}
+
 int ne_parse_likes(const char *j, unsigned n, unsigned long long *ids, int max) {
     if (!j || !ids || max < 0) return -1;
     const char *arr;

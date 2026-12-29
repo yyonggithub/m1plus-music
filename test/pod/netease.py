@@ -385,6 +385,127 @@ def parse_tests(ctx):
            and _s32(m.call(PSYMS['ne_parse_urls'], a0=m.cstr('{"code":200,"data":[{"id":1'), a1=25, a2=ubuf, a3=8, count=10_000_000)) == -1,
            'missing/truncated URL answers return -1')
 
+    # playlist detail metadata and complete trackIds snapshot (ne_parse_playlist_info)
+    PL_SIZE = 664
+    P_NAME, P_DESC, P_TAGS, P_TRACKS = 0, 128, 384, 640
+    P_OWNED, P_SUB, P_PRIV, P_COMPLETE, P_NIDS = 644, 645, 646, 647, 648
+    P_IDS, P_ADDED, P_UNAVAIL = 652, 656, 660
+
+    def pl_info(base):
+        raw = bytes(m.u.mem_read(base, PL_SIZE))
+        fld = lambda off, n: raw[off:off + n].split(b'\0', 1)[0].decode('utf-8', 'replace')
+        nids = int.from_bytes(raw[P_NIDS:P_NIDS + 4], 'little')
+        ids_p = int.from_bytes(raw[P_IDS:P_IDS + 4], 'little')
+        at_p = int.from_bytes(raw[P_ADDED:P_ADDED + 4], 'little')
+        un_p = int.from_bytes(raw[P_UNAVAIL:P_UNAVAIL + 4], 'little')
+        return {'name': fld(P_NAME, 128), 'desc': fld(P_DESC, 256), 'tags': fld(P_TAGS, 256),
+                'track_count': int.from_bytes(raw[P_TRACKS:P_TRACKS + 4], 'little'),
+                'owned': raw[P_OWNED], 'sub': raw[P_SUB], 'priv': raw[P_PRIV], 'complete': raw[P_COMPLETE],
+                'nids': nids, 'ids_p': ids_p, 'at_p': at_p, 'un_p': un_p,
+                'ids': [m.read_cstr(ids_p + i * 32) for i in range(nids)] if ids_p else [],
+                'at': [m.word(at_p + i * 4) for i in range(nids)] if at_p else [],
+                'un': [m.u.mem_read(un_p + i, 1)[0] for i in range(nids)] if un_p else []}
+
+    def parse_pl(j, uid='42', out=None):
+        if out is None:
+            out = m.alloc(PL_SIZE)
+            m.u.mem_write(out, b'\xaa' * PL_SIZE)
+        up = m.cstr(uid) if uid is not None else 0
+        r = _s32(m.call(PSYMS['ne_parse_playlist_info'], a0=m.cstr(j), a1=len(j.encode()), a2=up, a3=out, count=80_000_000))
+        return r, pl_info(out), out
+
+    detail = ('{"code":200,"playlist":{"name":"Road","description":"desc","tags":["rock","90s"],'
+              '"privacy":10,"creator":{"userId":42},"subscribed":false,"trackCount":2,'
+              '"trackIds":[{"id":11,"at":1700000000000},{"id":12,"at":1700000001000}],'
+              '"tracks":[' + SONG_A + ',' + SONG_B + '],'
+              '"privileges":[{"id":11,"st":-200},{"id":12,"st":0}]}}')
+    r, got, out = parse_pl(detail)
+    expect(r == 1 and got['name'] == 'Road' and got['desc'] == 'desc' and got['tags'] == 'rock;90s'
+           and got['priv'] == 10 and got['owned'] == 1 and got['sub'] == 0 and got['track_count'] == 2
+           and got['complete'] == 1 and got['nids'] == 2 and got['ids'] == ['11', '12']
+           and got['at'] == [1700000000, 1700000001] and got['un'] == [1, 0]
+           and got['ids_p'] and got['at_p'] and got['un_p'],
+           f'playlist detail parses metadata, complete trackIds and privilege defaults ({got})')
+    ptrs = [got['ids_p'], got['at_p'], got['un_p']]
+    m.calls = []
+    m.call(PSYMS['ne_playlist_info_free'], a0=out, count=2_000_000)
+    expect(all(any(c[0] == 'free' and c[1] == p for c in m.calls) for p in ptrs)
+           and bytes(m.u.mem_read(out, PL_SIZE)) == bytes(PL_SIZE),
+           'ne_playlist_info_free releases the snapshot arrays and zeroes the struct')
+
+    r, got, out = parse_pl('{"playlist":{"name":"Sub","creator":{"userId":42},"subscribed":true,"trackCount":0,"trackIds":[]}}')
+    expect(r == 1 and got['owned'] == 0 and got['sub'] == 1 and got['complete'] == 1 and got['nids'] == 0,
+           f'a subscribed playlist is not owned and an empty snapshot is complete ({got})')
+    m.call(PSYMS['ne_playlist_info_free'], a0=out, count=1_000_000)
+    r, got, out = parse_pl('{"playlist":{"name":"Own","creator":{"userId":42},"subscribed":false,"trackCount":0,"trackIds":[]}}', uid=None)
+    expect(r == 1 and got['owned'] == 0 and got['sub'] == 0 and got['complete'] == 1,
+           'a missing uid never marks a playlist owned')
+    m.call(PSYMS['ne_playlist_info_free'], a0=out, count=1_000_000)
+    r, got, out = parse_pl('{"code":200}')
+    expect(r == 0 and bytes(m.u.mem_read(out, PL_SIZE)) == bytes(PL_SIZE),
+           'a missing playlist object fails and leaves out zeroed')
+
+    inc = '{"playlist":{"name":"Inc","creator":{"userId":42},"subscribed":false,'
+    for label, j in (
+            ('missing trackIds', inc + '"trackCount":0}}'),
+            ('duplicate trackIds', inc + '"trackCount":2,"trackIds":[{"id":11},{"id":11}]}}'),
+            ('trackCount mismatch', inc + '"trackCount":3,"trackIds":[{"id":11},{"id":12}]}}'),
+            ('invalid text id', inc + '"trackCount":1,"trackIds":[{"id":"bad"}]}}'),
+            ('zero id', inc + '"trackCount":1,"trackIds":[{"id":0}]}}'),
+            ('missing id', inc + '"trackCount":1,"trackIds":[{"at":1}]}}')):
+        r, got, out = parse_pl(j)
+        expect(r == 1 and got['complete'] == 0 and got['nids'] == 0 and got['ids_p'] == 0 and got['at_p'] == 0 and got['un_p'] == 0,
+               f'{label}: snapshot is incomplete and allocates nothing')
+    many = ','.join('{"id":%d}' % (i + 1) for i in range(1001))
+    r, got, out = parse_pl(inc + '"trackCount":1001,"trackIds":[' + many + ']}}')
+    expect(r == 1 and got['complete'] == 0 and got['nids'] == 0 and got['ids_p'] == 0,
+           'a snapshot with more than 1000 trackIds is incomplete')
+    r, got, out = parse_pl('{"playlist":{"name":"Def","creator":{"userId":42},"trackCount":2,'
+                           '"trackIds":[{"id":11},{"id":12,"at":1700000000000}]}}')
+    expect(r == 1 and got['complete'] == 1 and got['at'] == [0, 1700000000] and got['un'] == [0, 0],
+           'missing at/privileges default to 0 (seconds and available)')
+    m.call(PSYMS['ne_playlist_info_free'], a0=out, count=1_000_000)
+    r, got, out = parse_pl('{"playlist":{"name":"Top","creator":{"userId":42},"trackCount":2,'
+                           '"trackIds":[{"id":11},{"id":12}]},"privileges":[{"id":12,"st":-1}]}')
+    expect(r == 1 and got['complete'] == 1 and got['un'] == [0, 1],
+           'top-level privileges also mark matching tracks unavailable')
+    m.call(PSYMS['ne_playlist_info_free'], a0=out, count=1_000_000)
+    r, got, out = parse_pl('{"playlist":{"name":"At","trackCount":2,'
+                           '"trackIds":[{"id":11,"at":4294967296000},{"id":12,"at":99999999999999999999}]}}', uid=None)
+    expect(r == 1 and got['complete'] == 1 and got['at'] == [0, 0], 'overflowing at values become 0')
+    m.call(PSYMS['ne_playlist_info_free'], a0=out, count=1_000_000)
+
+    fit = 'a' * 252 + '中'
+    cut = 'a' * 254 + '中'
+    r, got, out = parse_pl('{"playlist":{"name":"D","description":"' + fit + '","trackCount":0,"trackIds":[]}}', uid=None)
+    expect(r == 1 and got['desc'] == fit and len(got['desc'].encode()) == 255,
+           f'description keeps a 255-byte UTF-8 prefix ({len(got["desc"].encode())})')
+    m.call(PSYMS['ne_playlist_info_free'], a0=out, count=1_000_000)
+    r, got, out = parse_pl('{"playlist":{"name":"D","description":"' + cut + '","trackCount":0,"trackIds":[]}}', uid=None)
+    expect(r == 1 and got['desc'] == 'a' * 254 and len(got['desc'].encode()) == 254,
+           f'description truncates on a UTF-8 boundary within 255 bytes ({len(got["desc"].encode())})')
+    m.call(PSYMS['ne_playlist_info_free'], a0=out, count=1_000_000)
+    r, got, out = parse_pl('{"playlist":{"name":"T","tags":["' + 'a' * 200 + '","' + 'b' * 200 + '"],'
+                           '"trackCount":0,"trackIds":[]}}', uid=None)
+    expect(r == 1 and got['tags'] == 'a' * 200 + ';' + 'b' * 54 and len(got['tags'].encode()) == 255,
+           f'tags are ;-joined and capped at 255 bytes ({len(got["tags"].encode())})')
+    m.call(PSYMS['ne_playlist_info_free'], a0=out, count=1_000_000)
+
+    def create(j, cap=32):
+        buf = m.alloc(cap)
+        m.u.mem_write(buf, b'\xaa' * cap)
+        r = _s32(m.call(PSYMS['ne_parse_playlist_create'], a0=m.cstr(j), a1=len(j.encode()), a2=buf, a3=cap, count=10_000_000))
+        return r, m.read_cstr(buf)
+
+    expect(create('{"id":99}') == (1, '99') and create('{"playlist":{"id":"100"}}') == (1, '100')
+           and create('{"id":9007199254740993}') == (1, '9007199254740993'),
+           'playlist create reads top-level or nested ids as exact digit text')
+    for j in ('{"code":200}', '{"id":""}', '{"id":"abc"}', '{"id":"12a"}', '{"id":"-5"}', '{"id":0}', '{"id":"../1"}',
+              '{"id":"1 2"}', '{"id":"' + '1' * 32 + '"}', '{"id":"12\\n"}', '{"id":99', 'not json'):
+        expect(create(j) == (0, ''), f'playlist create rejects missing or unsafe id in {j!r}')
+    expect(create('{"id":99}', cap=2) == (0, '') and create('{"id":9}', cap=2) == (1, '9'),
+           'playlist create respects the caller cap')
+
 
 def cookie_tests(ctx):
     """Cookie jar merging/reading/import (patch/neparse.c) and the POST option of net_perform (patch/net.c)."""
@@ -7076,8 +7197,10 @@ NE_LIST_OWNER = NE_LIST_DIR + '/owner'
 NE_LIST_FILE_MAX = 1 << 20
 NE_LIST_MAX_ENTRIES = 256
 NE_LIST_MAX_TOTAL = 16 << 20
-LIST_SIZE = 44
+LIST_SIZE = 48
 NE_LIST_TTL_S = 300
+NE_DETAIL_OWNED, NE_DETAIL_SUBSCRIBED, NE_DETAIL_PRIVATE = NE_ROW_OWNED, NE_ROW_SUBSCRIBED, 64
+NE_DETAIL_MASK = NE_DETAIL_OWNED | NE_DETAIL_SUBSCRIBED | NE_DETAIL_PRIVATE
 
 
 def _fnv1a(s):
@@ -7091,8 +7214,8 @@ def _list_file(key):
     return f'{NE_LIST_DIR}/{_fnv1a(key):08x}.lst'
 
 
-def _list_header(first_n=0, first_more=0, more=0, offset=0, truncated=0, row_count=0, key='k', magic='M1NL3', saved=1800000000):
-    return f'{magic}\t{first_n}\t{first_more}\t{more}\t{offset}\t{truncated}\t{row_count}\t{saved}\t{key}\n'.encode()
+def _list_header(first_n=0, first_more=0, more=0, offset=0, truncated=0, row_count=0, key='k', magic='M1NL4', saved=1800000000, detail_flags=0):
+    return f'{magic}\t{first_n}\t{first_more}\t{more}\t{offset}\t{truncated}\t{row_count}\t{saved}\t{detail_flags}\t{key}\n'.encode()
 
 
 def _list_line(row):
@@ -7117,7 +7240,7 @@ def _list_row_bytes(row):
     return bytes(out)
 
 
-def _list_write(m, rows, more=0, offset=0, truncated=0, first_n=0, first_more=0, saved=1800000000):
+def _list_write(m, rows, more=0, offset=0, truncated=0, first_n=0, first_more=0, saved=1800000000, detail_flags=0):
     base = m.alloc(max(1, len(rows)) * ROW_SIZE)
     for i, r in enumerate(rows):
         m.u.mem_write(base + i * ROW_SIZE, _list_row_bytes(r))
@@ -7134,6 +7257,7 @@ def _list_write(m, rows, more=0, offset=0, truncated=0, first_n=0, first_more=0,
     m.setword(st + 32, first_n)
     m.setword(st + 36, first_more)
     m.setword(st + 40, saved)
+    m.setword(st + 44, detail_flags & 0xffffffff)
     return st
 
 
@@ -7145,7 +7269,7 @@ def _list_read(m, st):
     rows = [_row(m, ptr + i * ROW_SIZE) for i in range(n)] if ptr and n else []
     return {'rows': rows, 'rows_n': n, 'rows_ptr': ptr, 'rows_more': si(12), 'rows_truncated': si(8),
             'rows_raw_n': m.word(st + 16), 'more': si(20), 'offset': si(24), 'truncated': si(28),
-            'first_n': si(32), 'first_more': si(36), 'saved': m.word(st + 40)}
+            'first_n': si(32), 'first_more': si(36), 'saved': m.word(st + 40), 'detail_flags': si(44)}
 
 
 def _list_out(m, fill=0):
@@ -7194,12 +7318,13 @@ def list_cache_tests(ctx):
         {'kind': NE_ROW_ARTIST, 'flags': 0, 'dur': 987654321, 'id': 'artist-3',
          'title': 'Artist 3', 'sub': 'sub', 'album': 'album', 'art': 'https://p1.music.126.net/art3'},
     ]
-    st = _list_write(m, rows, more=-1, offset=50, truncated=1, first_n=2, first_more=1)
+    detail_flags = NE_DETAIL_OWNED | NE_DETAIL_SUBSCRIBED | NE_DETAIL_PRIVATE
+    st = _list_write(m, rows, more=-1, offset=50, truncated=1, first_n=2, first_more=1, detail_flags=detail_flags)
     expect(_list_save(m, key, st) == 0, 'ne_list_save writes a nonempty list cache')
     path = _list_file(key)
     content = m.fs.get(path, b'')
-    expect(path in m.fs and content.startswith(b'M1NL3\t2\t1\t-1\t50\t1\t3\t' + str(m.wall).encode() + b'\t' + key.encode() + b'\n'),
-           f'cache path is the key hash and the header carries metadata, saved time and the exact key ({content[:100]!r})')
+    expect(path in m.fs and content.startswith(b'M1NL4\t2\t1\t-1\t50\t1\t3\t' + str(m.wall).encode() + b'\t' + str(detail_flags).encode() + b'\t' + key.encode() + b'\n'),
+           f'cache path is the key hash and the M1NL4 header carries metadata, saved time, detail flags and the exact key ({content[:100]!r})')
     expect(clean_title.encode() in content
            and content.split(b'\n')[1].split(b'\t')[7] == clean_title.encode()
            and content.split(b'\n')[1].split(b'\t')[3:6] == [b'345', b'12', b'2020'],
@@ -7209,6 +7334,7 @@ def list_cache_tests(ctx):
     got = _list_read(m, out)
     expect(got['rows_n'] == 3 and got['more'] == -1 and got['offset'] == 50 and got['truncated'] == 1
            and got['first_n'] == 2 and got['first_more'] == 1 and got['saved'] == m.wall
+           and got['detail_flags'] == detail_flags
            and got['rows'][0]['title'] == clean_title
            and got['rows'][0]['sub'] == '歌手' and got['rows'][0]['album'] == '专辑'
            and got['rows'][0]['art'] == 'https://p1.music.126.net/封面?a=1&b=2' and got['rows'][0]['flags'] == NE_BADGE_VIP | NE_ROW_LIKED
@@ -7267,8 +7393,13 @@ def list_cache_tests(ctx):
     bad_files = [
         ('empty', b''),
         ('wrong magic', _list_header(key='bad', magic='M1NL2') + _list_line(good_row)),
+        ('old M1NL3', b'M1NL3\t1\t0\t0\t0\t0\t1\t1800000000\tbad\n' + _list_line(good_row)),
         ('missing newline', _list_header(row_count=0, key='bad')[:-1]),
-        ('missing fields', b'M1NL3\t0\t0\t0\n'),
+        ('missing fields', b'M1NL4\t0\t0\t0\n'),
+        ('negative detail flags', _list_header(key='bad', detail_flags=-1) + _list_line(good_row)),
+        ('bad detail flags', _list_header(key='bad', detail_flags='x') + _list_line(good_row)),
+        ('unknown detail flags', _list_header(key='bad', detail_flags=0x80) + _list_line(good_row)),
+        ('unknown detail bit', _list_header(key='bad', detail_flags=8) + _list_line(good_row)),
         ('key mismatch', valid.replace(b'bad\n', b'other\n', 1)),
         ('row count too small', _list_header(row_count=0, key='bad') + _list_line(good_row)),
         ('row count too large', _list_header(row_count=1, key='bad')),
@@ -7324,6 +7455,9 @@ def list_cache_tests(ctx):
         ('negative offset', lambda mm: _list_write(mm, [{'id': '1'}], first_n=1, offset=-1)),
         ('huge offset', lambda mm: _list_write(mm, [{'id': '1'}], first_n=1, offset=1000001)),
         ('bad truncated', lambda mm: _list_write(mm, [{'id': '1'}], first_n=1, truncated=2)),
+        ('negative detail flags', lambda mm: _list_write(mm, [{'id': '1'}], first_n=1, detail_flags=-1)),
+        ('unknown detail flags', lambda mm: _list_write(mm, [{'id': '1'}], first_n=1, detail_flags=0x80)),
+        ('unknown detail bit', lambda mm: _list_write(mm, [{'id': '1'}], first_n=1, detail_flags=8)),
         ('kind 0', lambda mm: _list_write(mm, [{'id': '1', 'kind': 0}], first_n=1)),
         ('kind 7', lambda mm: _list_write(mm, [{'id': '1', 'kind': 7}], first_n=1)),
         ('flags high', lambda mm: _list_write(mm, [{'id': '1', 'flags': 0x40}], first_n=1)),
@@ -7548,9 +7682,10 @@ def _list_files(m):
 def _list_cache_info(m, path):
     raw = bytes(m.fs[path])
     head = raw.split(b'\n', 1)[0].decode('latin-1').split('\t')
-    assert len(head) == 9 and head[0] == 'M1NL3', f'bad list cache header in {path}: {head}'
+    assert len(head) == 10 and head[0] == 'M1NL4', f'bad list cache header in {path}: {head}'
     return {'raw': raw, 'first_n': int(head[1]), 'first_more': int(head[2]), 'more': int(head[3]),
-            'offset': int(head[4]), 'truncated': int(head[5]), 'row_count': int(head[6]), 'saved': int(head[7]), 'key': head[8]}
+            'offset': int(head[4]), 'truncated': int(head[5]), 'row_count': int(head[6]), 'saved': int(head[7]),
+            'detail_flags': int(head[8]), 'key': head[9]}
 
 
 def _list_sync_dir(m):
@@ -7979,8 +8114,52 @@ def list_cache_ui_tests(ctx):
            'a corrupt cache is a miss and the bad file is unlinked')
     expect(step_job(mcor) == 1, 'the corrupt-cache list requests fresh rows')
     page_tick(mcor)
-    expect('Rec 0' in paint_text(mcor) and pc in mcor.fs and mcor.fs[pc].startswith(b'M1NL3\t'),
-           'the fresh response replaces the corrupt cache with a valid file')
+    expect('Rec 0' in paint_text(mcor) and pc in mcor.fs and mcor.fs[pc].startswith(b'M1NL4\t'),
+           'the fresh response replaces the corrupt cache with a valid M1NL4 file')
+
+    # ---- playlist detail cache: M1NL4 detail flags round-trip and old M1NL3 drop/rewrite
+    md = _open_logged(_page_route())
+    enter(md, 'My Music', 'Created Playlists')
+    expect(step_job(md) == 1, 'the detail-cache playlist list loads')
+    page_tick(md)
+    page_tap(md, text_y(md, 'Created 2'), x=220)
+    expect(step_job(md) == 1, 'the playlist detail request runs')
+    page_tick(md)
+    expect('Song A' in paint_text(md), 'the playlist detail paints its tracks')
+    dfile = next(p for p in _list_files(md) if b'Song A' in md.fs[p])
+    dinfo = _list_cache_info(md, dfile)
+    expect('scope=4' in dinfo['key'] and dinfo['detail_flags'] == 0,
+           f'the detail cache uses M1NL4 with zero detail flags for the current page ({dinfo})')
+    raw = bytes(md.fs[dfile])
+    head, body = raw.split(b'\n', 1)
+    fields = head.split(b'\t')
+    fields[7] = str(md.wall).encode()
+    fields[8] = str(NE_DETAIL_MASK).encode()
+    md.fs[dfile] = b'\t'.join(fields) + b'\n' + body
+    flagged_raw = md.fs[dfile]
+    page_click(md, 'btn_return')
+    expect('Created 2' in paint_text(md) and 'Song A' not in paint_text(md),
+           'Back returns to the Created Playlists grid before the detail cache hit')
+    reqs_before = len(md.site.reqs)
+    page_tap(md, text_y(md, 'Created 2'), x=220)
+    expect(step_job(md) == 0 and len(md.site.reqs) == reqs_before and 'Song A' in paint_text(md)
+           and md.fs[dfile] == flagged_raw,
+           'a fresh M1NL4 detail cache hit paints cached tracks without a request or rewrite')
+    dout = _list_out(md, 0xaa)
+    expect(_list_load(md, dinfo['key'], dout) == 1 and _list_read(md, dout)['detail_flags'] == NE_DETAIL_MASK,
+           'the detail cache hit restores the M1NL4 owned/subscribed/private flags')
+    md.call(PSYMS['ne_list_free'], a0=dout, count=2_000_000)
+    head, body = flagged_raw.split(b'\n', 1)
+    fields = head.split(b'\t')
+    md.fs[dfile] = b'\t'.join([b'M1NL3', fields[1], fields[2], fields[3], fields[4], fields[5], fields[6], fields[7], fields[9]]) + b'\n' + body
+    page_click(md, 'btn_return')
+    page_tap(md, text_y(md, 'Created 2'), x=220)
+    expect(step_job(md) == 1 and dfile not in md.fs and md.props.get((md.widgets['label_status'], 'visible')) == 1,
+           'an old valid M1NL3 detail cache is a miss and unlinked')
+    page_tick(md)
+    rewritten = _list_cache_info(md, dfile)
+    expect('Song A' in paint_text(md) and md.fs[dfile].startswith(b'M1NL4\t') and rewritten['detail_flags'] == 0,
+           'the detail response rewrites the old M1NL3 cache as M1NL4')
 
     # ---- local like flag is UI-only: paging append saves cache and equal refresh keeps cached pages
     def prog(i):
