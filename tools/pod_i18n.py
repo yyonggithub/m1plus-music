@@ -19,7 +19,7 @@ artist = 歌手 / Künstler ...).
 """
 
 LOCALES = ['en_US', 'zh_CN', 'zh_HK', 'ja_JP', 'ko_KR', 'fr_FR', 'ge_DE', 'sp_ES', 'it_IT', 'th_TH', 'po_PL', 'ru_RU', 'uk_UK']
-COUNT_PREFIXES = ('%d', 'Added %d', 'Downloading %d', 'Moving %d', 'Moved %d songs', 'Skipped %d', 'See All (', 'Remove %d ', 'Scan %d ', 'Disc %d')   # keys whose text holds the count as %d (the checks of tools/mod_strings.py and test/pod/i18n.py)
+COUNT_PREFIXES = ('%d', 'Added %d', 'Downloading %d', 'Moving %d', 'Moved %d songs', 'Skipped %d', 'See All (', 'Remove %d ', 'Scan %d ', 'Disc %d', 'Uncollect %d ', 'Delete %d ')   # keys whose text holds the count as %d (the checks of tools/mod_strings.py and test/pod/i18n.py)
 TWINS = {'de_DE': 'ge_DE', 'es_ES': 'sp_ES', 'pl_PL': 'po_PL'}      # unreachable stub tables -> the table that holds their language
 ALL_TABLES = sorted(LOCALES + list(TWINS))
 
@@ -2539,7 +2539,11 @@ DPAGE_KEYS = ('Updated today', 'Updated yesterday', 'Updated just now', 'Updated
 DAILY_KEYS =('Made for You', 'Daily Mix', 'Regenerate Daily Mix', '%s and more', '%s, %s')     # the card's keys (tools/pod_dailymix.py TEXT)
 
 # Keys a built asset or payload text does not use yet (test/pod/i18n.py exempts them from the orphan check). None: the 10-Band editor's strings are all used (phase 2).
-PENDING_KEYS = ()
+PENDING_KEYS = ('Manage Playlists', 'Edit Playlist Info', 'Edit Info', 'Description', 'Privacy', 'Public', 'Private',
+                'Add a description', 'Separate tags with ;', 'Collect', 'Uncollect', 'Collected', 'Uncollected',
+                'Delete Playlist', 'Delete Playlist?', 'Uncollect Playlist?', 'Uncollect %d playlists?', 'Delete %d playlists?',
+                'Playlists Deleted', 'Uncollected Playlists', 'Change Song Sort', 'Manual Sort', 'Added Newest First',
+                'Added Oldest First', 'By Song Title', 'By Album', 'By Artist', 'Keep Unavailable Songs Last', 'Playlist is too large')
 
 # Settings > Display > Screen Rotation and Buttons & Power > Car Mode (patch/display.c, patch/keyspower.c). Short labels of ours for the switch rows (173 px): stock's system_scrotate is "Rotación de la
 # pantalla" in Spanish (190 px) and sset_carmode reads "In-Vehicle mode", "En-Vehiculo Modo" in Spanish and "Режим бортового функционирования" in Russian.
@@ -2692,6 +2696,76 @@ TEXT.update([
        'Almacena en caché las canciones reproducidas en la tarjeta, hasta 8 GB.', 'Memorizza nella scheda i brani riprodotti, fino a 8 GB.',
        'แคชเพลงที่เล่นไว้บนการ์ด สูงสุด 8 GB', 'Zapisuje w pamięci odtworzone utwory na karcie, do 8 GB.', 'Кэширует прослушанные песни на карту, до 8 ГБ.',
        'Кешує прослухані пісні на карту, до 8 ГБ.'),
+])
+
+# NetEase playlist operations (patch/nepage.c, docs/modules/netease.md "Playlist operations"): the list action card, the
+# manage/edit bars, the Edit Playlist Info and Change Song Sort pages, collect/uncollect feedback and the snapshot limit.
+# Machine translations, unreviewed.
+TEXT.update([
+    _t('Manage Playlists', '管理歌单', '管理歌單', 'プレイリストを管理', '플레이리스트 관리', 'Gérer les playlists', 'Playlists verwalten',
+       'Gestionar listas', 'Gestisci playlist', 'จัดการเพลย์ลิสต์', 'Zarządzaj playlistami', 'Управление плейлистами', 'Керування плейлистами'),
+    _t('Edit Playlist Info', '编辑歌单信息', '編輯歌單資訊', 'プレイリスト情報を編集', '플레이리스트 정보 편집', 'Modifier les infos de la playlist', 'Playlist-Infos bearbeiten',
+       'Editar info de la lista', 'Modifica info playlist', 'แก้ไขข้อมูลเพลย์ลิสต์', 'Edytuj informacje playlisty', 'Изменить данные плейлиста', 'Змінити дані плейлиста'),
+    _t('Edit Info', '编辑信息', '編輯資訊', '情報を編集', '정보 편집', 'Modifier les infos', 'Infos bearbeiten',
+       'Editar información', 'Modifica info', 'แก้ไขข้อมูล', 'Edytuj informacje', 'Изменить данные', 'Змінити дані'),
+    _t('Description', '简介', '簡介', '説明', '설명', 'Description', 'Beschreibung',
+       'Descripción', 'Descrizione', 'คำอธิบาย', 'Opis', 'Описание', 'Опис'),
+    _t('Privacy', '隐私', '隱私', '公開範囲', '공개 범위', 'Confidentialité', 'Sichtbarkeit',
+       'Privacidad', 'Privacy', 'ความเป็นส่วนตัว', 'Prywatność', 'Приватность', 'Приватність'),
+    _t('Public', '公开', '公開', '公開', '공개', 'Public', 'Öffentlich',
+       'Público', 'Pubblico', 'สาธารณะ', 'Publiczna', 'Публичный', 'Публічний'),
+    _t('Private', '私密', '私密', '非公開', '비공개', 'Privé', 'Privat',
+       'Privado', 'Privato', 'ส่วนตัว', 'Prywatna', 'Приватный', 'Приватний'),
+    _t('Add a description', '添加简介', '新增簡介', '説明を追加', '설명 추가', 'Ajouter une description', 'Beschreibung hinzufügen',
+       'Añadir una descripción', 'Aggiungi una descrizione', 'เพิ่มคำอธิบาย', 'Dodaj opis', 'Добавить описание', 'Додати опис'),
+    _t('Separate tags with ;', '用 ; 分隔标签', '用 ; 分隔標籤', 'タグは ; で区切る', '태그는 ;로 구분', 'Séparez les tags par ;', 'Tags mit ; trennen',
+       'Separa las etiquetas con ;', 'Separa i tag con ;', 'คั่นแท็กด้วย ;', 'Oddziel tagi średnikiem ;', 'Разделяйте теги символом ;', 'Розділяйте теги символом ;'),
+    _t('Collect', '收藏', '收藏', '保存', '저장', 'Collecter', 'Sammeln',
+       'Guardar', 'Colleziona', 'บันทึก', 'Dodaj do kolekcji', 'Сохранить', 'Зберегти'),
+    _t('Uncollect', '取消收藏', '取消收藏', '保存解除', '저장 해제', 'Retirer', 'Entfernen',
+       'Quitar', 'Rimuovi', 'ยกเลิกบันทึก', 'Usuń z kolekcji', 'Убрать', 'Прибрати'),
+    _t('Collected', '已收藏', '已收藏', '保存済み', '저장됨', 'Collecté', 'Gesammelt',
+       'Guardado', 'Collezionato', 'บันทึกแล้ว', 'Dodano do kolekcji', 'Сохранено', 'Збережено'),
+    _t('Uncollected', '已取消收藏', '已取消收藏', '保存解除済み', '저장 해제됨', 'Retiré', 'Entfernt',
+       'Quitado', 'Rimosso', 'ยกเลิกบันทึกแล้ว', 'Usunięto z kolekcji', 'Убрано', 'Прибрано'),
+    _t('Delete Playlist', '删除歌单', '刪除歌單', 'プレイリストを削除', '플레이리스트 삭제', 'Supprimer la playlist', 'Playlist löschen',
+       'Eliminar lista', 'Elimina playlist', 'ลบเพลย์ลิสต์', 'Usuń playlistę', 'Удалить плейлист', 'Видалити плейлист'),
+    _t('Delete Playlist?', '删除歌单？', '刪除歌單？', 'プレイリストを削除しますか？', '플레이리스트를 삭제할까요?', 'Supprimer la playlist ?', 'Playlist löschen?',
+       '¿Eliminar lista?', 'Eliminare la playlist?', 'ลบเพลย์ลิสต์ไหม', 'Usunąć playlistę?', 'Удалить плейлист?', 'Видалити плейлист?'),
+    _t('Uncollect Playlist?', '取消收藏歌单？', '取消收藏歌單？', 'プレイリストの保存を解除しますか？', '플레이리스트 저장을 해제할까요?',
+       'Retirer la playlist ?', 'Playlist entfernen?', '¿Quitar la lista?', 'Rimuovere la playlist?', 'ยกเลิกบันทึกเพลย์ลิสต์ไหม',
+       'Usunąć playlistę z kolekcji?', 'Убрать плейлист?', 'Прибрати плейлист?'),
+    _t('Uncollect %d playlists?', '取消收藏 %d 个歌单？', '取消收藏 %d 個歌單？', '%d 件のプレイリストの保存を解除しますか？', '플레이리스트 %d개의 저장을 해제할까요?',
+       'Retirer %d playlists ?', '%d Playlists entfernen?', '¿Quitar %d listas?', 'Rimuovere %d playlist?', 'ยกเลิกบันทึก %d เพลย์ลิสต์ไหม',
+       'Usunąć playlisty z kolekcji: %d?', 'Убрать плейлисты: %d?', 'Прибрати плейлисти: %d?'),
+    _t('Delete %d playlists?', '删除 %d 个歌单？', '刪除 %d 個歌單？', '%d 件のプレイリストを削除しますか？', '플레이리스트 %d개를 삭제할까요?',
+       'Supprimer %d playlists ?', '%d Playlists löschen?', '¿Eliminar %d listas?', 'Eliminare %d playlist?', 'ลบ %d เพลย์ลิสต์ไหม',
+       'Usunąć playlisty: %d?', 'Удалить плейлисты: %d?', 'Видалити плейлисти: %d?'),
+    _t('Playlists Deleted', '歌单已删除', '歌單已刪除', 'プレイリストを削除しました', '플레이리스트 삭제됨', 'Playlists supprimées', 'Playlists gelöscht',
+       'Listas eliminadas', 'Playlist eliminate', 'ลบเพลย์ลิสต์แล้ว', 'Usunięto playlisty', 'Плейлисты удалены', 'Плейлисти видалено'),
+    _t('Uncollected Playlists', '已取消收藏歌单', '已取消收藏歌單', 'プレイリストの保存を解除しました', '플레이리스트 저장 해제됨',
+       'Playlists retirées', 'Playlists entfernt', 'Listas quitadas', 'Playlist rimosse', 'ยกเลิกบันทึกเพลย์ลิสต์แล้ว',
+       'Usunięto playlisty z kolekcji', 'Плейлисты убраны', 'Плейлисти прибрано'),
+    _t('Sort', '排序', '排序', '並べ替え', '정렬', 'Trier', 'Sortieren',
+       'Ordenar', 'Ordina', 'เรียงลำดับ', 'Sortuj', 'Сортировать', 'Сортувати'),
+    _t('Change Song Sort', '更改歌曲排序', '更改歌曲排序', '曲の並べ替えを変更', '노래 정렬 변경', 'Modifier le tri des titres', 'Titelsortierung ändern',
+       'Cambiar orden de canciones', 'Cambia ordine brani', 'เปลี่ยนการเรียงเพลง', 'Zmień sortowanie utworów', 'Изменить сортировку песен', 'Змінити сортування пісень'),
+    _t('Manual Sort', '手动排序', '手動排序', '手動で並べ替え', '수동 정렬', 'Tri manuel', 'Manuelle Sortierung',
+       'Orden manual', 'Ordine manuale', 'เรียงเอง', 'Sortowanie ręczne', 'Ручная сортировка', 'Ручне сортування'),
+    _t('Added Newest First', '添加时间（最新）', '新增時間（最新）', '追加日時（新しい順）', '추가 최신순', 'Ajout récent d’abord', 'Neueste zuerst',
+       'Añadidas recientes primero', 'Aggiunti prima i più recenti', 'เพิ่มล่าสุดก่อน', 'Najnowsze dodane', 'Сначала новые', 'Спочатку нові'),
+    _t('Added Oldest First', '添加时间（最早）', '新增時間（最早）', '追加日時（古い順）', '추가 오래된순', 'Ajout ancien d’abord', 'Älteste zuerst',
+       'Añadidas antiguas primero', 'Aggiunti prima i più vecchi', 'เพิ่มเก่าสุดก่อน', 'Najstarsze dodane', 'Сначала старые', 'Спочатку старі'),
+    _t('By Song Title', '按单曲名', '按單曲名', '曲名順', '노래 제목순', 'Par titre', 'Nach Titel',
+       'Por título', 'Per titolo', 'ตามชื่อเพลง', 'Według tytułu', 'По названию', 'За назвою'),
+    _t('By Album', '按专辑', '按專輯', 'アルバム順', '앨범순', 'Par album', 'Nach Album',
+       'Por álbum', 'Per album', 'ตามอัลบั้ม', 'Według albumu', 'По альбому', 'За альбомом'),
+    _t('By Artist', '按歌手', '按歌手', 'アーティスト順', '아티스트순', 'Par artiste', 'Nach Künstler',
+       'Por artista', 'Per artista', 'ตามศิลปิน', 'Według wykonawcy', 'По исполнителю', 'За виконавцем'),
+    _t('Keep Unavailable Songs Last', '无音源歌曲置底', '無音源歌曲置底', '再生不可の曲を最後に', '재생 불가 곡 뒤로', 'Titres indisponibles en dernier', 'Nicht verfügbare Titel zuletzt',
+       'No disponibles al final', 'Non disponibili in fondo', 'เพลงที่เล่นไม่ได้ไว้ท้ายสุด', 'Niedostępne na końcu', 'Недоступные в конце', 'Недоступні в кінці'),
+    _t('Playlist is too large', '歌单过大', '歌單過大', 'プレイリストが大きすぎます', '플레이리스트가 너무 큽니다', 'Playlist trop volumineuse', 'Playlist ist zu groß',
+       'La lista es demasiado grande', 'Playlist troppo grande', 'เพลย์ลิสต์ใหญ่เกินไป', 'Playlista jest za duża', 'Плейлист слишком большой', 'Плейлист завеликий'),
 ])
 
 KEYS = sorted(TEXT)

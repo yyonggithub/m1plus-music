@@ -2149,13 +2149,13 @@ class PageMachine(PlayMachine):
 
 
 PAGE_NAMES = ('nemusic_listview', 'nemusic_scrollview', 'nemusic_view', 'label_status', 'ne_spin', 'label_title', 'nemusic_title', 'img_nb_fade',
-              'label_row_title', 'label_row_sub', 'label_badge', 'label_chip_on', 'label_chip_off', 'label_quality_value', 'label_search_text', 'label_search_hint', 'label_search_chip', 'label_search_chip_on', 'ne_play', 'ne_shuffle', 'btn_more', 'ne_scan', 'ne_import',
-              'btn_selall', 'ne_bar', 'ne_dl', 'ne_next', 'ne_after', 'ne_pladd', 'ne_pldel', 'ne_move', 'ne_cancel', 'ne_select', 'label_grid_title', 'label_grid_sub',
+              'label_row_title', 'label_row_sub', 'label_badge', 'label_chip_on', 'label_chip_off', 'label_quality_value', 'label_search_text', 'label_search_hint', 'label_search_chip', 'label_search_chip_on', 'ne_play', 'ne_shuffle', 'btn_more', 'btn_listplus', 'ne_scan', 'ne_import',
+              'btn_selall', 'ne_bar', 'ne_dl', 'ne_next', 'ne_after', 'ne_pladd', 'ne_pldel', 'ne_move', 'ne_cancel', 'ne_manage_bar', 'ne_manage_act', 'ne_edit_bar', 'ne_edit_del', 'ne_edit_add', 'ne_select', 'label_grid_title', 'label_grid_sub',
               'sg_rail', 'sg_bubble', 'sg_bubble_letter', 'label_hdr', 'label_rail', 'label_rail_on',
               'ne_sfield', 'ne_sfield_text', 'ne_sfield_hint', 'ne_sfield_clear',
               'btn_return', 'btn_backtoplayer', 'rm_scrim', 'rm_card', 'rp_scrim', 'rp_card',
-              'vs_scrim', 'vs_card', 'vs_hair', 'vs_glyph4', 'vs_glyph5', 'vs_glyph6', 'vs_glyph7')
-PAGE_NAMES += tuple(f'vs_item{i}' for i in range(8)) + tuple(f'vs_label{i}' for i in range(8)) + tuple(f'vs_tick{i}' for i in range(6)) + tuple(f'vs_sub{i}' for i in range(4))
+              'vs_scrim', 'vs_card', 'vs_hair', 'vs_glyph4', 'vs_glyph5', 'vs_glyph6', 'vs_glyph7', 'vs_glyph8', 'vs_glyph9')
+PAGE_NAMES += tuple(f'vs_item{i}' for i in range(10)) + tuple(f'vs_label{i}' for i in range(10)) + tuple(f'vs_tick{i}' for i in range(6)) + tuple(f'vs_sub{i}' for i in range(4))
 PAGE_NAMES += tuple(f'rm_item{i}' for i in range(6)) + tuple(f'rm_label{i}' for i in range(6)) + tuple(f'rm_icon{i}' for i in range(6)) + ('rm_hair0', 'rm_hair1')
 PAGE_NAMES += tuple(f'rp_item{i}' for i in range(O['RM_POPUP_ROWS'])) + tuple(f'rp_label{i}' for i in range(O['RM_POPUP_ROWS'])) + tuple(f'rp_icon{i}' for i in range(O['RM_POPUP_ROWS'])) + ('rp_hair0', 'rp_hair1')
 NE_ICON_NAMES = ('pod_ic_netease', 'pod_ic_lsstats', 'pod_ic_artists', 'pod_ic_podcasts', 'pod_ic_fav', 'pod_ic_eq', 'pod_ic_playlists', 'pod_ic_search',
@@ -3559,6 +3559,98 @@ def favorites_ui_tests(ctx):
     expect('Song A' in paint_text(m), 'Favorites opens the liked playlist from the cache-resolved id')
 
 
+PLAYLIST_UI_KEYS = ('Manage Playlists', 'Edit Playlist Info', 'Edit Info', 'Name', 'Description', 'Tags', 'Privacy', 'Public', 'Private',
+                    'Add a description', 'None', 'Separate tags with ;', 'Collect', 'Uncollect', 'Collected', 'Uncollected',
+                    'Delete Playlist', 'Delete Playlist?', 'Uncollect Playlist?', 'Uncollect %d playlists?', 'Delete %d playlists?',
+                    'Playlists Deleted', 'Uncollected Playlists', 'Sort', 'Change Song Sort', 'Manual Sort', 'Added Newest First',
+                    'Added Oldest First', 'By Song Title', 'By Album', 'By Artist', 'Keep Unavailable Songs Last', 'Playlist is too large')
+PLAYLIST_UI_ICONS = {'pod_ic_vsnew': 'list-plus', 'pod_ic_vsmanage': 'list-checks', 'pod_ic_vsedit': 'pencil',
+                     'pod_ic_vssort': 'arrow-up-down', 'pod_ic_vseditinfo': 'pencil-line', 'pod_ic_vscollect': 'heart'}
+
+
+def playlist_ui_asset_tests(ctx):
+    """Playlist operation asset: the hidden list-plus button, four shared card action slots, the hidden manage/edit bars, 13-language strings and icons."""
+    expect = ctx.expect
+    import awtk_strings
+    import mod_icons
+    import pod_i18n
+    import pod_ui
+    raw = os.path.join(WORK, 'rootfs/release/assets/default/raw')
+    tree = awtk_ui.parse(open(os.path.join(raw, 'ui/m1plus_nemusic.bin'), 'rb').read())
+    f = tree.find
+    want = ('btn_listplus', 'vs_item8', 'vs_item9', 'vs_label8', 'vs_label9', 'vs_glyph8', 'vs_glyph9',
+            'ne_manage_bar', 'ne_manage_act', 'ne_edit_bar', 'ne_edit_del', 'ne_edit_add')
+    missing = [n for n in want if f(n) is None]
+    expect(not missing, f'the NetEase asset has the playlist operation controls (missing: {missing})')
+    if missing: return
+
+    # new buttons and bars start hidden AND insensitive; the card's slot labels and glyphs are insensitive inside their row buttons
+    hidden_ws = ('btn_listplus', 'vs_item8', 'vs_item9', 'ne_manage_bar', 'ne_manage_act', 'ne_edit_bar', 'ne_edit_del', 'ne_edit_add')
+    shown = [n for n in hidden_ws if (f(n).get('visible'), f(n).get('sensitive')) != ('false', 'false')]
+    expect(not shown, f'the new playlist controls start visible=false and sensitive=false ({shown})')
+    expect(all(f(f'vs_label{i}').get('sensitive') == 'false' and f(f'vs_glyph{i}').get('sensitive') == 'false'
+               and any(c.name == f'vs_label{i}' for c in f(f'vs_item{i}').children)
+               and any(c.name == f'vs_glyph{i}' for c in f(f'vs_item{i}').children) for i in (8, 9)),
+           'the action-slot labels and glyphs are insensitive children of their hidden rows')
+
+    # the navbar list-plus button: the Playlists page's left capsule piece at x 168; the title room stays 156 px
+    bl = f('btn_listplus')
+    nb = f('navigationbar_view')
+    expect(bl in nb.children and (bl.x, bl.y, bl.w, bl.h) == (O['NAV_CF_X'], 0, O['NAV_CF_W'], O['NAV_H']) == (168, 0, 46, 50)
+           and bl.get('style') == 'img_btn_style' and bl.get('enable') == 'true'
+           and bl.get('style:normal:icon') == bl.get('style:over:icon') == 'pod_nav_listplus' and bl.get('style:pressed:icon') == 'pod_nav_listplus_down'
+           and bl.get('dirty_rect_tolerance') == str(pod_ui.NAV_ICON_OVERFLOW)
+           and f('label_title').w == 156 and f('label_title').x + f('label_title').w == 214,
+           'btn_listplus is the hidden list-plus glass piece on the 168 slot; the small title still ends at the "..." (156 px)')
+
+    # the shared card's four action slots (6..9): Select, Add to My Albums, Edit, Sort
+    expect([pod_i18n.shown_english(f(f'vs_label{i}')) for i in (6, 7, 8, 9)] == ['Select', 'Add to My Albums', 'Edit', 'Sort']
+           and [f(f'vs_label{i}').get('tr_text') for i in (6, 7, 8, 9)] == ['Select', 'Add to My Albums', 'Edit', 'Sort']
+           and [f(f'vs_glyph{i}').get('image') for i in (6, 7, 8, 9)] == ['pod_ic_vsselect', 'pod_ic_vsadd', 'pod_ic_vsedit', 'pod_ic_vssort']
+           and f('vs_card').get('visible') == 'false' and f('vs_card').get('sensitive') == 'false'
+           and f('vs_tick8') is None and f('vs_tick9') is None,
+           'vs_card has the four NetEase action rows (Select, Add to My Albums, Edit, Sort) with their glyphs and no tick')
+
+    # the hidden manage bar: one centred glass text pill (Delete / Uncollect at run time)
+    mb, ma = f('ne_manage_bar'), f('ne_manage_act')
+    expect((mb.x, mb.y, mb.w, mb.h) == (80, O['WIN_H'] - O['SG_BAR_H'] + (O['SG_BAR_H'] - 42) // 2, 160, 42)
+           and ma in mb.children and (ma.x, ma.y, ma.w, ma.h) == (0, 0, 160, 42)
+           and ma.get('tr_text') == 'Delete' and ma.get('enable') == 'true'
+           and all(ma.get(f'style:{st}:bg_image') == ('sg_selall_glass_down' if st == 'pressed' else 'sg_selall_glass')
+                   and ma.get(f'style:{st}:bg_image_draw_type') == 'patch3_x' for st in ('normal', 'pressed', 'disable', 'focused'))
+           and ma.get('style:normal:text_color') == '#FFFFFF' and ma.get('style:disable:text_color') == pod_ui.SELECT_DIM
+           and ma.get('style:normal:font_size') == '17' and ma.get('style:normal:text_align_h') == 'center',
+           'ne_manage_bar holds the centred glass pill ne_manage_act (initial label Delete, dimmed when disabled)')
+
+    # the hidden edit bar: the local pl_bar / sg_bar capsule geometry, red trash Delete | plus Add
+    eb = f('ne_edit_bar')
+    ed, ea = f('ne_edit_del'), f('ne_edit_add')
+    expect((eb.x, eb.y, eb.w, eb.h) == ((320 - 2 * pod_ui.SB_SLOT_W) // 2, O['WIN_H'] - O['SG_BAR_H'] + (O['SG_BAR_H'] - pod_ui.SB_BTN_H) // 2,
+                                        2 * pod_ui.SB_SLOT_W, pod_ui.SB_BTN_H)
+           and [c.name for c in eb.children] == ['ne_edit_del', 'ne_edit_add']
+           and (ed.x, ed.y, ed.w, ed.h) == (0, 0, pod_ui.SB_SLOT_W, pod_ui.SB_BTN_H)
+           and (ea.x, ea.y, ea.w, ea.h) == (pod_ui.SB_SLOT_W, 0, pod_ui.SB_SLOT_W, pod_ui.SB_BTN_H)
+           and all(b.get('style') == 'img_btn_style' and b.get('enable') == 'true' for b in (ed, ea))
+           and ed.get('style:normal:icon') == 'sg_bar_edel' and ed.get('style:pressed:icon') == 'sg_bar_edel_down' and ed.get('style:disable:icon') == 'sg_bar_edel_off'
+           and ea.get('style:normal:icon') == 'sg_bar_eplus' and ea.get('style:pressed:icon') == 'sg_bar_eplus_down' and ea.get('style:disable:icon') == 'sg_bar_eplus_off',
+           'ne_edit_bar is the centred 120 x 42 capsule: ne_edit_del (red trash) and ne_edit_add (16 px plus) at the local edit-bar slots')
+
+    # every new string exists in all 13 tables (and in the built tables) and is a tr_text key
+    bad = [(k, loc) for k in PLAYLIST_UI_KEYS for loc in pod_i18n.LOCALES
+           if k not in pod_i18n.TEXT or not pod_i18n.TEXT[k].get(loc) or pod_i18n.text_prop(k) != ('tr_text', k)]
+    built = {loc: dict(awtk_strings.load(os.path.join(raw, 'strings', loc + '.bin'))) for loc in pod_i18n.LOCALES}
+    bad_built = [(k, loc) for k in PLAYLIST_UI_KEYS for loc in pod_i18n.LOCALES if built[loc].get(k) != pod_i18n.TEXT.get(k, {}).get(loc)]
+    expect(not bad and not bad_built, f'every playlist operation key has all 13 translations in TEXT and the built tables ({bad[:6]}, {bad_built[:6]})')
+
+    # the icon PNGs: generated by mod_icons and copied into the tree
+    xx = os.path.join(raw, 'images/xx')
+    expect(all(mod_icons.SONGS_IMAGES.get(n, (None,))[0] == g for n, g in PLAYLIST_UI_ICONS.items())
+           and all(os.path.isfile(os.path.join(xx, n + '.png')) and os.path.isfile(os.path.join(mod_icons.PNG, n + '.png'))
+                   and open(os.path.join(xx, n + '.png'), 'rb').read() == open(os.path.join(mod_icons.PNG, n + '.png'), 'rb').read()
+                   for n in PLAYLIST_UI_ICONS),
+           'the six new card-action icons are the Lucide glyphs (list-plus, list-checks, pencil, arrow-up-down, pencil-line, heart) and the committed PNGs are in the tree')
+
+
 def ui_tests(ctx):
     """NetEase main window asset, root states, levels/scroll/back, section mapping, row actions, likes, loading/empty/error and cleanup."""
     expect = ctx.expect
@@ -3572,9 +3664,9 @@ def ui_tests(ctx):
         'vs_scrim', 'vs_card', 'vs_hair', 'vs_glyph4', 'vs_glyph5', 'vs_glyph6', 'vs_glyph7',
         'ne_sfield', 'ne_sfield_mag', 'ne_sfield_hint', 'ne_sfield_text', 'ne_sfield_clear',
         'ne_scan', 'ne_import', 'rm_scrim', 'rm_card', 'rp_scrim', 'rp_card')), 'the main asset has the navbar, list, labels, pills, popup, sheet and list-management controls')
-    expect(f('btn_sort') is None and all(f(n) is not None for n in tuple(f'vs_item{i}' for i in range(8)) + tuple(f'vs_label{i}' for i in range(8)) + tuple(f'vs_tick{i}' for i in range(6)) + tuple(f'vs_sub{i}' for i in range(4)))
-           and f('vs_item8') is None and f('vs_label8') is None,
-           'the NetEase view-sort card has two action slots (Select, Add/Remove My Albums), no dedicated sort button and no Download slot')
+    expect(f('btn_sort') is None and all(f(n) is not None for n in tuple(f'vs_item{i}' for i in range(10)) + tuple(f'vs_label{i}' for i in range(10)) + tuple(f'vs_tick{i}' for i in range(6)) + tuple(f'vs_sub{i}' for i in range(4)))
+           and f('vs_item8').get('visible') == 'false' and f('vs_item9').get('visible') == 'false',
+           'the NetEase view-sort card has four action slots (Select, Add/Remove My Albums, Edit, Sort), no dedicated sort button and no Download slot')
     sa, bar, dl = f('btn_selall'), f('ne_bar'), f('ne_dl')
     expect((sa.get('visible'), sa.get('sensitive')) == ('false', 'false') and (bar.get('visible'), bar.get('sensitive')) == ('false', 'false')
            and dl.get('style:normal:icon') == 'sg_bar_dl' and f('ne_next').get('style:normal:icon') == 'sg_bar_next'
@@ -3592,14 +3684,15 @@ def ui_tests(ctx):
            and f('vs_scrim').get('visible') == 'false' and f('vs_card').get('visible') == 'false'
            and f('vs_sub0').get('visible') == 'false' and f('vs_label0').get('tr_text') == 'Default'
            and [f(f'vs_label{i}').get('tr_text') for i in range(4)] == ['Default', 'Title', 'Tracks', 'Plays']
-           and [f(f'vs_label{i}').get('tr_text') for i in (6, 7)] == ['Select', 'Add to My Albums']
+           and [f(f'vs_label{i}').get('tr_text') for i in (6, 7, 8, 9)] == ['Select', 'Add to My Albums', 'Edit', 'Sort']
            and 'ne_like' not in [w.name for w in tree.walk()]
            and f('sg_rail').get('visible') == 'false' and f('sg_bubble').get('visible') == 'false'
            and f('label_hdr').get('visible') == 'false' and f('label_rail').get('visible') == 'false' and f('label_rail_on').get('visible') == 'false'
            and f('label_grid_title').get('style:normal:font_size') == '18' and f('label_grid_title').get('style:normal:text_color') == '#FFFFFF'
            and f('label_grid_sub').get('style:normal:font_size') == '15' and f('label_grid_sub').get('style:normal:text_color') == '#AAAAAA'
            and all(os.path.isfile(os.path.join(WORK, 'rootfs/release/assets/default/raw/images/xx', n + '.png'))
-                   for n in ('sg_bar_dl', 'sg_bar_next', 'sg_bar_after', 'sg_bar_pladd', 'sg_bar_pldel', 'pod_ic_vsadd', 'pod_ic_vstrash', 'pod_ic_vsselect'))
+                   for n in ('sg_bar_dl', 'sg_bar_next', 'sg_bar_after', 'sg_bar_pladd', 'sg_bar_pldel', 'pod_ic_vsadd', 'pod_ic_vstrash', 'pod_ic_vsselect',
+                             'pod_ic_vsnew', 'pod_ic_vsmanage', 'pod_ic_vsedit', 'pod_ic_vssort', 'pod_ic_vseditinfo', 'pod_ic_vscollect'))
            and not any(os.path.exists(os.path.join(WORK, 'rootfs/release/assets/default/raw/images/xx', n + '.png'))
                        for n in ('sg_bar_like', 'pod_nav_sort', 'pod_nav_sort_down')),
            'the NetEase asset holds the view-sort card without Download, a five-slot select bar (Download, Play Next, Play After, Add/Remove Playlist) plus hidden Move to Folder, a six-row popup, and no sort-button icons')
@@ -13032,6 +13125,6 @@ def upnext_tests(ctx):
 
 
 SECTIONS = [registry_tests, qr_tests, parse_tests, cookie_tests, format_tests, http_tests, api_tests, playlist_api_tests, artist_tests, login_tests, login_ui_tests,
-            likes_api_tests, likes_state_tests, favorites_ui_tests, favorites_queue_tests, cover_tests, queue_tests, refresh_tests, lifecycle_tests, ui_tests, menu_integration_tests, isolation_tests, review_fix_tests, lyric_tests, paging_tests, view_sort_tests, az_view_tests, selection_tests,
+            likes_api_tests, likes_state_tests, favorites_ui_tests, favorites_queue_tests, cover_tests, queue_tests, refresh_tests, lifecycle_tests, playlist_ui_asset_tests, ui_tests, menu_integration_tests, isolation_tests, review_fix_tests, lyric_tests, paging_tests, view_sort_tests, az_view_tests, selection_tests,
             charts_tests, artist_ui_tests, search_tests, cache_tests, list_cache_tests, stream_cache_tests, stream_play_tests, dark_cache_tests, download_tests, download_ui_tests, album_add_tests, album_remove_tests,
             cached_group_tests, audit_fix_tests, audit2_fix_tests, upnext_tests]
