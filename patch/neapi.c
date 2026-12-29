@@ -16,6 +16,8 @@
 #define NE_COOKIE_MAX 2048
 #define NE_JOBS 8
 #define NE_RESULTS 8
+#define NE_TEXT_MAX 512
+#define NE_PL_NAME_MAX 63
 #define NE_UA "NeteaseMusic 9.0.90/5038 (iPhone; iOS 16.2; zh_CN)"
 
 typedef struct {
@@ -27,12 +29,17 @@ typedef struct {
     int initial;
     int level;
     int like;
+    int subop;
+    int privacy;
     int offset;
     int nids;
     char id[512];
     char song_id[NE_ID];
     char unikey[64];
+    char text[NE_TEXT_MAX];
+    char uid[NE_ID];
     char ids[NE_BATCH][NE_ID];
+    char *order; /* owned JSON id array of order jobs, freed with the job */
 } ne_job_t;
 
 static struct {
@@ -50,6 +57,21 @@ static struct {
     char jar[NE_COOKIE_MAX];
 } ne __attribute__((section(".scratch")));
 static unsigned ne_mu[8] __attribute__((section(".scratch"), aligned(8)));
+
+static void ne_job_free(ne_job_t *j) {
+    if (j && j->order) {
+        free(j->order);
+        j->order = (char *)0;
+    }
+}
+
+static void ne_clear_jobs_locked(void) {
+    while (ne.head != ne.tail) {
+        ne_job_free(&ne.jobs[ne.head]);
+        ne.head = (ne.head + 1) % NE_JOBS;
+    }
+    ne.head = ne.tail = 0;
+}
 
 static unsigned ne_strlen(const char *s) {
     unsigned n = 0;
@@ -210,11 +232,35 @@ static void ne_cookie_snapshot(char *out, unsigned cap) {
     pthread_mutex_unlock(ne_mu);
 }
 
-static void ne_cookie_header(const char *jar, char *out, unsigned cap) {
-    ne_copy(out, cap, jar, ne_strlen(jar));
-    if (!ne_cookie_has(out, "os")) ne_append(out, cap, "; os=pc");
+/* Build the Cookie header from jar; with_os=0 (playlist subscribe/unsubscribe only) drops the os=pc cookie while
+ * keeping the rest of the device/session cookies. */
+static void ne_cookie_header_mode(const char *jar, char *out, unsigned cap, int with_os) {
+    out[0] = 0;
+    unsigned n = ne_strlen(jar), i = 0;
+    while (i < n) {
+        while (i < n && (jar[i] == ';' || jar[i] == ' ')) ++i;
+        unsigned s = i;
+        while (i < n && jar[i] != ';') ++i;
+        unsigned e = i;
+        while (e > s && jar[e - 1] == ' ') --e;
+        if (e <= s) continue;
+        if (!with_os) {
+            unsigned eq = s;
+            while (eq < e && jar[eq] != '=') ++eq;
+            unsigned ke = eq;
+            while (ke > s && jar[ke - 1] == ' ') --ke;
+            if (ke - s == 2 && jar[s] == 'o' && jar[s + 1] == 's') continue;
+        }
+        if (out[0]) ne_append(out, cap, "; ");
+        char seg[NE_COOKIE_MAX];
+        ne_copy(seg, sizeof seg, jar + s, e - s);
+        ne_append(out, cap, seg);
+    }
+    if (with_os && !ne_cookie_has(out, "os")) ne_append(out, cap, "; os=pc");
     if (!ne_cookie_has(out, "appver")) ne_append(out, cap, "; appver=3.1.17.204416");
 }
+
+static void ne_cookie_header(const char *jar, char *out, unsigned cap) { ne_cookie_header_mode(jar, out, cap, 1); }
 
 static int ne_save_jar_locked(const char *jar, int force) {
     if (!m1_card_mounted()) return -1; /* only a mounted card can persist the session */
@@ -427,7 +473,10 @@ static int ne_fetch(ne_job_t *job, const char *path, const char *form, const cha
     else
         ne_cookie_snapshot(jar, sizeof jar);
     char cookie_line[NE_COOKIE_MAX + 32];
-    ne_cookie_header(jar, cookie_line, sizeof cookie_line);
+    if (job->kind == NE_KIND_PLAYLIST_SUB)
+        ne_cookie_header_mode(jar, cookie_line, sizeof cookie_line, 0);
+    else
+        ne_cookie_header(jar, cookie_line, sizeof cookie_line);
     char h_cookie[NE_COOKIE_MAX + 48];
     snprintf(h_cookie, sizeof h_cookie, "Cookie: %s", cookie_line);
     static char h_ct[] = "Content-Type: application/x-www-form-urlencoded";
@@ -548,6 +597,108 @@ static int ne_text_ok(const char *s, unsigned max) {
         unsigned char c = (unsigned char)s[i];
         if (i + 1 >= max || c < 0x20 || c == 0x7f) return 0;
     }
+    return 1;
+}
+
+/* Playlist names: trim surrounding ASCII spaces, then require 1..63 UTF-8 bytes without control characters. */
+static int ne_pl_name_ok(const char *s, char *out, unsigned cap) {
+    if (!s) return 0;
+    unsigned a = 0, b = ne_strlen(s);
+    while (a < b && s[a] == ' ') ++a;
+    while (b > a && s[b - 1] == ' ') --b;
+    if (b <= a) return 0;
+    unsigned len = b - a;
+    if (len > NE_PL_NAME_MAX || len + 1 > cap) return 0;
+    for (unsigned i = 0; i < len; ++i) {
+        unsigned char c = (unsigned char)s[a + i];
+        if (c < 0x20 || c == 0x7f) return 0;
+    }
+    if (out) {
+        memcpy(out, s + a, len);
+        out[len] = 0;
+    }
+    return 1;
+}
+
+static int ne_pl_text_ok(const char *s, unsigned max) {
+    if (!s) return 0;
+    for (unsigned i = 0; s[i]; ++i) {
+        unsigned char c = (unsigned char)s[i];
+        if (i + 1 > max || c < 0x20 || c == 0x7f) return 0;
+    }
+    return 1;
+}
+
+/* Tags: trim each ';'-separated segment and drop empty segments, joined by ';' (empty allowed). */
+static int ne_pl_tags_ok(const char *s, char *out, unsigned cap) {
+    if (!s || !ne_pl_text_ok(s, NE_TAGS_MAX)) return 0;
+    unsigned o = 0, n = ne_strlen(s), i = 0;
+    if (cap) out[0] = 0;
+    while (i <= n) {
+        unsigned a = i;
+        while (i < n && s[i] != ';') ++i;
+        unsigned b = i;
+        while (a < b && s[a] == ' ') ++a;
+        while (b > a && s[b - 1] == ' ') --b;
+        if (b > a) {
+            if (o + (out && o ? 1 : 0) + (b - a) + 1 > cap) return 0;
+            if (out && o) out[o++] = ';';
+            if (out) memcpy(out + o, s + a, b - a);
+            o += b - a;
+        }
+        if (i >= n) break;
+        ++i;
+    }
+    if (out && cap) out[o] = 0;
+    return 1;
+}
+
+/* Strict positive decimal id for numeric order payloads (no zero/leading zero, fits NE_ID). */
+static int ne_pl_num_id_ok(const char *s) {
+    if (!s || !s[0] || s[0] < '1' || s[0] > '9') return 0;
+    unsigned n = 0;
+    for (; s[n]; ++n) {
+        if (n + 1 >= NE_ID || s[n] < '0' || s[n] > '9') return 0;
+    }
+    return 1;
+}
+
+/* Build a numeric JSON id array ("[1,2]") into a heap buffer of NE_ORDER_JSON_MAX bytes; refuses duplicates/invalid/over-cap. */
+static int ne_build_order_json(const char *const *ids, int nids, char **out) {
+    if (out) *out = (char *)0;
+    if (!ids || !out || nids <= 0 || nids > NE_ROWS_MAX) return 0;
+    for (int i = 0; i < nids; ++i) {
+        if (!ne_pl_num_id_ok(ids[i])) return 0;
+        for (int k = 0; k < i; ++k)
+            if (ne_same(ids[k], ids[i])) return 0;
+    }
+    char *json = (char *)calloc(NE_ORDER_JSON_MAX, 1);
+    if (!json) return 0;
+    unsigned pos = 0;
+    json[pos++] = '[';
+    for (int i = 0; i < nids; ++i) {
+        if (i) {
+            if (pos + 1 >= NE_ORDER_JSON_MAX) {
+                free(json);
+                return 0;
+            }
+            json[pos++] = ',';
+        }
+        unsigned len = ne_strlen(ids[i]);
+        if (pos + len + 1 >= NE_ORDER_JSON_MAX) {
+            free(json);
+            return 0;
+        }
+        memcpy(json + pos, ids[i], len);
+        pos += len;
+    }
+    if (pos + 1 >= NE_ORDER_JSON_MAX) {
+        free(json);
+        return 0;
+    }
+    json[pos++] = ']';
+    json[pos] = 0;
+    *out = json;
     return 1;
 }
 
@@ -888,6 +1039,12 @@ static int ne_rows_request(ne_job_t *job, ne_result_t *res) {
             free(body);
             ne_rows_free(&res->rows);
             return e;
+        }
+        if (!ne_parse_playlist_info(body, len, job->uid[0] ? job->uid : (const char *)0, &res->pl)) {
+            free(body);
+            ne_rows_free(&res->rows);
+            ne_playlist_info_free(&res->pl);
+            return NE_ERR;
         }
     }
     if (ne_scope_paged(job->scope)) {
@@ -1384,6 +1541,167 @@ static int ne_run_export_lyric(ne_job_t *job, ne_result_t *res) {
     return ne_run_lyric_fetch(job);
 }
 
+/* Add csrf_token from the current __csrf cookie when present (snapshotted per request). */
+static int ne_csrf_form_add(char *form, unsigned cap, int *first) {
+    char jar[NE_COOKIE_MAX], csrf[160];
+    ne_cookie_snapshot(jar, sizeof jar);
+    const char *v = ne_cookie_value(jar, "__csrf", csrf, sizeof csrf);
+    if (v && csrf[0]) return ne_form_add(form, cap, "csrf_token", csrf, first);
+    return 1;
+}
+
+static int ne_run_playlist_create(ne_job_t *job, ne_result_t *res) {
+    char form[2048];
+    int first = 1;
+    form[0] = 0;
+    char priv[8];
+    ne_u2s((unsigned)job->privacy, priv, sizeof priv);
+    if (!ne_form_add(form, sizeof form, "name", job->text, &first) ||
+        !ne_form_add(form, sizeof form, "privacy", priv, &first) ||
+        !ne_form_add(form, sizeof form, "type", "NORMAL", &first) ||
+        !ne_form_add(form, sizeof form, "subType", "NORMAL", &first) || !ne_csrf_form_add(form, sizeof form, &first))
+        return NE_ERR;
+    char *body = (char *)0;
+    unsigned len = 0;
+    int e = ne_fetch(job, "/api/playlist/create", form, (const char *)0, 1, (char *)0, 0, &body, &len);
+    if (e != NE_OK) return e;
+    int biz = ne_parse_login_code(body, len);
+    if (biz != 200) {
+        free(body);
+        return ne_biz_error(biz);
+    }
+    int ok = ne_parse_playlist_create(body, len, res->id, sizeof res->id);
+    free(body);
+    return ok ? NE_OK : NE_ERR;
+}
+
+static int ne_run_playlist_delete(ne_job_t *job, ne_result_t *res) {
+    (void)res;
+    char path[128];
+    int n = snprintf(path, sizeof path, "/api/playlist/delete/?pid=%s", job->id);
+    if (n <= 0 || (unsigned)n >= sizeof path) return NE_ERR;
+    char *body = (char *)0;
+    unsigned len = 0;
+    int e = ne_fetch(job, path, "", (const char *)0, 1, (char *)0, 0, &body, &len);
+    if (e != NE_OK) return e;
+    int biz = ne_parse_login_code(body, len);
+    free(body);
+    if (biz != 200) return ne_biz_error(biz);
+    return NE_OK;
+}
+
+static int ne_run_playlist_update(ne_job_t *job, ne_result_t *res) {
+    (void)res;
+    const char *path = (const char *)0, *key = (const char *)0;
+    char num[8];
+    const char *val = job->text;
+    switch (job->subop) {
+    case NE_PL_META_NAME:
+        path = "/api/playlist/update/name";
+        key = "name";
+        break;
+    case NE_PL_META_DESC:
+        path = "/api/playlist/desc/update";
+        key = "desc";
+        break;
+    case NE_PL_META_TAGS:
+        path = "/api/playlist/tags/update";
+        key = "tags";
+        break;
+    case NE_PL_META_PRIVACY:
+        path = "/api/playlist/update/privacy";
+        key = "privacy";
+        ne_u2s((unsigned)job->privacy, num, sizeof num);
+        val = num;
+        break;
+    default:
+        return NE_ERR;
+    }
+    char form[2048];
+    int first = 1;
+    form[0] = 0;
+    if (!ne_form_add(form, sizeof form, "id", job->id, &first) || !ne_form_add(form, sizeof form, key, val, &first) ||
+        !ne_csrf_form_add(form, sizeof form, &first))
+        return NE_ERR;
+    char *body = (char *)0;
+    unsigned len = 0;
+    int e = ne_fetch(job, path, form, (const char *)0, 1, (char *)0, 0, &body, &len);
+    if (e != NE_OK) return e;
+    int biz = ne_parse_login_code(body, len);
+    free(body);
+    if (biz != 200) return ne_biz_error(biz);
+    return NE_OK;
+}
+
+static int ne_run_playlist_sub(ne_job_t *job, ne_result_t *res) {
+    (void)res;
+    char form[1024];
+    int first = 1;
+    form[0] = 0;
+    if (!ne_form_add(form, sizeof form, "id", job->id, &first) || !ne_csrf_form_add(form, sizeof form, &first))
+        return NE_ERR;
+    const char *path = job->like ? "/api/playlist/subscribe" : "/api/playlist/unsubscribe";
+    char *body = (char *)0;
+    unsigned len = 0;
+    int e = ne_fetch(job, path, form, (const char *)0, 1, (char *)0, 0, &body, &len);
+    if (e != NE_OK) return e;
+    int biz = ne_parse_login_code(body, len);
+    free(body);
+    if (biz != 200) return ne_biz_error(biz);
+    return NE_OK;
+}
+
+static int ne_run_playlist_order(ne_job_t *job, ne_result_t *res) {
+    (void)res;
+    if (!job->order) return NE_ERR;
+    unsigned cap = NE_ORDER_JSON_MAX * 3 + 512;
+    char *form = (char *)calloc(cap, 1);
+    if (!form) return NE_ERR;
+    int first = 1, ok = ne_form_add(form, cap, "ids", job->order, &first) && ne_csrf_form_add(form, cap, &first);
+    int err = NE_ERR;
+    if (ok) {
+        char *body = (char *)0;
+        unsigned len = 0;
+        err = ne_fetch(job, "/api/playlist/order/update", form, (const char *)0, 1, (char *)0, 0, &body, &len);
+        if (err == NE_OK) {
+            int biz = ne_parse_login_code(body, len);
+            free(body);
+            if (biz != 200) err = ne_biz_error(biz);
+        }
+    }
+    free(form);
+    return err;
+}
+
+static int ne_run_playlist_tracks_order(ne_job_t *job, ne_result_t *res) {
+    (void)res;
+    if (!job->order) return NE_ERR;
+    unsigned cap = NE_ORDER_JSON_MAX * 3 + 512;
+    char *form = (char *)calloc(cap, 1);
+    if (!form) return NE_ERR;
+    int first = 1;
+    int ok = ne_form_add(form, cap, "op", "update", &first) && ne_form_add(form, cap, "pid", job->id, &first) &&
+             ne_form_add(form, cap, "trackIds", job->order, &first) &&
+             ne_form_add(form, cap, "imme", "false", &first) && ne_form_add(form, cap, "ex", "false", &first) &&
+             ne_csrf_form_add(form, cap, &first);
+    int err = NE_ERR;
+    if (ok) {
+        char *body = (char *)0;
+        unsigned len = 0;
+        err = ne_fetch(job, "/api/playlist/manipulate/tracks", form, (const char *)0, 1, (char *)0, 0, &body, &len);
+        if (err == NE_OK) {
+            int biz = ne_parse_login_code(body, len);
+            free(body);
+            if (biz == 200 || biz == 514 || biz == 518)
+                err = NE_OK;
+            else
+                err = ne_biz_error(biz);
+        }
+    }
+    free(form);
+    return err;
+}
+
 static void ne_execute(const ne_job_t *job, ne_result_t *res) {
     memset(res, 0, sizeof *res);
     res->kind = job->kind;
@@ -1450,6 +1768,24 @@ static void ne_execute(const ne_job_t *job, ne_result_t *res) {
     case NE_KIND_XLYRIC:
         e = ne_run_export_lyric((ne_job_t *)job, res);
         break;
+    case NE_KIND_PLAYLIST_CREATE:
+        e = ne_run_playlist_create((ne_job_t *)job, res);
+        break;
+    case NE_KIND_PLAYLIST_DELETE:
+        e = ne_run_playlist_delete((ne_job_t *)job, res);
+        break;
+    case NE_KIND_PLAYLIST_UPDATE:
+        e = ne_run_playlist_update((ne_job_t *)job, res);
+        break;
+    case NE_KIND_PLAYLIST_SUB:
+        e = ne_run_playlist_sub((ne_job_t *)job, res);
+        break;
+    case NE_KIND_PLAYLIST_ORDER:
+        e = ne_run_playlist_order((ne_job_t *)job, res);
+        break;
+    case NE_KIND_PLAYLIST_TRACK_ORDER:
+        e = ne_run_playlist_tracks_order((ne_job_t *)job, res);
+        break;
     default:
         e = NE_ERR;
         break;
@@ -1459,6 +1795,7 @@ static void ne_execute(const ne_job_t *job, ne_result_t *res) {
         if (res->rows.v) ne_rows_free(&res->rows);
         if (res->urls) free(res->urls), res->urls = (ne_url_t *)0, res->nurls = 0;
         if (res->likes) free(res->likes), res->likes = (unsigned long long *)0, res->nlikes = 0;
+        ne_playlist_info_free(&res->pl);
     }
 }
 
@@ -1467,6 +1804,7 @@ void ne_result_free(ne_result_t *r) {
     ne_rows_free(&r->rows);
     if (r->urls) free(r->urls);
     if (r->likes) free(r->likes);
+    ne_playlist_info_free(&r->pl);
     memset(r, 0, sizeof *r);
 }
 
@@ -1501,6 +1839,16 @@ int ne_api_start(void) {
     return NE_OK;
 }
 
+static int ne_kind_pending_locked(int kind) {
+    if (ne.active_kind == kind) return 1;
+    int n = (ne.tail - ne.head + NE_JOBS) % NE_JOBS;
+    for (int k = 0; k < n; ++k) {
+        int slot = (ne.head + k) % NE_JOBS;
+        if (ne.jobs[slot].kind == kind) return 1;
+    }
+    return 0;
+}
+
 static int ne_enqueue(ne_job_t *job, int guard) {
     if (home_off()) return NE_ERR;
     if (guard) {
@@ -1508,6 +1856,11 @@ static int ne_enqueue(ne_job_t *job, int guard) {
         if (g != NE_OK) return g;
     }
     pthread_mutex_lock(ne_mu);
+    if ((job->kind == NE_KIND_PLAYLIST_ORDER || job->kind == NE_KIND_PLAYLIST_TRACK_ORDER) &&
+        ne_kind_pending_locked(job->kind)) {
+        pthread_mutex_unlock(ne_mu);
+        return NE_ERR;
+    }
     if ((ne.tail + 1) % NE_JOBS == ne.head) {
         pthread_mutex_unlock(ne_mu);
         return NE_ERR;
@@ -1523,6 +1876,7 @@ static int ne_enqueue(ne_job_t *job, int guard) {
         unsigned long th = 0;
         if (pthread_create(&th, (const void *)0, ne_worker, (void *)0)) {
             ne.tail = slot;
+            ne.jobs[slot].order = (char *)0;
             pthread_mutex_unlock(ne_mu);
             return NE_ERR;
         }
@@ -1536,7 +1890,7 @@ static int ne_enqueue(ne_job_t *job, int guard) {
 int ne_api_step(void) {
     pthread_mutex_lock(ne_mu);
     if (home_off()) {
-        ne.head = ne.tail = 0;
+        ne_clear_jobs_locked();
         ne.cancel_seq++;
         pthread_mutex_unlock(ne_mu);
         return 0;
@@ -1546,6 +1900,7 @@ int ne_api_step(void) {
         return 0;
     }
     ne_job_t job = ne.jobs[ne.head];
+    ne.jobs[ne.head].order = (char *)0;
     ne.head = (ne.head + 1) % NE_JOBS;
     job.cancel_mark = ne.cancel_seq;
     ne.active_kind = job.kind;
@@ -1553,6 +1908,7 @@ int ne_api_step(void) {
     pthread_mutex_unlock(ne_mu);
     ne_result_t res;
     ne_execute(&job, &res);
+    ne_job_free(&job);
     pthread_mutex_lock(ne_mu);
     ne.active_kind = 0;
     ne.active_gen = 0;
@@ -1620,7 +1976,7 @@ int ne_api_logged_in(void) {
 void ne_api_cancel_all(void) {
     pthread_mutex_lock(ne_mu);
     ne.cancel_seq++;
-    ne.head = ne.tail = 0;
+    ne_clear_jobs_locked();
     while (ne.rhead != ne.rtail) {
         ne_result_free(&ne.results[ne.rhead]);
         ne.rhead = (ne.rhead + 1) % NE_RESULTS;
@@ -1833,6 +2189,105 @@ int ne_api_export_lyric(const char *id, unsigned gen) {
     return ne_enqueue(&j, 1);
 }
 
+__attribute__((used, retain)) int ne_api_playlist_create(const char *name, int privacy, unsigned gen) {
+    if (privacy != 0 && privacy != 10) return NE_ERR;
+    char clean[NE_PL_NAME_MAX + 1];
+    if (!ne_pl_name_ok(name, clean, sizeof clean)) return NE_ERR;
+    ne_job_t j;
+    ne_make_job(&j, NE_KIND_PLAYLIST_CREATE, gen);
+    ne_copy(j.text, sizeof j.text, clean, ne_strlen(clean));
+    j.privacy = privacy;
+    return ne_enqueue(&j, 1);
+}
+
+__attribute__((used, retain)) int ne_api_playlist_delete(const char *pid, unsigned gen) {
+    if (!ne_id_ok(pid, NE_ID)) return NE_ERR;
+    ne_job_t j;
+    ne_make_job(&j, NE_KIND_PLAYLIST_DELETE, gen);
+    ne_copy(j.id, sizeof j.id, pid, ne_strlen(pid));
+    return ne_enqueue(&j, 1);
+}
+
+__attribute__((used, retain)) int ne_api_playlist_meta(const char *pid, int op, const char *text, int privacy,
+                                                       unsigned gen) {
+    if (!ne_id_ok(pid, NE_ID)) return NE_ERR;
+    char clean[NE_TEXT_MAX];
+    clean[0] = 0;
+    switch (op) {
+    case NE_PL_META_NAME:
+        if (!ne_pl_name_ok(text, clean, sizeof clean)) return NE_ERR;
+        break;
+    case NE_PL_META_DESC:
+        if (!ne_pl_text_ok(text, NE_DESC_MAX)) return NE_ERR;
+        ne_copy(clean, sizeof clean, text, ne_strlen(text));
+        break;
+    case NE_PL_META_TAGS:
+        if (!ne_pl_tags_ok(text, clean, sizeof clean)) return NE_ERR;
+        break;
+    case NE_PL_META_PRIVACY:
+        if (privacy != 0 && privacy != 10) return NE_ERR;
+        break;
+    default:
+        return NE_ERR;
+    }
+    ne_job_t j;
+    ne_make_job(&j, NE_KIND_PLAYLIST_UPDATE, gen);
+    ne_copy(j.id, sizeof j.id, pid, ne_strlen(pid));
+    j.subop = op;
+    j.privacy = privacy;
+    ne_copy(j.text, sizeof j.text, clean, ne_strlen(clean));
+    return ne_enqueue(&j, 1);
+}
+
+__attribute__((used, retain)) int ne_api_playlist_sub(const char *pid, int collect, unsigned gen) {
+    if (!ne_id_ok(pid, NE_ID)) return NE_ERR;
+    ne_job_t j;
+    ne_make_job(&j, NE_KIND_PLAYLIST_SUB, gen);
+    ne_copy(j.id, sizeof j.id, pid, ne_strlen(pid));
+    j.like = collect ? 1 : 0;
+    return ne_enqueue(&j, 1);
+}
+
+__attribute__((used, retain)) int ne_api_playlist_order(const char *const *ids, int nids, unsigned gen) {
+    char *order = (char *)0;
+    if (!ne_build_order_json(ids, nids, &order)) return NE_ERR;
+    ne_job_t j;
+    ne_make_job(&j, NE_KIND_PLAYLIST_ORDER, gen);
+    j.order = order;
+    int r = ne_enqueue(&j, 1);
+    if (r != NE_OK) ne_job_free(&j);
+    return r;
+}
+
+__attribute__((used, retain)) int ne_api_playlist_tracks_order(const char *pid, const char *const *ids, int nids,
+                                                               unsigned gen) {
+    if (!ne_id_ok(pid, NE_ID)) return NE_ERR;
+    char *order = (char *)0;
+    if (!ne_build_order_json(ids, nids, &order)) return NE_ERR;
+    ne_job_t j;
+    ne_make_job(&j, NE_KIND_PLAYLIST_TRACK_ORDER, gen);
+    ne_copy(j.id, sizeof j.id, pid, ne_strlen(pid));
+    j.order = order;
+    int r = ne_enqueue(&j, 1);
+    if (r != NE_OK) ne_job_free(&j);
+    return r;
+}
+
+__attribute__((used, retain)) int ne_api_playlist_detail(const char *pid, const char *uid, unsigned gen) {
+    if (!ne_id_ok(pid, NE_ID)) return NE_ERR;
+    if (uid && !ne_id_ok(uid, NE_ID)) return NE_ERR;
+    ne_job_t j;
+    ne_make_job(&j, NE_KIND_ROWS, gen);
+    j.scope = NE_SCOPE_PLAYLIST_TRACKS;
+    j.area = -1;
+    j.type = -1;
+    j.initial = -1;
+    j.offset = 0;
+    ne_copy(j.id, sizeof j.id, pid, ne_strlen(pid));
+    if (uid) ne_copy(j.uid, sizeof j.uid, uid, ne_strlen(uid));
+    return ne_enqueue(&j, 1);
+}
+
 static void ne_result_remove_locked(int idx) {
     for (int i = idx; i != ne.rtail; i = (i + 1) % NE_RESULTS) {
         int nx = (i + 1) % NE_RESULTS;
@@ -1881,10 +2336,15 @@ void ne_api_drop(int kind, unsigned gen) {
     int kept = 0;
     for (int k = 0; k < n; ++k) {
         int src = (ne.head + k) % NE_JOBS;
-        ne_job_t job = ne.jobs[src];
-        if (job.kind == kind && (!gen || job.gen == gen)) continue;
+        if (ne.jobs[src].kind == kind && (!gen || ne.jobs[src].gen == gen)) {
+            ne_job_free(&ne.jobs[src]);
+            continue;
+        }
         int dst = (ne.head + kept) % NE_JOBS;
-        if (dst != src) memcpy(&ne.jobs[dst], &job, sizeof job);
+        if (dst != src) {
+            ne.jobs[dst] = ne.jobs[src];
+            ne.jobs[src].order = (char *)0;
+        }
         ++kept;
     }
     ne.tail = (ne.head + kept) % NE_JOBS;

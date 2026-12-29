@@ -588,9 +588,11 @@ def format_tests(ctx):
 CA = '/etc/m1plus-cacert.pem'
 NE_COOKIE = '/mnt/mmc/.m1plus/netease-cookie'
 NE_IMPORT = '/mnt/mmc/.m1plus/netease-cookie-import.txt'
-RES_SIZE = 284 + 940   # 284 + sizeof(ne_meta_t)
+RES_SIZE = 284 + 940 + 32 + 664   # 284 + sizeof(ne_meta_t) + result id + sizeof(ne_playlist_info_t)
 K_KEY, K_POLL, K_VERIFY, K_IMPORT, K_LOGOUT, K_ACCOUNT, K_ROWS, K_URLS, K_LIKE, K_SCROBBLE, K_ACCOUNT_LOGIN, K_LYRIC = 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12
 K_LIKES = 16
+K_PLAYLIST_CREATE, K_PLAYLIST_DELETE, K_PLAYLIST_UPDATE, K_PLAYLIST_SUB, K_PLAYLIST_ORDER, K_PLAYLIST_TRACK_ORDER = 21, 22, 23, 24, 25, 26
+NE_PL_META_NAME, NE_PL_META_DESC, NE_PL_META_TAGS, NE_PL_META_PRIVACY = 1, 2, 3, 4
 NE_OK, NE_ERR, NE_NOWIFI, NE_NOCLOCK, NE_NOCERT, NE_CERT, NE_AUTH, NE_BLOCKED, NE_NOLYRICS = 0, 1, 2, 3, 4, 5, 6, 7, 8
 NL_IDLE, NL_KEY_LOADING, NL_SHOW_QR, NL_SCANNED, NL_EXPIRED, NL_VERIFYING, NL_BLOCKED, NL_ERROR, NL_LOGGED_IN_VIEW = range(9)
 
@@ -640,13 +642,21 @@ def api_take(m):
     urls = [_url(m, up + i * URL_SIZE) for i in range(un)] if up else []
     lp, ln = m.word(out + 276), m.word(out + 280)
     likes = list(struct.unpack(f'<{ln}Q', m.u.mem_read(lp, 8 * ln))) if lp and ln else []
+    pl = {'name': code(out + 1256), 'desc': code(out + 1384), 'tags': code(out + 1640),
+          'track_count': m.word(out + 1896), 'owned': m.u.mem_read(out + 1900, 1)[0], 'sub': m.u.mem_read(out + 1901, 1)[0],
+          'priv': m.u.mem_read(out + 1902, 1)[0], 'complete': m.u.mem_read(out + 1903, 1)[0], 'nids': m.word(out + 1904),
+          'ids_p': m.word(out + 1908), 'added_p': m.word(out + 1912), 'unavail_p': m.word(out + 1916)}
+    pl['ids'] = [m.read_cstr(pl['ids_p'] + i * 32) for i in range(pl['nids'])] if pl['ids_p'] else []
+    pl['at'] = [m.word(pl['added_p'] + i * 4) for i in range(pl['nids'])] if pl['added_p'] else []
+    pl['un'] = list(m.u.mem_read(pl['unavail_p'], pl['nids'])) if pl['unavail_p'] else []
     res = {'kind': _s32(m.word(out)), 'gen': m.word(out + 4), 'code': _s32(m.word(out + 8)), 'login_code': _s32(m.word(out + 12)),
            'vip': _s32(m.word(out + 16)), 'unikey': code(out + 20), 'uid': code(out + 84), 'nick': code(out + 116),
            'song_id': code(out + 240), 'next_offset': m.word(out + 272), 'rows': rows, 'truncated': trunc, 'more': more, 'raw_n': raw_n, 'urls': urls,
-           'likes': likes}
+           'likes': likes, 'id': code(out + 1224), 'pl': pl}
     m.call(PSYMS['ne_result_free'], a0=out, count=2_000_000)
     res['nlikes'] = ln
-    res['freed'] = m.word(out + 212) == 0 and m.word(out + 232) == 0 and m.word(out + 276) == 0 and m.word(out + 280) == 0
+    res['freed'] = (m.word(out + 212) == 0 and m.word(out + 232) == 0 and m.word(out + 276) == 0 and m.word(out + 280) == 0
+                    and m.word(out + 1908) == 0 and m.word(out + 1912) == 0 and m.word(out + 1916) == 0)
     return res
 
 
@@ -814,12 +824,19 @@ def api_tests(ctx):
 
     # playlist detail with missing tracks: two song-detail batches (32 + 1), reordered by requested trackIds
     ids = [1000 + i for i in range(33)]
-    detail1 = {'code': 200, 'playlist': {'trackCount': 33, 'trackIds': [{'id': i} for i in ids], 'tracks': []}}
+    detail1 = {'code': 200, 'playlist': {'name': 'Detail', 'description': 'D', 'tags': ['a', 'b'], 'privacy': 10,
+                                         'creator': {'userId': 42}, 'subscribed': False,
+                                         'trackCount': 33, 'trackIds': [{'id': i, 'at': 1700000000000} for i in ids], 'tracks': []}}
     songs1 = [{'id': i, 'name': f'Song {i}', 'ar': [{'name': 'A'}], 'al': {'name': 'Al', 'picUrl': 'https://p1.music.126.net/a'}, 'dt': 1000} for i in reversed(ids[:32])]
     songs2 = [{'id': 1032, 'name': 'Song 1032', 'ar': [{'name': 'A'}], 'al': {'name': 'Al', 'picUrl': 'https://p1.music.126.net/a'}, 'dt': 1000}]
     mm, res = rows_case(NE_SCOPE_PLAYLIST_TRACKS, '999', [body(detail1), body({'code': 200, 'songs': songs1}), body({'code': 200, 'songs': songs2})],
-                        lambda r, m: expect([x['id'] for x in r['rows']] == [str(i) for i in ids] and r['rows'][0]['title'] == 'Song 1000' and r['rows'][32]['title'] == 'Song 1032',
-                                            'playlist tracks are rebuilt in trackIds order across batches'),
+                        lambda r, m: expect([x['id'] for x in r['rows']] == [str(i) for i in ids] and r['rows'][0]['title'] == 'Song 1000' and r['rows'][32]['title'] == 'Song 1032'
+                                            and r['pl']['name'] == 'Detail' and r['pl']['desc'] == 'D' and r['pl']['tags'] == 'a;b'
+                                            and r['pl']['priv'] == 10 and r['pl']['owned'] == 0 and r['pl']['sub'] == 0
+                                            and r['pl']['track_count'] == 33 and r['pl']['complete'] == 1 and r['pl']['nids'] == 33
+                                            and r['pl']['ids'] == [str(i) for i in ids] and r['pl']['at'] == [1700000000] * 33
+                                            and r['pl']['un'] == [0] * 33 and r['freed'],
+                                            f'playlist tracks are rebuilt in trackIds order across batches and carry parsed detail metadata ({r["pl"]})'),
                         lambda req, allr: expect(req['url'].endswith('/api/v6/playlist/detail') and form_dict(req).get('id') == '999', 'playlist detail request'))
     expect(len(mm.site.reqs) == 3 and all(q['url'].endswith('/api/v3/song/detail') for q in mm.site.reqs[1:])
            and [len(json.loads(form_dict(q)['c'])) for q in mm.site.reqs[1:]] == [32, 1]
@@ -893,6 +910,320 @@ def api_tests(ctx):
         expect(res['kind'] == K_LOGOUT and res['code'] == NE_OK and res['gen'] == 4 and mm.site.reqs[0]['url'].endswith('/api/logout')
                and NE_COOKIE not in mm.fs and mm.call(PSYMS['ne_api_logged_in'], count=1_000_000) == 0
                and mm.call(PSYMS['ne_auth_gen'], count=100000) == g0 + 1, 'logout clears the cookie file, memory and bumps auth_gen even if the request fails')
+
+
+def playlist_api_tests(ctx):
+    """Playlist write API jobs and detail uid plumbing (patch/neapi.c): forms, csrf, cookie mode, bounds, cleanup and guards."""
+    expect = ctx.expect
+    JAR = 'MUSIC_U=token; __csrf=csrf'
+    def body(x): return {'rc': 0, 'code': 200, 'body': json.dumps(x, ensure_ascii=False).encode()}
+    def call_fn(mm, fn, *args):
+        if len(args) > 4:
+            mm.u.mem_write(STACK + 16, struct.pack('<%dI' % (len(args) - 4), *[a & 0xffffffff for a in args[4:]]))
+        return _s32(mm.call(fn, count=2_000_000, **{f'a{i}': v for i, v in enumerate(args[:4])}))
+    def run_job(mm, fn, *args, count=120_000_000):
+        rr = call_fn(mm, fn, *args)
+        return rr, mm.call(PSYMS['ne_api_step'], count=count), api_take(mm)
+    def id_arr(mm, ids):
+        ptrs = [mm.cstr(str(x)) for x in ids]
+        arr = mm.alloc(max(1, len(ptrs)) * 4)
+        for i, p in enumerate(ptrs):
+            mm.setword(arr + 4 * i, p)
+        return arr
+    def order_allocs(mm, freed=False):
+        if freed:
+            return [c[1] for c in mm.calls if c[0] == 'free']
+        return [c[2] for c in mm.calls if c[0] == 'calloc' and c[1] == 24576]
+
+    # create: exact form, trimmed name, privacy, csrf, os=pc retained, top-level/nested id
+    for priv, want in ((0, '0'), (10, '10')):
+        mm = api_m([body({'code': 200, 'id': 9001})], jar=JAR)
+        rr, st, res = run_job(mm, PSYMS['ne_api_playlist_create'], mm.cstr('  Road  '), priv, 21)
+        req = mm.site.reqs[0]
+        expect(rr == NE_OK and st == 1 and res['kind'] == K_PLAYLIST_CREATE and res['gen'] == 21 and res['code'] == NE_OK
+               and res['id'] == '9001' and res['freed'],
+               f'create returns top-level id, gen and kind ({res})')
+        expect(req['url'] == 'https://interface.music.163.com/api/playlist/create'
+               and form_dict(req) == {'name': 'Road', 'privacy': want, 'type': 'NORMAL', 'subType': 'NORMAL', 'csrf_token': 'csrf'}
+               and [k for k, _ in req['form']] == ['name', 'privacy', 'type', 'subType', 'csrf_token']
+               and cookie_in(req).get('os') == 'pc',
+               f'create posts the exact form with csrf and keeps os=pc ({req["url"]}, {req["form"]})')
+    mm = api_m([body({'code': 200, 'playlist': {'id': '9002'}})], jar=JAR)
+    rr, st, res = run_job(mm, PSYMS['ne_api_playlist_create'], mm.cstr('N'), 0, 21)
+    expect(rr == NE_OK and st == 1 and res['kind'] == K_PLAYLIST_CREATE and res['code'] == NE_OK and res['id'] == '9002',
+           f'create also parses a nested playlist.id ({res})')
+    for label, ans, want in (('301', body({'code': 301}), NE_AUTH), ('non-200', body({'code': 400}), NE_ERR),
+                             ('missing id', body({'code': 200}), NE_ERR), ('bad id', body({'code': 200, 'id': 'abc'}), NE_ERR),
+                             ('missing code', body({'id': 9}), NE_ERR)):
+        mm = api_m([ans], jar=JAR)
+        rr, st, res = run_job(mm, PSYMS['ne_api_playlist_create'], mm.cstr('Road'), 0, 21)
+        expect(rr == NE_OK and st == 1 and res['kind'] == K_PLAYLIST_CREATE and res['code'] == want and res['id'] == '',
+               f'create {label} maps to {want} ({res})')
+
+    # delete: query pid, empty body, no csrf
+    mm = api_m([body({'code': 200})], jar=JAR)
+    rr, st, res = run_job(mm, PSYMS['ne_api_playlist_delete'], mm.cstr('123'), 22)
+    req = mm.site.reqs[0]
+    expect(rr == NE_OK and st == 1 and res['kind'] == K_PLAYLIST_DELETE and res['gen'] == 22 and res['code'] == NE_OK and res['freed']
+           and req['url'] == 'https://interface.music.163.com/api/playlist/delete/?pid=123' and req['body'] == b'' and req['form'] == []
+           and 'csrf_token' not in req['body'].decode('ascii', 'replace'),
+           f'delete posts the query pid with an empty body and no csrf ({req["url"]}, {req["body"]})')
+    for label, ans, want in (('405 http', {'rc': 0, 'code': 405, 'body': b''}, NE_ERR),
+                             ('301', body({'code': 301}), NE_AUTH), ('blocked', body({'code': -462}), NE_BLOCKED),
+                             ('400', body({'code': 400}), NE_ERR)):
+        mm = api_m([ans], jar=JAR)
+        rr, st, res = run_job(mm, PSYMS['ne_api_playlist_delete'], mm.cstr('123'), 22)
+        expect(rr == NE_OK and st == 1 and res['kind'] == K_PLAYLIST_DELETE and res['code'] == want,
+               f'delete {label} maps to {want} ({res})')
+
+    # meta: four exact endpoints/forms with csrf, empty desc/tags allowed, tags normalized
+    meta_cases = [
+        (NE_PL_META_NAME, ' New ', 0, '/api/playlist/update/name', {'id': '123', 'name': 'New', 'csrf_token': 'csrf'}),
+        (NE_PL_META_DESC, '', 0, '/api/playlist/desc/update', {'id': '123', 'desc': '', 'csrf_token': 'csrf'}),
+        (NE_PL_META_DESC, 'hello world', 0, '/api/playlist/desc/update', {'id': '123', 'desc': 'hello world', 'csrf_token': 'csrf'}),
+        (NE_PL_META_TAGS, '', 0, '/api/playlist/tags/update', {'id': '123', 'tags': '', 'csrf_token': 'csrf'}),
+        (NE_PL_META_TAGS, ' rock ; 90s ;; ', 0, '/api/playlist/tags/update', {'id': '123', 'tags': 'rock;90s', 'csrf_token': 'csrf'}),
+        (NE_PL_META_PRIVACY, None, 0, '/api/playlist/update/privacy', {'id': '123', 'privacy': '0', 'csrf_token': 'csrf'}),
+        (NE_PL_META_PRIVACY, None, 10, '/api/playlist/update/privacy', {'id': '123', 'privacy': '10', 'csrf_token': 'csrf'}),
+    ]
+    for op, text, priv, path, want_form in meta_cases:
+        mm = api_m([body({'code': 200})], jar=JAR)
+        tp = mm.cstr(text) if text is not None else 0
+        rr, st, res = run_job(mm, PSYMS['ne_api_playlist_meta'], mm.cstr('123'), op, tp, priv, 23)
+        req = mm.site.reqs[0]
+        keys = ['id', 'name' if op == NE_PL_META_NAME else 'desc' if op == NE_PL_META_DESC else
+                'tags' if op == NE_PL_META_TAGS else 'privacy', 'csrf_token']
+        expect(rr == NE_OK and st == 1 and res['kind'] == K_PLAYLIST_UPDATE and res['gen'] == 23 and res['code'] == NE_OK and res['freed']
+               and req['url'] == 'https://interface.music.163.com' + path and form_dict(req) == want_form
+               and [k for k, _ in req['form']] == keys,
+               f'meta op {op} posts {path} with {want_form} ({req["url"]}, {req["form"]})')
+
+    # invalid create/meta/delete/sub inputs are refused before queueing
+    mm = api_m([body({'code': 200, 'id': 1})] * 32, jar=JAR)
+    bad_create = [(0, 0), (mm.cstr(''), 0), (mm.cstr('   '), 0), (mm.cstr('a' * 64), 0), (mm.cstr('a\x01b'), 0), (mm.cstr('ok'), 5)]
+    for p, priv in bad_create:
+        expect(call_fn(mm, PSYMS['ne_api_playlist_create'], p, priv, 1) == NE_ERR, f'create refuses invalid name/privacy ({p}, {priv})')
+    for p in (0, mm.cstr(''), mm.cstr('1/2'), mm.cstr('../1'), mm.cstr('a b'), mm.cstr('x' * 32)):
+        expect(call_fn(mm, PSYMS['ne_api_playlist_delete'], p, 1) == NE_ERR, f'delete refuses invalid pid {mm.read_cstr(p) if p else None!r}')
+    for p in (0, mm.cstr('1/2'), mm.cstr('')):
+        expect(call_fn(mm, PSYMS['ne_api_playlist_sub'], p, 1, 1) == NE_ERR, 'sub refuses invalid pid')
+    bad_meta = [
+        (mm.cstr('1/2'), NE_PL_META_NAME, mm.cstr('Ok'), 0),
+        (mm.cstr('123'), 0, mm.cstr('Ok'), 0),
+        (mm.cstr('123'), 99, mm.cstr('Ok'), 0),
+        (mm.cstr('123'), NE_PL_META_NAME, 0, 0),
+        (mm.cstr('123'), NE_PL_META_NAME, mm.cstr(''), 0),
+        (mm.cstr('123'), NE_PL_META_NAME, mm.cstr('   '), 0),
+        (mm.cstr('123'), NE_PL_META_NAME, mm.cstr('a' * 64), 0),
+        (mm.cstr('123'), NE_PL_META_NAME, mm.cstr('a\x01b'), 0),
+        (mm.cstr('123'), NE_PL_META_DESC, 0, 0),
+        (mm.cstr('123'), NE_PL_META_DESC, mm.cstr('a' * 256), 0),
+        (mm.cstr('123'), NE_PL_META_DESC, mm.cstr('a\x01'), 0),
+        (mm.cstr('123'), NE_PL_META_TAGS, 0, 0),
+        (mm.cstr('123'), NE_PL_META_TAGS, mm.cstr('a' * 256), 0),
+        (mm.cstr('123'), NE_PL_META_TAGS, mm.cstr('a\x01'), 0),
+        (mm.cstr('123'), NE_PL_META_PRIVACY, 0, 5),
+        (mm.cstr('123'), NE_PL_META_PRIVACY, 0, -1),
+    ]
+    for pid_p, op, txt_p, priv in bad_meta:
+        expect(call_fn(mm, PSYMS['ne_api_playlist_meta'], pid_p, op, txt_p, priv, 1) == NE_ERR,
+               f'meta refuses invalid pid/op/text/privacy ({op}, {priv})')
+    expect(mm.call(PSYMS['ne_api_step'], count=1_000_000) == 0 and not mm.site.reqs and mm.thread is None,
+           'refused create/delete/meta/sub jobs are not queued')
+
+    # subscribe/unsubscribe: csrf, no os=pc cookie, 405 failure
+    for collect, path in ((1, '/api/playlist/subscribe'), (0, '/api/playlist/unsubscribe')):
+        mm = api_m([body({'code': 200})], jar=JAR)
+        rr, st, res = run_job(mm, PSYMS['ne_api_playlist_sub'], mm.cstr('555'), collect, 24)
+        req = mm.site.reqs[0]; ck = cookie_in(req)
+        expect(rr == NE_OK and st == 1 and res['kind'] == K_PLAYLIST_SUB and res['gen'] == 24 and res['code'] == NE_OK and res['freed']
+               and req['url'] == 'https://interface.music.163.com' + path
+               and form_dict(req) == {'id': '555', 'csrf_token': 'csrf'}
+               and [k for k, _ in req['form']] == ['id', 'csrf_token'],
+               f'subscribe/unsubscribe posts {path} with id and csrf ({req["url"]}, {req["form"]})')
+        expect(ck.get('MUSIC_U') == 'token' and ck.get('__csrf') == 'csrf' and ck.get('appver') == '3.1.17.204416'
+               and 'os' not in ck and 'os=pc' not in (hdr(req, 'Cookie') or ''),
+               f'subscribe/unsubscribe keeps device cookies but omits os=pc ({sorted(ck)})')
+    mm = api_m([{'rc': 0, 'code': 405, 'body': b''}], jar=JAR)
+    rr, st, res = run_job(mm, PSYMS['ne_api_playlist_sub'], mm.cstr('555'), 1, 24)
+    expect(rr == NE_OK and st == 1 and res['kind'] == K_PLAYLIST_SUB and res['code'] == NE_ERR,
+           f'subscribe 405 maps to NE_ERR ({res})')
+
+    # list order: numeric JSON ids, csrf, bounds and pending limit
+    mm = api_m([body({'code': 200})], jar=JAR)
+    arr = id_arr(mm, ['1', '2'])
+    rr, st, res = run_job(mm, PSYMS['ne_api_playlist_order'], arr, 2, 25)
+    req = mm.site.reqs[0]
+    expect(rr == NE_OK and st == 1 and res['kind'] == K_PLAYLIST_ORDER and res['gen'] == 25 and res['code'] == NE_OK and res['freed']
+           and req['url'] == 'https://interface.music.163.com/api/playlist/order/update'
+           and form_dict(req) == {'ids': '[1,2]', 'csrf_token': 'csrf'}
+           and [k for k, _ in req['form']] == ['ids', 'csrf_token'],
+           f'list order posts numeric JSON ids and csrf ({req["url"]}, {req["form"]})')
+    mm = api_m([body({'code': 200})], jar=JAR)
+    thousand = [str(i + 1) for i in range(1000)]
+    arr = id_arr(mm, thousand)
+    rr, st, res = run_job(mm, PSYMS['ne_api_playlist_order'], arr, 1000, 25)
+    expect(rr == NE_OK and st == 1 and res['code'] == NE_OK
+           and form_dict(mm.site.reqs[0])['ids'] == '[' + ','.join(thousand) + ']',
+           'list order accepts exactly 1000 short numeric ids')
+    mm = api_m([body({'code': 200})] * 32, jar=JAR)
+    long_ids = [str(10 ** 30 + i) for i in range(1000)]
+    bad_orders = [([], 0), (['1', '1'], 2), (['1', 'a'], 2), (['0'], 1), (['01', '2'], 2),
+                  ([str(i + 1) for i in range(1001)], 1001), (long_ids, 1000)]
+    for ids, nids in bad_orders:
+        arr = id_arr(mm, ids) if ids else mm.alloc(4)
+        r = call_fn(mm, PSYMS['ne_api_playlist_order'], arr, nids, 1)
+        expect(r == NE_ERR and all(p in order_allocs(mm, True) for p in order_allocs(mm)),
+               f'list order refuses invalid/oversized/duplicate/non-numeric ids ({nids}) and frees any buffer')
+    expect(mm.call(PSYMS['ne_api_step'], count=1_000_000) == 0 and not mm.site.reqs,
+           'refused list-order jobs are not queued')
+
+    # track order: op=update form, numeric JSON, 200/514/518 accepted, errors mapped
+    mm = api_m([body({'code': 200})], jar=JAR)
+    arr = id_arr(mm, ['11', '12'])
+    rr, st, res = run_job(mm, PSYMS['ne_api_playlist_tracks_order'], mm.cstr('777'), arr, 2, 26)
+    req = mm.site.reqs[0]
+    expect(rr == NE_OK and st == 1 and res['kind'] == K_PLAYLIST_TRACK_ORDER and res['gen'] == 26 and res['code'] == NE_OK and res['freed']
+           and req['url'] == 'https://interface.music.163.com/api/playlist/manipulate/tracks'
+           and form_dict(req) == {'op': 'update', 'pid': '777', 'trackIds': '[11,12]', 'imme': 'false', 'ex': 'false', 'csrf_token': 'csrf'}
+           and [k for k, _ in req['form']] == ['op', 'pid', 'trackIds', 'imme', 'ex', 'csrf_token'],
+           f'track order posts op=update with numeric JSON trackIds and flags ({req["url"]}, {req["form"]})')
+    for biz, want in ((514, NE_OK), (518, NE_OK), (301, NE_AUTH), (-462, NE_BLOCKED), (400, NE_ERR)):
+        mm = api_m([body({'code': biz})], jar=JAR)
+        arr = id_arr(mm, ['11', '12'])
+        rr, st, res = run_job(mm, PSYMS['ne_api_playlist_tracks_order'], mm.cstr('777'), arr, 2, 26)
+        expect(rr == NE_OK and st == 1 and res['kind'] == K_PLAYLIST_TRACK_ORDER and res['code'] == want,
+               f'track order business code {biz} maps to {want} ({res})')
+    mm = api_m([body({'code': 200})] * 32, jar=JAR)
+    for label, pid_p, ids, nids in (
+            ('invalid pid', mm.cstr('1/2'), ['11'], 1), ('no ids', mm.cstr('777'), [], 0),
+            ('duplicate', mm.cstr('777'), ['11', '11'], 2), ('non-numeric', mm.cstr('777'), ['a', '12'], 2),
+            ('zero', mm.cstr('777'), ['0'], 1), ('leading zero', mm.cstr('777'), ['01'], 1),
+            ('too many', mm.cstr('777'), [str(i + 1) for i in range(1001)], 1001),
+            ('json too large', mm.cstr('777'), long_ids, 1000)):
+        arr = id_arr(mm, ids) if ids else mm.alloc(4)
+        r = call_fn(mm, PSYMS['ne_api_playlist_tracks_order'], pid_p, arr, nids, 1)
+        expect(r == NE_ERR and all(p in order_allocs(mm, True) for p in order_allocs(mm)),
+               f'track order refuses {label} and frees any buffer')
+    expect(mm.call(PSYMS['ne_api_step'], count=1_000_000) == 0 and not mm.site.reqs and mm.thread is None,
+           'refused track-order jobs are not queued')
+
+    # playlist detail uid plumbing: pl metadata/snapshot parsed and freed with the result
+    def track(i, name):
+        return {'id': i, 'name': name, 'ar': [{'name': 'A'}], 'al': {'name': 'Al', 'picUrl': 'https://p1.music.126.net/a'}, 'dt': 1000}
+    detail_body = body({'code': 200, 'playlist': {
+        'name': 'Road', 'description': 'desc', 'tags': ['rock', '90s'], 'privacy': 10,
+        'creator': {'userId': 42}, 'subscribed': False, 'trackCount': 2,
+        'trackIds': [{'id': 11, 'at': 1700000000000}, {'id': 12, 'at': 1700000001000}],
+        'tracks': [track(11, 'One'), track(12, 'Two')],
+        'privileges': [{'id': 11, 'st': -200}, {'id': 12, 'st': 0}]}})
+    for uid, owned in (('42', 1), (None, 0)):
+        mm = api_m([detail_body], jar=JAR)
+        up = mm.cstr(uid) if uid is not None else 0
+        rr, st, res = run_job(mm, PSYMS['ne_api_playlist_detail'], mm.cstr('999'), up, 27)
+        pl = res['pl']
+        expect(rr == NE_OK and st == 1 and res['kind'] == K_ROWS and res['gen'] == 27 and res['code'] == NE_OK and res['freed']
+               and [x['id'] for x in res['rows']] == ['11', '12'] and len(mm.site.reqs) == 1
+               and mm.site.reqs[0]['url'].endswith('/api/v6/playlist/detail') and form_dict(mm.site.reqs[0]).get('id') == '999'
+               and pl['name'] == 'Road' and pl['desc'] == 'desc' and pl['tags'] == 'rock;90s' and pl['priv'] == 10
+               and pl['owned'] == owned and pl['sub'] == 0 and pl['track_count'] == 2 and pl['complete'] == 1 and pl['nids'] == 2
+               and pl['ids'] == ['11', '12'] and pl['at'] == [1700000000, 1700000001] and pl['un'] == [1, 0]
+               and all(any(c[0] == 'free' and c[1] == p for c in mm.calls) for p in (pl['ids_p'], pl['added_p'], pl['unavail_p'])),
+               f'playlist detail fills pl via ne_parse_playlist_info and ne_result_free releases it uid={uid} ({res})')
+    mm = api_m([], jar=JAR)
+    for pid, uid in (('', None), ('1/2', '42'), ('999', ''), ('999', 'a b'), ('999', 'x' * 32)):
+        pp = mm.cstr(pid) if pid else 0
+        up = mm.cstr(uid) if uid is not None else 0
+        expect(call_fn(mm, PSYMS['ne_api_playlist_detail'], pp, up, 1) == NE_ERR,
+               f'playlist detail refuses invalid pid/uid ({pid!r}, {uid!r})')
+    expect(mm.call(PSYMS['ne_api_step'], count=1_000_000) == 0 and not mm.site.reqs,
+           'refused playlist detail jobs are not queued')
+
+    # two pending track-order jobs: second refused; cancel_all/drop free buffers and leave no stale result
+    mm = api_m([body({'code': 200})], jar=JAR)
+    arr1 = id_arr(mm, ['11', '12']); arr2 = id_arr(mm, ['12', '11'])
+    r1 = call_fn(mm, PSYMS['ne_api_playlist_tracks_order'], mm.cstr('777'), arr1, 2, 26)
+    a1 = order_allocs(mm)
+    expect(r1 == NE_OK and len(a1) == 1, 'first track-order job queues with an allocated order buffer')
+    r2 = call_fn(mm, PSYMS['ne_api_playlist_tracks_order'], mm.cstr('777'), arr2, 2, 26)
+    expect(r2 == NE_ERR and all(p in order_allocs(mm, True) for p in order_allocs(mm)),
+           'a second pending track-order job is refused and frees its buffer')
+    mm.call(PSYMS['ne_api_cancel_all'], count=1_000_000)
+    expect(all(p in order_allocs(mm, True) for p in a1), 'cancel_all frees the queued track-order buffer')
+    expect(mm.call(PSYMS['ne_api_step'], count=1_000_000) == 0 and api_take(mm) is None,
+           'cancel_all leaves no stale track-order job or result')
+    rr, st, res = run_job(mm, PSYMS['ne_api_playlist_tracks_order'], mm.cstr('777'), arr1, 2, 26)
+    expect(rr == NE_OK and st == 1 and res['kind'] == K_PLAYLIST_TRACK_ORDER and res['code'] == NE_OK,
+           'a later track-order job succeeds after cancel_all')
+    md = api_m([body({'code': 200})], jar=JAR)
+    arrd = id_arr(md, ['11', '12'])
+    rd = call_fn(md, PSYMS['ne_api_playlist_tracks_order'], md.cstr('777'), arrd, 2, 26)
+    ad = order_allocs(md)
+    md.call(PSYMS['ne_api_drop'], a0=K_PLAYLIST_TRACK_ORDER, a1=0, count=1_000_000)
+    expect(rd == NE_OK and len(ad) == 1 and all(p in order_allocs(md, True) for p in ad),
+           'ne_api_drop frees the queued track-order buffer')
+    expect(md.call(PSYMS['ne_api_step'], count=1_000_000) == 0 and api_take(md) is None,
+           'drop leaves no stale track-order job or result')
+    rr, st, res = run_job(md, PSYMS['ne_api_playlist_tracks_order'], md.cstr('777'), arrd, 2, 26)
+    expect(rr == NE_OK and st == 1 and res['kind'] == K_PLAYLIST_TRACK_ORDER and res['code'] == NE_OK,
+           'a later track-order job succeeds after drop')
+    mo = api_m([body({'code': 200})], jar=JAR)
+    arro = id_arr(mo, ['1', '2'])
+    ro1 = call_fn(mo, PSYMS['ne_api_playlist_order'], arro, 2, 25)
+    ao = order_allocs(mo)
+    ro2 = call_fn(mo, PSYMS['ne_api_playlist_order'], arro, 2, 25)
+    expect(ro1 == NE_OK and len(ao) == 1 and ro2 == NE_ERR and all(p in order_allocs(mo, True) for p in order_allocs(mo)),
+           'a second pending list-order job is refused and frees its buffer')
+    mo.call(PSYMS['ne_api_drop'], a0=K_PLAYLIST_ORDER, a1=0, count=1_000_000)
+    expect(all(p in order_allocs(mo, True) for p in ao), 'ne_api_drop frees the queued list-order buffer')
+    expect(mo.call(PSYMS['ne_api_step'], count=1_000_000) == 0 and api_take(mo) is None,
+           'dropping list order leaves no stale job or result')
+    rr, st, res = run_job(mo, PSYMS['ne_api_playlist_order'], arro, 2, 25)
+    expect(rr == NE_OK and st == 1 and res['kind'] == K_PLAYLIST_ORDER and res['code'] == NE_OK,
+           'a later list-order job succeeds after drop')
+
+    # guard/kill switch refuse every write before queueing
+    def writes(mm):
+        oa = id_arr(mm, ['1', '2']); ta = id_arr(mm, ['11', '12'])
+        return [
+            ('create', lambda: call_fn(mm, PSYMS['ne_api_playlist_create'], mm.cstr('Road'), 0, 1)),
+            ('delete', lambda: call_fn(mm, PSYMS['ne_api_playlist_delete'], mm.cstr('123'), 1)),
+            ('meta', lambda: call_fn(mm, PSYMS['ne_api_playlist_meta'], mm.cstr('123'), NE_PL_META_NAME, mm.cstr('New'), 0, 1)),
+            ('sub', lambda: call_fn(mm, PSYMS['ne_api_playlist_sub'], mm.cstr('123'), 1, 1)),
+            ('order', lambda: call_fn(mm, PSYMS['ne_api_playlist_order'], oa, 2, 1)),
+            ('tracks', lambda: call_fn(mm, PSYMS['ne_api_playlist_tracks_order'], mm.cstr('123'), ta, 2, 1)),
+        ]
+    for label, setup, want in (('guard no wifi', lambda m: setattr(m, 'wifi', -1), NE_NOWIFI),
+                               ('kill switch', lambda m: m.present.add('/mnt/mmc/m1plus-off'), NE_ERR)):
+        mm = api_m([body({'code': 200})] * 16, jar=JAR)
+        setup(mm)
+        for name, fn in writes(mm):
+            r = fn()
+            expect(r == want and all(p in order_allocs(mm, True) for p in order_allocs(mm)),
+                   f'{label}: {name} is refused with {want} and frees any buffer')
+        expect(mm.call(PSYMS['ne_api_step'], count=1_000_000) == 0 and not mm.site.reqs and mm.thread is None,
+               f'{label}: no write is queued or started')
+
+    # queue full refuses new writes; gen is carried on results
+    mm = api_m([], jar=JAR)
+    for i in range(7):
+        expect(call_fn(mm, PSYMS['ne_api_key'], 1) == NE_OK, f'queue fill key {i}')
+    expect(call_fn(mm, PSYMS['ne_api_playlist_create'], mm.cstr('Road'), 0, 1) == NE_ERR,
+           'a full job queue refuses the create write')
+    oa = id_arr(mm, ['1', '2'])
+    expect(call_fn(mm, PSYMS['ne_api_playlist_order'], oa, 2, 1) == NE_ERR
+           and all(p in order_allocs(mm, True) for p in order_allocs(mm)),
+           'a full job queue refuses the order write and frees its buffer')
+    mm = api_m([body({'code': 200, 'id': '77'})], jar=JAR)
+    rr = call_fn(mm, PSYMS['ne_api_playlist_create'], mm.cstr('Road'), 0, 41)
+    expect(rr == NE_OK and mm.call(PSYMS['ne_api_step'], count=120_000_000) == 1, 'create job for gen matching runs')
+    out = mm.alloc(RES_SIZE); mm.u.mem_write(out, bytes(RES_SIZE))
+    expect(mm.call(PSYMS['ne_api_take_match'], a0=K_PLAYLIST_CREATE, a1=99, a2=out, count=2_000_000) == 0,
+           'take_match ignores a different generation')
+    expect(mm.call(PSYMS['ne_api_take_match'], a0=K_PLAYLIST_CREATE, a1=41, a2=out, count=2_000_000) == 1
+           and _s32(mm.word(out + 8)) == NE_OK and mm.word(out + 4) == 41 and mm.read_cstr(out + 1224) == '77',
+           'take_match returns the create result for its generation')
+    mm.call(PSYMS['ne_result_free'], a0=out, count=2_000_000)
 
 
 def artist_tests(ctx):
@@ -12700,7 +13031,7 @@ def upnext_tests(ctx):
            'a logout/auth reset cancels the pending queue add and clears the result')
 
 
-SECTIONS = [registry_tests, qr_tests, parse_tests, cookie_tests, format_tests, http_tests, api_tests, artist_tests, login_tests, login_ui_tests,
+SECTIONS = [registry_tests, qr_tests, parse_tests, cookie_tests, format_tests, http_tests, api_tests, playlist_api_tests, artist_tests, login_tests, login_ui_tests,
             likes_api_tests, likes_state_tests, favorites_ui_tests, favorites_queue_tests, cover_tests, queue_tests, refresh_tests, lifecycle_tests, ui_tests, menu_integration_tests, isolation_tests, review_fix_tests, lyric_tests, paging_tests, view_sort_tests, az_view_tests, selection_tests,
             charts_tests, artist_ui_tests, search_tests, cache_tests, list_cache_tests, stream_cache_tests, stream_play_tests, dark_cache_tests, download_tests, download_ui_tests, album_add_tests, album_remove_tests,
             cached_group_tests, audit_fix_tests, audit2_fix_tests, upnext_tests]
