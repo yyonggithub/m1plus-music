@@ -955,7 +955,7 @@ RM_ICON_X, RM_TEXT_X, RM_TEXT_R = 14, 48, 22                  # Now Playing's Mo
 RM_LABEL_PX = 18
 
 
-def row_menu(queue=False, pins=False, album=False):
+def row_menu(queue=False, pins=False, album=False, net=False):
     """(scrim, card): the track rows' "..." menu, shared by the album page and the Songs page (patch/rowmenu.c, docs/modules/rowmenu.md): a bottom sheet as Now Playing's More sheet
     (tools/mod_lists.py edit_playmore): the window's dim scrim, a full-width card at the window's foot in that sheet's glass, five PM_ROW_H rows filling it, each a transparent button
     (6 % white pressed) with a bare 24 px glyph and the 18 px white label, the sheet's 13 % white hairline above every row but the first. Rows: Play Next, Play After, Add to Playlist, Favorite (the payload swaps its label and star), Get Info, Pin Song (the payload swaps its label and glyph to Unpin Song, and hides it for a row that is not a song of the card), Remove from Playlist (shown on a stock playlist's songs page only, moved up when Pin Song is hidden; the glass as high as the rows shown).
@@ -963,8 +963,13 @@ def row_menu(queue=False, pins=False, album=False):
     queue: the Queue page's sheet, three rows (Play Next, Play After, Remove from Queue) on the three-row glass.
     pins: the Artists page's long press sheet, three rows: Play, Shuffle, Unpin Album (the payload sets Pin Artist / Unpin Artist).
     album: the album long press sheet (Home pins, Recently Played, Albums page, Playlists page), six rows in three groups on pc_sheet6: Play, Shuffle | Pin / Unpin, Add to Playlist | Play Next, Play After (Home shrinks it to three rows for a pinned artist, and two for a pinned song)."""
-    from mod_icons import RM_MENU_ICONS, RM_REMOVE, RM_PIN_ICONS, BARE_PX
-    if album:
+    from mod_icons import RM_MENU_ICONS, RM_REMOVE, RM_PIN_ICONS, RM_DL_ICONS, BARE_PX
+    hairs = OFFSETS['RM_HAIRS']
+    if net:
+        keys = ('Play Now', 'Like', 'Play Next', 'Play After', 'Download', 'Cancel Download', 'Add to Playlist', 'Remove from Playlist')
+        icons = (RM_PIN_ICONS[0], RM_MENU_ICONS[3], RM_MENU_ICONS[0], RM_MENU_ICONS[1]) + RM_DL_ICONS + (RM_MENU_ICONS[2], RM_REMOVE)
+        glass, rows, hairs = 'pc_sheet8', OFFSETS['RM_NEMUSIC_ROWS'], OFFSETS['RM_MAX_HAIRS']
+    elif album:
         keys, icons, glass, rows = ALBUM_SHEET_KEYS, RM_PIN_ICONS + (RM_MENU_ICONS[2],) + RM_MENU_ICONS[:2], ALBUM_SHEET_GLASS, OFFSETS['RM_ALBUM_ROWS']
     elif pins:
         keys, icons, glass, rows = PIN_KEYS, RM_PIN_ICONS, RM_QUEUE_GLASS, OFFSETS['RM_QUEUE_ROWS']
@@ -999,7 +1004,7 @@ def row_menu(queue=False, pins=False, album=False):
             styled(lab, (st,), 'text_align_v', 'middle')
         item.children.append(lab)
         card.children.append(item)
-    for k in range(OFFSETS['RM_HAIRS']):   # the hairlines between the groups, placed by the payload (patch/rowmenu.c rm_layout); none inside a group
+    for k in range(hairs):   # the hairlines between the groups, placed by the payload (patch/rowmenu.c rm_layout); none inside a group
         hair = hidden(Widget('view', 0, 0, SCREEN_W, 1, [('name', f'rm_hair{k}')]))
         for st in STATES: styled(hair, (st,), 'bg_color', PL_HAIR)
         card.children.append(hair)
@@ -3939,7 +3944,7 @@ def build_nemusic_page(page):
                                ('name', 'ne_cancel'), ('enable', 'true'), pod_i18n.text_prop('Cancel')]))
     flat_pill(cancel, LP_PILL_RGB, LP_PILL_DOWN_RGB, o['SG_PILL_R'], RAISED_RGB, '#000000', SG_PILL_PX, LP_PILL_DIM_RGB)
     root.children.append(cancel)
-    root.children.extend(row_menu(album=True))
+    root.children.extend(row_menu(album=True, net=True))
     root.children.extend(popup_menu())
     return root
 

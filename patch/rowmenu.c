@@ -274,6 +274,7 @@ static void *rm_widget(const rowmenu_t *rm, const char *what, int k) {
 
 static int rm_bind(rowmenu_t *rm, void *win, int rows, int popup) {
     int i, ok;
+    if (rows <= 0 || rows > RM_MAX_ROWS) return 0;
     memset(rm, 0, sizeof *rm);
     rm->win = win, rm->popup = popup;
     rm->scrim = rm_widget(rm, "scrim", -1);
@@ -288,7 +289,7 @@ static int rm_bind(rowmenu_t *rm, void *win, int rows, int popup) {
         if (rm->item[i]) widget_on(rm->item[i], EVT_CLICK, rm_on_item, &rm->slot[i]);
         ok = ok && rm->item[i];
     }
-    for (i = 0; i < RM_HAIRS; ++i) rm->hair[i] = rm_widget(rm, "hair", i);
+    for (i = 0; i < RM_MAX_HAIRS; ++i) rm->hair[i] = rm_widget(rm, "hair", i);
     if (popup) { /* (no "..." of its own: the page's navbar button opens it) */
         m1_scrim(rm->scrim, 0);
         m1_show(rm->card, 0);
@@ -342,7 +343,7 @@ static void rm_popup_fit(rowmenu_t *rm, const signed char *seq, int len, int h, 
         if (rm->item[i]) widget_resize(rm->item[i], w, PM_ROW_H);
         if (rm->label[i]) widget_resize(rm->label[i], w - lx - VS_LABEL_R, PM_ROW_H);
     }
-    for (i = 0; i < RM_HAIRS; ++i)
+    for (i = 0; i < RM_MAX_HAIRS; ++i)
         if (rm->hair[i]) widget_resize(rm->hair[i], w, 1);
     widget_move(rm->card, PL_CARD_RIGHT - w, PL_CARD_Y);
     widget_resize(rm->card, w, h);
@@ -351,11 +352,11 @@ static void rm_popup_fit(rowmenu_t *rm, const signed char *seq, int len, int h, 
 }
 
 static void rm_layout(rowmenu_t *rm, const signed char *seq, int len) {
-    static const char *const glass[] = {"",          "pc_sheet1", "pc_sheet2", "pc_sheet3",
-                                        "pc_sheet4", "pc_sheet5", "pc_sheet6", "pc_sheet7"};
+    static const char *const glass[] = {"",          "pc_sheet1", "pc_sheet2", "pc_sheet3", "pc_sheet4",
+                                        "pc_sheet5", "pc_sheet6", "pc_sheet7", "pc_sheet8"};
     int i, y = 0, n = 0, h = 0, brk = 0;
     for (i = 0; i < rm->nitems; ++i) m1_show(rm->item[i], 0);
-    for (i = 0; i < RM_HAIRS; ++i)
+    for (i = 0; i < RM_MAX_HAIRS; ++i)
         if (rm->hair[i]) widget_set_visible(rm->hair[i], 0, 0);
     for (i = 0; i < len; ++i) {
         int k = seq[i];
@@ -364,7 +365,7 @@ static void rm_layout(rowmenu_t *rm, const signed char *seq, int len) {
             continue;
         }
         if (k < 0 || k >= rm->nitems || !rm->item[k]) continue;
-        if (brk && h < RM_HAIRS) {
+        if (brk && h < RM_MAX_HAIRS) {
             if (rm->hair[h]) {
                 widget_move(rm->hair[h], 0, y);
                 widget_set_visible(rm->hair[h], 1, 0); /* (insensitive: a touch on the line is the row's) */
@@ -386,10 +387,16 @@ static void rm_layout(rowmenu_t *rm, const signed char *seq, int len) {
     widget_set_prop_str(rm->card, "style:normal:bg_image", glass[n]);
 }
 
-/* Row k's words and glyph (the widgets <prefix>_label<k> / <prefix>_icon<k>). */
+/* Row k's words and glyph (the widgets <prefix>_label<k> / <prefix>_icon<k>); a destructive glyph's row is red (RM_RED_KEYS' colour). */
 static void rm_words(rowmenu_t *rm, int k, const char *text, const char *glyph) {
     void *l = rm_widget(rm, "label", k), *g = rm_widget(rm, "icon", k);
-    if (l) widget_set_tr_text(l, text);
+    if (l) {
+        const char *col = glyph && !strcmp(glyph, "pod_ic_remove_red") ? "#FF6B6B" : "#FFFFFF";
+        widget_set_tr_text(l, text);
+        widget_set_prop_str(l, "style:normal:text_color", col);
+        widget_set_prop_str(l, "style:disable:text_color", col);
+        widget_set_prop_str(l, "style:focused:text_color", col);
+    }
     if (g) widget_set_prop_str(g, "image", glyph);
 }
 
@@ -400,7 +407,7 @@ static void rm_show(rowmenu_t *rm, int row, rowmenu_queue_fn fn) {
 }
 
 int rowmenu_open_rows(rowmenu_t *rm, int row, const rowmenu_row_t *rows, int n, rowmenu_queue_fn fn) {
-    signed char seq[2 * RM_ROWS];
+    signed char seq[2 * RM_MAX_ROWS];
     int i, k = 0, len = 0;
     if (!rm->on || rm->open || !fn) return 0;
     for (i = 0; i < n && len < (int)sizeof seq; ++i) {
@@ -461,6 +468,8 @@ int rowmenu_bind_album(rowmenu_t *rm, void *win) {
     return on;
 }
 
+int rowmenu_bind_rows(rowmenu_t *rm, void *win, int rows) { return rm_bind(rm, win, rows, 0); }
+
 int rowmenu_open_queue(rowmenu_t *rm, int row, rowmenu_queue_fn fn) {
     static const signed char seq[] = {0, 1, RM_BREAK, 2};
     int i;
@@ -511,7 +520,7 @@ static void rm_third(rowmenu_t *rm, const ls_row_t *x) {
  * Play After (left out when the page sets no_next) | Remove from Playlist (a page that has it, rowmenu_set_remove, for a playlist song record: REC_ID over PL_MAX). The glass is as many rows high as are shown. */
 static void rm_track_rows(rowmenu_t *rm, void *rec) {
     const char *path = cc_str(rec, REC_PATH);
-    signed char seq[2 * RM_ROWS];
+    signed char seq[2 * RM_MAX_ROWS];
     int len = 0;
     rm->pin =
         !rm->src && rm->pin_label && rm->pin_icon && rm->item[RM_PIN_ROW] && pins_song_ok(path, I(rec, REC_CUE_START));

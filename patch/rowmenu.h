@@ -49,13 +49,14 @@ struct rowmenu_slot {
 
 struct rowmenu {
     void *win, *scrim, *card;
-    void *item[RM_ROWS];
+    void *item[RM_MAX_ROWS];
     void *hair
-        [RM_HAIRS]; /* the hairlines between groups (rm_hair0..1), placed at every open; NULL: an asset without them (no lines) */
-    void *label[RM_ROWS]; /* the rows' labels (the popup measures them) */
-    int nitems; /* the rows the asset has (RM_ROWS, RM_QUEUE_ROWS, RM_ALBUM_ROWS or RM_POPUP_ROWS) */
+        [RM_MAX_HAIRS]; /* the hairlines between groups (rm_hair0..3), placed at every open; NULL: an asset without them (no lines) */
+    void *label[RM_MAX_ROWS]; /* the rows' labels (the popup measures them) */
+    int nitems; /* the rows the asset has (RM_ROWS, RM_QUEUE_ROWS, RM_ALBUM_ROWS, RM_NEMUSIC_ROWS or RM_POPUP_ROWS) */
     int popup; /* bound by rowmenu_bind_popup: the rp_* widgets, a floating card under the navbar instead of the sheet */
-    signed char act[RM_ROWS]; /* what row i calls back with (rowmenu_open_rows; i itself for the Queue / pins sheets) */
+    signed char
+        act[RM_MAX_ROWS]; /* what row i calls back with (rowmenu_open_rows; i itself for the Queue / pins sheets) */
     void *fav_label,
         *fav_icon; /* the Favorite row's label and glyph: "Favorite" / "Undo Favorite" and the outline / filled star, set at every open */
     void *
@@ -70,7 +71,7 @@ struct rowmenu {
     rowmenu_queue_fn queue; /* the Queue page's sheet is open (three rows: RMQ_*), this is what its rows call */
     int alt; /* the sheet shows rows of rowmenu_open_rows (their acts in act[]); on the track sheet its words are put back at the next rowmenu_open_src */
     int queued; /* bound by rowmenu_bind_queue (three rows, the Queue page's) or rowmenu_bind_album (six rows) */
-    struct rowmenu_slot slot[RM_ROWS];
+    struct rowmenu_slot slot[RM_MAX_ROWS];
     /* A source's row (rowmenu_open_src): the third row is Download / Cancel Download / Remove Download in place of Add to Playlist, Favorite and its toast go through the source. */
     const lib_src_t *src; /* NULL: the stock library */
     void *dl_label, *dl_icon; /* the third row's label and glyph, set at every open */
@@ -92,6 +93,9 @@ int rowmenu_bind_queue(rowmenu_t *rm, void *win);
 
 /* The album long-press sheet's widgets: RM_ALBUM_ROWS (6) rows (tools/pod_ui.py row_menu(album=True)), opened with rowmenu_open_album or rowmenu_open_rows. */
 int rowmenu_bind_album(rowmenu_t *rm, void *win);
+
+/* A sheet's widgets with `rows` rows (1..RM_MAX_ROWS; the NetEase main window binds RM_NEMUSIC_ROWS, tools/pod_ui.py row_menu(net=True)), opened with rowmenu_open_rows. */
+int rowmenu_bind_rows(rowmenu_t *rm, void *win, int rows);
 
 /* The popup form (rp_scrim, rp_card, rp_item0..4, rp_hair0..1; tools/pod_ui.py popup_menu): an item's actions under a navbar "..." in the view-sort card's look, opened with rowmenu_open_rows
  * (the same groups and hairlines; the card fitted to the language at PL_CARD_RIGHT / PL_CARD_Y). 1 when its widgets are there. */
