@@ -4,7 +4,7 @@
 
 给现有网易云音乐（`docs/modules/netease.md`）补齐歌单操作：在设备上直接新建、管理、编辑、收藏/取消收藏网易云歌单，给歌单加歌、移出歌曲、手动调整曲序，而所有数据只走网易云 API 与现有网易云缓存，不写入本地 SQLite `playlist` 表、本地 Favorites、播放/听歌历史或首页固定。
 
-操作范围以网易云音乐 App 实际具备的歌单功能为准，只做 App 有且设备能承载的；能够映射到本地 m1+music 歌单交互的，沿用本地 Playlists / Songs 页的控件、卡片、键盘、选择/编辑模式、picker 与提示文案，保持手感一致。
+操作范围以网易云音乐 App 实际具备的歌单功能为准，只做 App 有且设备能承载的；能映射到本地 m1+music 歌单交互的，沿用本地 Playlists / Songs 页控件、卡片、键盘、选择/编辑模式、picker 与提示文案。
 
 ## 目标与非目标
 
@@ -22,11 +22,11 @@
 
 非目标（明确排除）：
 
-- **本地歌单专属功能**：Playlists 页的 Import/Export、Clean Up（缺失文件）、Pin Playlist / 首页固定、本地生成封面（`plcover`）、从本地媒体库添加歌曲、picker 的 Favorites 行。这些不是网易云 App 的歌单能力。
-- **App 有但设备/协议不承载的项**：改封面（NOS 三步上传需要 multipart/直传第三方存储，且设备没有相册；worker 目前只支持网易云表单 POST）、分享/复制链接（M1+ 无分享目标与剪贴板入口）、评论/动态、云盘、视频歌单、一起听。
-- **恢复歌单（回收站）**：安卓 App 的「恢复歌单」目前没有找到可验证的网易云 API 端点（仅 App 私有交互）；按「只走网易云 API」约束不实现，也不做本地替代，待确认可用端点后再补。
+- **本地歌单专属功能**：Playlists 页的 Import/Export、Clean Up（缺失文件）、Pin Playlist / 首页固定、本地生成封面（`plcover`）、从本地媒体库添加歌曲、picker 的 Favorites 行。
+- **App 有但设备/协议不承载的项**：改封面（NOS 三步上传需要 multipart/直传第三方存储，且设备没有相册；worker 只支持网易云表单 POST）、分享/复制链接（无分享目标与剪贴板）、评论/动态、云盘、视频歌单、一起听。
+- **恢复歌单（回收站）**：安卓 App 的「恢复歌单」未找到可验证的网易云 API 端点；按「只走网易云 API」约束不实现，也不做本地替代。
 - 不新增设置项或持久化文件；不改 `VERSION`、`test/golden.sha256`、`docs/history.md`；不改本地 Playlists/Songs/Albums 页与本地库逻辑。
-- 不做官方榜单、推荐、搜索等非自有歌单的编辑与删除；它们只能 Collect/Uncollect（若接口接受）或只读浏览。
+- 不做官方榜单、推荐、搜索等非自有歌单的编辑与删除；只能 Collect/Uncollect 或只读浏览。
 
 ## 约束
 
@@ -54,22 +54,7 @@
 - 收藏/取消收藏入口在歌单详情页卡片动作行与 Subscribed Playlists 管理模式（批量）；不新增歌单行长按菜单。取消收藏先确认（App 行为），收藏直接提交。
 - 删除批量只用作曲目/歌单单个删除接口顺序执行（不接返回 200 却不生效的批量 `playlist/remove`）；Subscribed 批量取消收藏同样逐个顺序调用 unsubscribe。
 - 自有歌单详情的 4 个卡片动作槽为 **Select / Edit / Edit Info / Sort**；**Delete Playlist** 作为 Edit Info 页末尾的红色动作行（确认后删除），与列表管理模式删除互为补充。
-- 「更改歌曲排序」的按字段/无音源置底通过同一条 `manipulate/tracks` `op=update` 完整曲序提交（客户端计算新顺序）实现；与手动拖拽一样要求完整同集快照 + 写后读回比对，不完整/超过 1000 首或读回不一致时拒绝并提示。现有 View & Sort 的 Title/Artist/Album 仍只是显示排序，不冒充云端重排。
-- 曲目排序使用官方客户端实证的 `manipulate/tracks` `op=update` 形式（数字 id 数组），并强制完整同集快照 + 写后读回比对。
-
-## App 功能与本设计对照
-
-| 网易云 App 歌单操作 | 本地 UI 参照 | 本设计 |
-|---|---|---|
-| 新建歌单（名称、公开/私密） | Playlists list-plus 动作卡 New Playlist + 键盘 | Created Playlists list-plus 卡 **New Playlist** → 键盘 → Public/Private 卡；picker 顶部 New Playlist 同样流程并在新建后自动加入所选歌曲 |
-| 删除歌单 | 详情/首页长按删除、选择模式 Delete | 自有歌单 Edit Info 页末尾 **Delete Playlist**（确认）；Created Playlists 管理模式多选后底部 Delete |
-| 管理歌单（排序 + 删除 / 取消收藏） | Playlists 选择模式 / Songs Edit 的 drag handle | Created Playlists list-plus 卡 **Manage Playlists**：勾选 + 底部 Delete，列表模式且默认排序下 handle 拖拽排序；Subscribed Playlists list-plus 卡 **Manage Playlists**：勾选 + 底部 Uncollect |
-| 编辑歌单信息（名称/简介/标签/隐私） | Songs 编辑模式改名 + 键盘；设置页行式菜单 | 自有歌单详情卡 **Edit Info** → `NP_PLAYLIST_INFO` 行式页面：Name/Description/Tags 用键盘，Privacy 用二选一卡；每项立即提交；末尾红色 Delete Playlist |
-| 收藏 / 取消收藏歌单 | Pin/Unpin 的单行动作卡样式 | 非自有歌单详情卡 **Collect** / **Uncollect**（取消先确认）；Subscribed 管理模式批量 Uncollect（确认）；成功后刷新订阅列表缓存 |
-| 添加歌曲 | 选择模式 Add to Playlist、picker New Playlist、Songs Edit `+` / 空歌单 Add Songs 行 | 歌曲行菜单与选择模式打开 picker（新增 New Playlist 行）；编辑模式 `+`/空歌单 Add Songs 打开搜索加歌页，点行直接加入并显示勾选 |
-| 从歌单移除歌曲 | 曲目行菜单 Remove from Playlist、选择模式删除、Edit Delete | 自有歌单曲目行菜单 **Remove from Playlist**；选择模式 Remove；编辑模式 Delete 批量确认 |
-| 更改歌曲排序（手动） | Songs Edit 拖拽 handle（`lift.c`） | 自有歌单编辑模式拖拽 handle；提交完整曲序并读回比对 |
-| 更改歌曲排序（按收藏时间 / 单曲名 / 专辑名 / 歌手名 / 无音源置底） | 设置页行式菜单 + 本人列表 rename 键盘 | 自有歌单详情卡 **Sort** → `NP_PLAYLIST_SORT` 行式页面：Manual Sort（关闭并进入 Edit）/ 收藏时间新→旧、旧→新 / 按单曲名 / 按专辑名 / 按歌手名 / 无音源歌曲置底；选择后计算完整新曲序并提交同一 `op=update` 曲序任务，读回一致才成功 |
+- 「更改歌曲排序」的按字段/无音源置底通过官方客户端实证的 `manipulate/tracks` `op=update` 数字 id 数组完整曲序提交（客户端计算新顺序）实现；与手动拖拽一样要求完整同集快照 + 写后读回比对，不完整/超过 1000 首或读回不一致时拒绝并提示。现有 View & Sort 的 Title/Artist/Album 仍只是显示排序，不冒充云端重排。
 
 ## 详细设计
 

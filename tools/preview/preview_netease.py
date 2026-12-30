@@ -8,7 +8,11 @@ with a long Chinese nickname and seven rows including Search between Artists and
 the 52 px artist rows), a filtered variant and a Russian long-translation variant, Hot Songs (VIP / TRIAL badges, a long clipped title, the 1000-track caption), the artist's Albums (release years), My Music L1 (Favorites first), the chart category page,
 a chart list (names, update frequencies and covers), a playlist's tracks, playlist and album Grid/List views with [... | Now Playing] and the small title ending at 214, the album Title A-Z list (section headers and rail), the shared view-sort card opened by "..." on playlists/albums (Grid/List + Default/Title/Tracks/Plays or Artist/Year), song lists (Select + Default/Title/Artist/Album) and album tracks (Select + Add to My Albums + the four sorts) with the ticked direction line, the Add to Playlist target picker (created playlists only, no sort card), song-list selection mode (26 px marks, marked-row tint, shifted rows, "2 Selected", Select All and the five-icon Download / Play Next / Play After / Add / Remove bar), the six-row song sheet (Play Now / Like | Play Next / Play After | Pause Download / Cancel Download with its two group hairlines),
 the Cached Songs artist list (sorting in the ... popup), the NetEase Settings page (Audio Quality and Cache) and the Audio
-Quality and NetEase Cache pickers in English and Chinese, the liked-row stars and Favorites list (no stars) plus Cached Songs tracks, and the Sign In window in SHOW_QR (white card, 4-module quiet zone), SCANNED, EXPIRED and BLOCKED.
+Quality and NetEase Cache pickers in English and Chinese, the liked-row stars and Favorites list (no stars) plus Cached Songs tracks, the playlist
+operation pages (the Created/Subscribed list action cards, Manage Playlists for Created and Subscribed, the playlist Edit mode with marks, handles and
+the Delete | + bar, Edit Playlist Info with its red Delete Playlist row, Change Song Sort, Add Songs search with its plus/check marks, the picker's
+New Playlist row, and the owned/non-owned playlist detail cards with four actions and the eight-row vs_glass8), and the Sign In window in SHOW_QR
+(white card, 4-module quiet zone), SCANNED, EXPIRED and BLOCKED.
 """
 import argparse, os, sys
 from PIL import Image, ImageDraw
@@ -301,9 +305,9 @@ def _charts(s):
     return im
 
 
-def _tracks(s, favorites=False):
+def _tracks(s, favorites=False, title=None):
     im = Image.new('RGBA', (W, H), (0, 0, 0, 255)); _navbar(s, im)
-    _title(s, im, tr(s, 'Favorites') if favorites else 'Chill Favorites')
+    _title(s, im, tr(s, 'Favorites') if favorites else (title or 'Chill Favorites'))
     for name, x, label, glyph in (('ne_play', O['SG_PILL_X0'], 'Play', 'sg_play'), ('ne_shuffle', O['SG_PILL_X1'], 'Shuffle', 'sg_shuffle')):
         PS.pill(s, im, x, NAV + O['SG_PILL_Y'], tr(s, label), s.img(glyph), w=O['SG_PILL_W'])
     tracks = [
@@ -423,10 +427,218 @@ def _view_sort_album_tracks(s):
 
 
 def _add_picker(s):
-    """The Add to Playlist target picker (patch/nepage.c NP_MY_CREATED with pick=1): the same grid of the account's
-    created playlists, without Favorites or subscribed lists and without the "..." sort card."""
-    rows = [(name, _track_sub(s, n), color) for name, n, color in PLAYLISTS_SAMPLE[:4]]
-    return _grid_page(s, 'Add to Playlist', rows, more=False)
+    """The Add to Playlist target picker (patch/nepage.c NP_MY_CREATED with pick=1): the local picker's list rows, the synthetic
+    New Playlist row 0 (dark rounded plus tile, no count, no chevron) above the created playlists, standalone Now Playing disc, no "..."."""
+    im = Image.new('RGBA', (W, H), (0, 0, 0, 255)); _navbar(s, im, search=True)
+    _title(s, im, tr(s, 'Add to Playlist'))
+    d = ImageDraw.Draw(im)
+    y = MENU_TOP
+    # the synthetic New Playlist row: np_paint_pick_plus' #2C2C2E tile with centred white plus, title alone at x 56
+    ax, ay = COVER_X, y + (TRACK - COVER) // 2
+    d.rounded_rectangle((ax, ay, ax + COVER - 1, ay + COVER - 1), radius=8, fill=(0x2C, 0x2C, 0x2E))
+    d.rectangle((ax + COVER // 2 - 8, ay + COVER // 2 - 1, ax + COVER // 2 + 7, ay + COVER // 2), fill=INK)
+    d.rectangle((ax + COVER // 2 - 1, ay + COVER // 2 - 8, ax + COVER // 2, ay + COVER // 2 + 7), fill=INK)
+    s.text(im, TEXT_X, y + (TRACK - TITLE_H) / 2 + TITLE_H / 2, tr(s, 'New Playlist'), 20, INK)
+    d.rectangle((TEXT_X, y + TRACK - 1, O['LIST_HAIR_END'], y + TRACK - 1), fill=HAIR)
+    for i, (name, n, color) in enumerate(PLAYLISTS_SAMPLE[:4]):
+        _row(s, im, y + (i + 1) * TRACK, TRACK, name, _track_sub(s, n), cover=color)
+    return im
+
+
+# ---- NetEase playlist operations (patch/nepage.c NP_*: list actions, Manage/Edit, Edit Info, Change Song Sort, Add Songs) ----
+CREATED_SAMPLE = (('Favorites', 118, 9, True), ('Road Trip', 12, 0, False), ('Late Night', 31, 1, False), ('Focus', 8, 2, False),
+                  ('Chill Mix', 5, 3, False), ('Morning', 14, 4, False))
+SUBSCRIBED_SAMPLE = (('Late Night', 31, 1), ('Focus', 8, 2), ('Chill Mix', 5, 3), ('Morning', 14, 4), ('日本語のプレイリスト', 8, 10))
+EDIT_TRACKS = (('Blue in Green', 'Miles Davis', 0), ('Night Drive (Live)', 'Midnight Ensemble', 3),
+               ('Kind of Blue', 'Miles Davis', 0), ('So What', 'Miles Davis', 0))
+
+
+def _nav(s, im, back='ah_nav_back', plus=False, more=False, np=True, selall=None, text=None, search=False):
+    """The NetEase navbar capsule: Back/×/✓ glass at x 7, optional list-plus at 168 and "..." at 214 (moremid when list-plus is
+    present), Now Playing at 260 (ah_nav_np on search/picker frames) or hidden, Select All pill and the small title."""
+    d = ImageDraw.Draw(im); d.rectangle((0, 0, W - 1, NAV - 1), fill=(0, 0, 0))
+    PS.glass(s, im, back, 7, 44)
+    if plus: PS.glass(s, im, 'pod_nav_listplus', O['NAV_CF_X'])
+    if more: PS.glass(s, im, 'pod_nav_moremid' if plus else 'pod_nav_more', O['NAV_VIEW_X'])
+    if np: PS.glass(s, im, 'ah_nav_np' if search else 'ah_nav_play', 260, 60)
+    if selall is not None: PS.selall(s, im, tr(s, selall))
+    if text is not None:
+        room = (O['SG_SELALL_X'] if selall is not None else O['NAV_VIEW_X']) - O['NAV_TITLE_X']
+        s.text(im, O['NAV_TITLE_X'], NAV // 2, PS.fit(s, text, PI.title_px(s.tree), room), PI.title_px(s.tree))
+
+
+def _handle_bmp():
+    g = Image.new('RGBA', (O['SG_HANDLE_PX'],) * 2, (0x8E, 0x8E, 0x93, 0))
+    g.putalpha(PI.M.handle_image().getchannel('A'))
+    return g
+
+
+def _playlist_row(s, im, y, name, sub, color, mark=None, handle=False, chevron=True):
+    """One playlist row under Manage/Edit: mark column at x 8 (skip when unmarkable), content shifted SG_SEL_COL, cover 40 px,
+    title/sub, hairline, then either the reorder handle at SG_HANDLE_CX or the chevron at LIST_CHEV_X."""
+    d = ImageDraw.Draw(im); sh = SEL_COL
+    if mark is True:
+        d.rectangle((0, y, W - 1, y + TRACK - 2), fill=(0x12, 0x12, 0x12))
+    if mark is not None:
+        im.alpha_composite(s.img('selected' if mark else 'unselect'), (MARK_X, y + (TRACK - MARK) // 2))
+    _cover(s, im, color, COVER_X + sh, y + (TRACK - COVER) // 2, COVER)
+    tx = TEXT_X + sh
+    right = O['SG_HANDLE_X'] if handle else O['LIST_CHEV_X'] - 10
+    d.rectangle((tx, y + TRACK - 1, O['LIST_HAIR_END'], y + TRACK - 1), fill=HAIR)
+    s.text(im, tx, y + TITLE_Y + TITLE_H / 2, s.clip(name, 20, right - tx), 20, INK)
+    if sub is not None: s.text(im, tx, y + SUB_Y + SUB_H / 2, s.clip(sub, 18, right - tx), 18, GREY)
+    if handle: im.alpha_composite(_handle_bmp(), (O['SG_HANDLE_CX'] - O['SG_HANDLE_PX'] // 2, y + (TRACK - 1 - O['SG_HANDLE_PX']) // 2))
+    elif chevron: im.alpha_composite(CHEV, (O['LIST_CHEV_X'], y + (TRACK - 16) // 2))
+
+
+def _manage_pill(s, im, label, on=True):
+    """The Manage bar's one centred glass pill (ne_manage_bar/ne_manage_act): 160 x 42 at the window's foot, dimmed while nothing is marked."""
+    w, h = 160, 42; x = (W - w) // 2; y = H - O['SG_BAR_H'] + (O['SG_BAR_H'] - h) // 2
+    im.alpha_composite(PI.M.glass_image(w, h, h // 2), (x, y))
+    s.text(im, x + w / 2, y + h / 2, tr(s, label), 17, INK if on else (0x59,) * 3, 'm')
+
+
+def _menu_row(s, im, y, title, sub, icon, red=False):
+    """One row of NP_PLAYLIST_INFO / NP_PLAYLIST_SORT: a 24 px glyph at x 16, the 20 px title and 18 px grey sub at x 56,
+    hairline from x 56 to LIST_HAIR_END and the chevron at LIST_CHEV_X (Delete Playlist's title is red)."""
+    d = ImageDraw.Draw(im)
+    ic = s.img(icon)
+    if ic.width != ICON or ic.height != ICON: ic = ic.resize((ICON, ICON), Image.LANCZOS)
+    im.alpha_composite(ic, (ICON_X, y + (TRACK - ICON) // 2))
+    tx = TEXT_X; right = O['LIST_CHEV_X'] - 10
+    d.rectangle((tx, y + TRACK - 1, O['LIST_HAIR_END'], y + TRACK - 1), fill=HAIR)
+    s.text(im, tx, y + TITLE_Y + TITLE_H / 2, s.clip(title, 20, right - tx), 20, (0xFF, 0x6B, 0x6B) if red else INK)
+    if sub: s.text(im, tx, y + SUB_Y + SUB_H / 2, s.clip(sub, 18, right - tx), 18, GREY)
+    im.alpha_composite(CHEV, (O['LIST_CHEV_X'], y + (TRACK - 16) // 2))
+
+
+def _created_list(s):
+    im = Image.new('RGBA', (W, H), (0, 0, 0, 255)); _nav(s, im, plus=True, more=True)
+    _title(s, im, tr(s, 'Created Playlists'))
+    for i, (name, n, color, _) in enumerate(CREATED_SAMPLE):
+        _playlist_row(s, im, MENU_TOP + i * TRACK, name, _track_sub(s, n), color)
+    return im
+
+
+def _list_action_card(s):
+    """The list-plus action card (NP_CARD_ACTIONS, vs_glass2): Created offers New Playlist and Manage Playlists; no ticks or sorts."""
+    rows = [('New Playlist', 'pod_ic_vsnew', False, None), ('Manage Playlists', 'pod_ic_vsmanage', False, None)]
+    return _card_open(s, _created_list(s), rows, 'vs_glass2', ())
+
+
+def _manage_page(s, created):
+    """Manage Playlists (patch/nepage.c np_manage_*): glass ×, "%d Selected", Select All, marked rows shifted SG_SEL_COL right with
+    their faint fill and 26 px marks; Created rows also carry the drag handle at SG_HANDLE_CX (Favorites stays unmarked), the
+    bottom glass pill reads Delete or Uncollect."""
+    im = Image.new('RGBA', (W, H), (0, 0, 0, 255))
+    _nav(s, im, back='ah_nav_close', selall='Select All', text=tr(s, '%d Selected').replace('%d', '2'))
+    _title(s, im, tr(s, 'Created Playlists' if created else 'Subscribed Playlists'))
+    if created:
+        marked = {1, 3}
+        for i, (name, n, color, liked) in enumerate(CREATED_SAMPLE):
+            _playlist_row(s, im, MENU_TOP + i * TRACK, name, _track_sub(s, n), color,
+                          mark=None if liked else i in marked, handle=not liked)
+    else:
+        marked = {1, 2}
+        for i, (name, n, color) in enumerate(SUBSCRIBED_SAMPLE):
+            _playlist_row(s, im, MENU_TOP + i * TRACK, name, _track_sub(s, n), color, mark=i in marked, handle=False)
+    _manage_pill(s, im, 'Delete' if created else 'Uncollect', bool(marked))
+    return im
+
+
+def _edit_info(s):
+    """Edit Playlist Info (NP_PLAYLIST_INFO): the large title, then Name / Description / Tags / Privacy / red Delete Playlist."""
+    im = Image.new('RGBA', (W, H), (0, 0, 0, 255)); _nav(s, im, more=False)
+    _title(s, im, tr(s, 'Edit Playlist Info'))
+    rows = ((tr(s, 'Name'), 'Road Trip', 'pod_ic_vsedit', False),
+            (tr(s, 'Description'), 'Night drive favourites', 'pod_ic_vseditinfo', False),
+            (tr(s, 'Tags'), 'jazz;chill', 'pod_ic_playlists', False),
+            (tr(s, 'Privacy'), tr(s, 'Public'), 'pod_ic_vssettings', False),
+            (tr(s, 'Delete Playlist'), '', 'pod_ic_vstrash', True))
+    for i, (title, sub, icon, red) in enumerate(rows):
+        _menu_row(s, im, MENU_TOP + i * TRACK, title, sub, icon, red)
+    return im
+
+
+def _sort_page(s):
+    """Change Song Sort (NP_PLAYLIST_SORT): Manual Sort, Added Newest/Oldest First, By Song Title/Album/Artist, Keep Unavailable Songs Last."""
+    im = Image.new('RGBA', (W, H), (0, 0, 0, 255)); _nav(s, im, more=False)
+    _title(s, im, tr(s, 'Change Song Sort'))
+    rows = (('Manual Sort', 'pod_ic_songs'), ('Added Newest First', 'pod_ic_recentadd'), ('Added Oldest First', 'pod_ic_recentadd'),
+            ('By Song Title', 'pod_ic_songs'), ('By Album', 'pod_ic_albums'), ('By Artist', 'pod_ic_artists'),
+            ('Keep Unavailable Songs Last', 'pod_ic_playlists'))
+    for i, (key, icon) in enumerate(rows):
+        _menu_row(s, im, MENU_TOP + i * TRACK, tr(s, key), '', icon)
+    return im
+
+
+def _track_row(s, im, y, title, sub, color, mark=None, handle=False, marker=None, shift=0, right=None):
+    d = ImageDraw.Draw(im)
+    if mark is True:
+        d.rectangle((0, y, W - 1, y + TRACK - 2), fill=(0x12, 0x12, 0x12))
+    if mark is not None:
+        im.alpha_composite(s.img('selected' if mark else 'unselect'), (MARK_X, y + (TRACK - MARK) // 2))
+    _cover(s, im, color, COVER_X + shift, y + (TRACK - COVER) // 2, COVER)
+    tx = TEXT_X + shift; right = right if right is not None else (O['SG_HANDLE_X'] if handle else O['RM_MORE_RIGHT'])
+    d.rectangle((tx, y + TRACK - 1, O['LIST_HAIR_END'], y + TRACK - 1), fill=HAIR)
+    s.text(im, tx, y + TITLE_Y + TITLE_H / 2, s.clip(title, 20, right - tx), 20, INK)
+    s.text(im, tx, y + SUB_Y + SUB_H / 2, s.clip(sub, 18, right - tx), 18, GREY)
+    if handle: im.alpha_composite(_handle_bmp(), (O['SG_HANDLE_CX'] - O['SG_HANDLE_PX'] // 2, y + (TRACK - 1 - O['SG_HANDLE_PX']) // 2))
+    if marker is not None:
+        mx = O['RM_MORE_RIGHT'] - O['RM_MORE_W'] + (O['RM_MORE_W'] - O['RM_DOTS_PX']) // 2
+        im.alpha_composite(marker, (mx, y + (TRACK - 1 - O['RM_DOTS_PX']) // 2))
+
+
+def _edit_mode(s):
+    """Owned playlist Edit mode (NP_PLAYLIST_TRACKS in np.edit_mode): glass ✓, "%d Selected", Select All, no pills or "..." / Now
+    Playing; marked rows with faint fill and marks, every track row's handle at SG_HANDLE_CX, and the Delete (red trash) | + bar."""
+    im = Image.new('RGBA', (W, H), (0, 0, 0, 255))
+    _nav(s, im, back='ah_nav_done', selall='Select All', text=tr(s, '%d Selected').replace('%d', '2'))
+    _title(s, im, 'Road Trip')
+    marked = {1, 3}
+    for i, (title, sub, color) in enumerate(EDIT_TRACKS):
+        _track_row(s, im, TRACK_TOP + i * TRACK, title, sub, color, mark=i in marked, handle=True, shift=SEL_COL)
+    f = PI.M.selbar_images(); slot = PI.M.SELBAR_SLOT
+    x = (W - slot * 2) // 2; y = H - BAR_H + (BAR_H - PI.M.GLASS_H) // 2
+    im.alpha_composite(f['sg_bar_edel'], (x, y)); im.alpha_composite(f['sg_bar_eplus'], (x + slot, y))
+    return im
+
+
+def _add_songs(s):
+    """Add Songs search (NP_SEARCH_RESULTS with add_pid): the check disc where Back was, the 201 px search field and clear button,
+    no title/chips/pills/Now Playing; rows start at the navbar with the 24 px circle-plus (not in the playlist) or grey
+    circle-check (already in it) at x 276, no "...", text ending at TRACK_TEXT_END."""
+    im = Image.new('RGBA', (W, H), (0, 0, 0, 255)); d = ImageDraw.Draw(im)
+    d.rectangle((0, 0, W - 1, NAV - 1), fill=(0, 0, 0))
+    PS.glass(s, im, 'ah_nav_done', 7, 44)
+    PS.round_rect(im, 59, 7, 201, 36, 18, PS.PILL_RGB)
+    im.alpha_composite(s.img('qk_mag'), (59 + 12, 7 + 10))
+    s.text(im, 59 + 36, 7 + 18, 'Blue', 18, INK)
+    im.alpha_composite(s.img('qk_clear'), (59 + 201 - 36 + 10, 7 + 10))
+    plus = s.img('sg_padd')
+    done = Image.new('RGBA', (O['RM_DOTS_PX'],) * 2, (0x8E, 0x8E, 0x93, 0))
+    done.putalpha(s.img('sg_pdone').getchannel('A'))
+    rows = (('Blue in Green', 'Miles Davis', 0, done), ('Night Drive', 'Midnight Ensemble', 3, plus),
+            ('Kind of Blue', 'Miles Davis', 0, done), ('So What', 'Miles Davis', 0, plus))
+    for i, (title, sub, color, mk) in enumerate(rows):
+        _track_row(s, im, NAV + i * TRACK, title, sub, color, marker=mk, right=TRACK_TEXT_END)
+    return im
+
+
+def _detail_card(s, collect=False):
+    """A playlist detail's "..." card: owned (Select, Edit, Edit Info, Sort + Default/Title/Tracks/Plays) uses the eight-row
+    vs_glass8; a non-owned playlist offers Select + Collect/Uncollect in vs_glass6. The action group's hairline sits above
+    the sorts."""
+    if collect:
+        rows = [('Select', 'pod_ic_vsselect', False, None), ('Collect', 'pod_ic_vscollect', False, None),
+                ('Default', None, False, None), ('Title', None, True, tr(s, 'A–Z')),
+                ('Tracks', None, False, None), ('Plays', None, False, None)]
+        return _card_open(s, _tracks(s, title='Chill Favorites'), rows, 'vs_glass6', (2,))
+    rows = [('Select', 'pod_ic_vsselect', False, None), ('Edit', 'pod_ic_vsedit', False, None),
+            ('Edit Info', 'pod_ic_vseditinfo', False, None), ('Sort', 'pod_ic_vssort', False, None),
+            ('Default', None, False, None), ('Title', None, True, tr(s, 'A–Z')),
+            ('Tracks', None, False, None), ('Plays', None, False, None)]
+    return _card_open(s, _tracks(s, title='Road Trip'), rows, 'vs_glass8', (4,))
 
 
 def _selection(s):
@@ -571,6 +783,15 @@ def main():
         ('netease-view-sort-card', _view_sort_playlists(s)),
         ('netease-songs-sort-card', _view_sort_songs(s)),
         ('netease-album-tracks-sort-card', _view_sort_album_tracks(s)),
+        ('netease-list-actions', _list_action_card(s)),
+        ('netease-manage-created', _manage_page(s, True)),
+        ('netease-manage-subscribed', _manage_page(s, False)),
+        ('netease-detail-card-owned', _detail_card(s)),
+        ('netease-detail-card-collect', _detail_card(s, collect=True)),
+        ('netease-edit-info', _edit_info(s)),
+        ('netease-sort-page', _sort_page(s)),
+        ('netease-playlist-edit', _edit_mode(s)),
+        ('netease-add-songs-search', _add_songs(s)),
         ('netease-add-playlist-picker', _add_picker(s)),
         ('netease-selection', _selection(s)),
         ('netease-row-sheet', _row_sheet(s)),
