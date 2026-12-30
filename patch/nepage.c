@@ -6993,7 +6993,8 @@ static void np_paint(void *canvas, int off) {
     int top = np_rows_top(kind), h = np_row_h(kind), n = np.rows.n, side = np_art_side(kind), ix = np_art_x(kind);
     int dn = np_display_n();
     int grid = np_is_grid_kind(kind), group = np_list_group(kind), addm = np_add_active();
-    int lift = np.lift.on != 0, lift_base = np.lift_base, lift_src = -1;
+    int lift = np.lift.on != 0, lift_base = np.lift_base;
+    int lift_src = lift ? lift_base + np.lift.on - 1 : -1;
     int x = NP_TEXT_X;
     if (kind == NP_ARTISTS) {
         np_paint_filter_row(canvas, 0, np.stack[np.depth].area, off);
@@ -7039,10 +7040,7 @@ static void np_paint(void *canvas, int off) {
             int vpos = r;
             if (lift && r >= lift_base) {
                 int li = r - lift_base;
-                if (li == np.lift.on - 1) {
-                    lift_src = r;
-                    continue;
-                }
+                if (li == np.lift.on - 1) continue; /* (its slot stays empty) */
                 vpos = lift_base + m1_lift_vrow(&np.lift, li);
             }
             int y = (group >= 0 ? az_row_y(&np.az, vpos) : top + vpos * h) - off, fresh = 0;
@@ -8115,12 +8113,10 @@ static void np_handle_rows(ne_result_t *r) {
             char pid[NE_ID];
             np_copy(pid, sizeof pid, np.stack[np.depth].id);
             np_detail_take(pid, &r->pl);
-            if (!np.sort_back_valid || r->rows.n >= np.sort_back.n) {
-                if (np.sort_back_valid) ne_rows_free(&np.sort_back);
-                np.sort_back = r->rows;
-                memset(&r->rows, 0, sizeof r->rows);
-                np.sort_back_valid = 1;
-            }
+            if (np.sort_back_valid) ne_rows_free(&np.sort_back);
+            np.sort_back = r->rows;
+            memset(&r->rows, 0, sizeof r->rows);
+            np.sort_back_valid = 1;
             np.error_key = 0;
             if (!np.detail.complete) pod_toast(TR("Playlist is too large"));
             np_sort_fill_rows();

@@ -1985,7 +1985,7 @@
 #define VS_WITH_SEARCH (1u << VS_SEARCH) /* the vs_bind mask bit that offers the Search row */
 #define VS_WITH_SELECT (1u << VS_SELECT) /* the vs_bind mask bit that offers the Select row */
 #define VS_WITH_VIEWS (((1u << VS_VIEWS) - 1) << VS_SORTS) /* the vs_bind mask bits that offer the two view rows (Grid, List; the Artists page's Show group Artists, Album Artists) */
-#define VS_GLASS_FMT "vs_glass%d" /* the glass of the card, one picture per row count (tools/mod_icons.py GLASS_VIEWSORT*: 1, 2, 3, 4, 6 and 7 rows); the asset's own is the seven-row vs_glass7 */
+#define VS_GLASS_FMT "vs_glass%d" /* the glass of the card, one picture per row count (tools/mod_icons.py GLASS_VIEWSORT*: 1, 2, 3, 4, 6, 7 and 8 rows); the asset's own is the seven-row vs_glass7 and the NetEase owned detail card uses the eight-row vs_glass8 */
 #define VS_ROW_H 50 /* = the bottom sheets' row (docs/modules/ui-rules.md) */
 #define VS_TICK_X 14 /* the tick column's left inset */
 #define VS_TICK_W 14 /* the tick (sg_tick), centred in the row */

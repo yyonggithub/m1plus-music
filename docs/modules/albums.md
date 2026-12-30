@@ -292,7 +292,7 @@ of its row count.
   0 must stay. `vs_offer(v, mask)` changes the mask later and repacks an open card. A row not
   offered is hidden and insensitive. The hairline under the first group sits under the last of it and
   hides when nothing follows.
-- Glass is height-specific (`VS_GLASS_FMT`: `vs_glass1`..`vs_glass7`, `mod_icons.GLASS_VIEWSORT*`);
+- Glass is height-specific (`VS_GLASS_FMT`: `vs_glass1`..`vs_glass8`, `mod_icons.GLASS_VIEWSORT*`);
   another height needs its own picture.
 - A page keeps its sort and direction (`vs_menu(on, sort, rev, list)`) and its handler reverses the
   ticked row. `vs_dated(v, mask)` picks which sort rows read Newest First / Oldest First (default

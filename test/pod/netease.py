@@ -12759,8 +12759,13 @@ def playlist_info_tests(ctx):
            and slot(m, 9) == (1, 'Sort', 'pod_ic_vssort')
            and 'Collect' not in [m.wtext.get(m.widgets[f'vs_label{i}']) for i in (6, 7, 8, 9)],
            f'the owned detail card offers Select, Edit, Edit Info, Sort and no Collect ({[slot(m, i) for i in range(6, 10)]})')
-    expect(m.props.get((m.widgets['vs_card'], 'style:normal:bg_image')) == 'vs_glass8',
-           'the owned detail card computes an eight-row glass')
+    import mod_icons
+    glass8 = asset_path('vs_glass8')
+    expect(m.props.get((m.widgets['vs_card'], 'style:normal:bg_image')) == 'vs_glass8'
+           and os.path.isfile(glass8) and os.path.isfile(os.path.join(mod_icons.PNG, 'vs_glass8.png'))
+           and same_pixels(open(glass8, 'rb').read(),
+                           mod_icons.glass_image(*mod_icons.GLASS_VIEWSORT8, fill=mod_icons.GLASS_SHEET_FILL)),
+           'the owned detail card computes an eight-row glass and the built asset has vs_glass8 from the generator')
     close_card(m)
     # liked playlist (from Created) shows only Select
     page_click(m, 'btn_return')
@@ -15229,7 +15234,8 @@ def playlist_sort_tests(ctx):
         m.setword(m.sv + O['SC_YOFF'], off & 0xffffffff)
         m.setword(m.view + 4, (-off) & 0xffffffff)
         e = m.alloc(0x30); m.u.mem_write(e, bytes(0x30))
-        m.setword(e, 0xff if name == 'EVT_POINTER_DOWN' else 0x103)
+        m.setword(e, {'EVT_POINTER_DOWN': 0xff, 'EVT_POINTER_MOVE': 0x101, 'EVT_POINTER_UP': 0x103,
+                      'EVT_POINTER_ABORT': 0x107}[name])
         m.setword(e + 8, 1000); m.setword(e + 0x18, x); m.setword(e + 0x1c, y)
         fn, ctx = m.bound[(m.view, O[name])]
         m.call(fn, a0=ctx, a1=e, count=80_000_000)
@@ -15282,8 +15288,8 @@ def playlist_sort_tests(ctx):
                            for p in m.fs),
                f'{label}: never calls local playlist/DB/page functions or writes local sort/playlist files')
 
-    def mark_fill_y(m):
-        _, _, _, fills = page_paint(m)
+    def mark_fill_y(m, off=0):
+        _, _, _, fills = page_paint(m, off)
         return sorted({f[2] for f in fills if f[0] == O['LIST_SEL_FILL']})
 
     # 1. Detail card Sort action and the Change Song Sort page rows; non-owned/liked expose no Sort
@@ -15400,6 +15406,18 @@ def playlist_sort_tests(ctx):
     drag(m, row_y(TOP_MENU, 0), row_y(TOP_MENU, 1))
     expect(not cfg.get('order_reqs'), 'Subscribed Manage never sends a playlist order')
 
+    # non-Default sort: no handles while sorted; entering Manage resets the sort to Default and unlocks handles
+    cfg = {}
+    cfg['created'] = [pl(9, 'Liked', special=5), pl(2, 'Zulu'), pl(1, 'Alpha')]
+    m = open_list(cfg, 'Created Playlists')
+    if not vis(m, 'vs_card')[0]: page_click(m, 'btn_more')
+    page_click(m, 'vs_item1')
+    expect(order_of(m, ('Zulu', 'Alpha')) == ['Alpha', 'Zulu'] and not handles(m),
+           f'a non-Default sorted Created list draws no drag handles ({order_of(m, ("Zulu", "Alpha"))})')
+    enter_manage(m)
+    expect(order_of(m, ('Zulu', 'Alpha')) == ['Zulu', 'Alpha'] and len(handles(m)) == 2,
+           'entering Manage resets a non-Default sort to Default and unlocks handles')
+
     # paging in Manage: remaining pages load sequentially; no handles while incomplete; full order payload after completion
     cfg = {}
     cfg['list_pages'] = {0: ([pl(i, f'P {i}') for i in range(1, 51)], True),
@@ -15450,6 +15468,24 @@ def playlist_sort_tests(ctx):
         page_click(m, 'vs_item7')
         return m
 
+    def edit_pending(n=4):
+        c = {}
+        c['created'] = [pl(1, 'Owned One')]
+        mk_detail(c, 1, 'Owned One', songs=[song(i, f'Song {i}') for i in range(1, n + 1)])
+        mm = edit_page(c)
+        page_tap(mm, row_y(TOP_TRACKS, 0), x=100)
+        drag(mm, row_y(TOP_TRACKS, 0), row_y(TOP_TRACKS, 2))
+        return c, mm
+
+    def manage_pending():
+        c = {}
+        c['created'] = [pl(9, 'Liked', special=5), pl(1, 'Created A'), pl(2, 'Created B'), pl(3, 'Created C')]
+        mm = open_list(c, 'Created Playlists')
+        enter_manage(mm)
+        page_tap(mm, row_y(TOP_MENU, 1))
+        drag(mm, row_y(TOP_MENU, 1), row_y(TOP_MENU, 2))
+        return c, mm
+
     for code in (200, 514, 518):
         cfg = {}
         cfg['created'] = [pl(1, 'Owned One')]
@@ -15494,6 +15530,7 @@ def playlist_sort_tests(ctx):
         expect(vis(m, 'ne_edit_bar') == (1, 1) and m.wtext.get(m.widgets['label_title']) == '1 Selected'
                and order_of(m, tuple(f'Song {i}' for i in range(1, 9)), off=120)
                == ['Song 1', 'Song 2', 'Song 3', 'Song 5', 'Song 6', 'Song 4', 'Song 7', 'Song 8']
+               and mark_fill_y(m, 120) == [TOP_TRACKS + 5 * ROW - 120]
                and m.props.get((m.sv, 'yoffset')) == 120
                and len(cfg.get('track_reqs', [])) == 1,
                f'code {code} succeeds only after the matching readback, keeping Edit/marks by id/scroll ({toasts(m)})')
@@ -15543,6 +15580,117 @@ def playlist_sort_tests(ctx):
            f'a write failure restores the old order/marks immediately with Try Again ({toasts(m)})')
     expect(step(m, want=0) == 0, 'a failed track order write is never resent')
     no_local(m, 'Edit drag write failure')
+
+    # a long drag with edge auto-scroll keeps painting the lifted row after its source row leaves the visible scan
+    cfg = {}
+    cfg['created'] = [pl(1, 'Owned One')]
+    mk_detail(cfg, 1, 'Owned One', songs=[song(i, f'Song {i}') for i in range(1, 13)])
+    m = edit_page(cfg)
+    ptr(m, 'EVT_POINTER_DOWN', HX, row_y(TOP_TRACKS, 0))
+    ptr(m, 'EVT_POINTER_MOVE', HX, 350)
+    expect(('timer_add', PSYMS['lf_on_edge'], O['SG_EDGE_MS']) in m.calls,
+           'a finger near the select bar arms edge auto-scroll during a long Edit drag')
+    for _ in range(60):
+        m.call(PSYMS['lf_on_edge'], count=9_000_000)
+    off = m.word(m.sv + O['SC_YOFF'])
+    float_y = 350 - ROW // 2
+    texts, styles, _, fills = page_paint(m, off)
+    expect(off >= TOP_TRACKS + 2 * ROW
+           and any(t == 'Song 1' and st == 'label_row_title' for (t, rc), st in zip(texts, styles))
+           and (O['SG_FLOAT_BG'], 0, float_y, 320, ROW - 1) in fills,
+           f'edge scroll moved row 0 off the visible scan and the lifted row still floats at the finger ({off}, {float_y}, {texts[:6]})')
+    ptr(m, 'EVT_POINTER_ABORT', HX, 350)
+    no_local(m, 'Edit long drag float paint')
+
+    # pending order cancellation: Back rolls back and drops the request; auth/kill-switch/timeout cancel without resend
+    cfg, m = manage_pending()
+    expect(step(m) == 1 and order_of(m, ('Created A', 'Created B', 'Created C')) == ['Created B', 'Created A', 'Created C']
+           and mark_fill_y(m) == [TOP_MENU + 2 * ROW],
+           'the Manage order request runs with the optimistic order/mark before Back')
+    page_click(m, 'btn_return')
+    page_tick(m)
+    expect(vis(m, 'ne_manage_bar') == (0, 0) and vis(m, 'btn_listplus') == (1, 1)
+           and order_of(m, ('Created A', 'Created B', 'Created C')) == ['Created A', 'Created B', 'Created C']
+           and "Can't reorder playlist" not in toasts(m) and 'Try Again' not in toasts(m)
+           and len(cfg.get('order_reqs', [])) == 1 and step(m, want=0) == 0,
+           f'Back with a pending Manage order rolls back, leaves Manage and drops the result ({toasts(m)})')
+    no_local(m, 'Manage pending Back')
+
+    cfg, m = edit_pending()
+    expect(step(m) == 1 and order_of(m, tuple(f'Song {i}' for i in range(1, 5))) == ['Song 2', 'Song 3', 'Song 1', 'Song 4']
+           and mark_fill_y(m) == [TOP_TRACKS + 2 * ROW],
+           'the Edit order request runs with the optimistic order/mark before Back')
+    page_click(m, 'btn_return')
+    page_tick(m)
+    expect(vis(m, 'ne_edit_bar') == (0, 0) and not handles(m)
+           and order_of(m, tuple(f'Song {i}' for i in range(1, 5))) == ['Song 1', 'Song 2', 'Song 3', 'Song 4']
+           and 'Try Again' not in toasts(m)
+           and len(cfg.get('track_reqs', [])) == 1 and step(m, want=0) == 0,
+           f'Back with a pending Edit order rolls back, leaves Edit and drops the result ({toasts(m)})')
+    no_local(m, 'Edit pending Back')
+
+    for kind in ('manage', 'edit'):
+        cfg, m = manage_pending() if kind == 'manage' else edit_pending()
+        names = ('Created A', 'Created B', 'Created C') if kind == 'manage' else tuple(f'Song {i}' for i in range(1, 5))
+        before = ['Created B', 'Created A', 'Created C'] if kind == 'manage' else ['Song 2', 'Song 3', 'Song 1', 'Song 4']
+        reqs = 'order_reqs' if kind == 'manage' else 'track_reqs'
+        expect(step(m) == 1 and order_of(m, names) == before, f'{kind} order is pending before the auth reset')
+        g = m.call(PSYMS['ne_auth_gen'], count=100000) + 1
+        m.fs[NE_IMPORT] = b'Cookie: MUSIC_U=order-reset; __csrf=ic\r\n'
+        m.call(PSYMS['ne_api_import'], a0=g, count=2_000_000)
+        expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, f'{kind} auth import job runs')
+        page_tick(m); page_tick(m)
+        for _ in range(4):
+            if not m.call(PSYMS['ne_api_step'], count=200_000_000): break
+            page_tick(m)
+        expect(vis(m, 'ne_manage_bar') == (0, 0) and vis(m, 'ne_edit_bar') == (0, 0)
+               and len(cfg.get(reqs, [])) == 1
+               and 'Try Again' not in toasts(m) and "Can't reorder playlist" not in toasts(m),
+               f'{kind}: an auth reset drops the pending order without toasting or resending ({toasts(m)})')
+        no_local(m, f'pending order auth reset {kind}')
+
+    for kind in ('manage', 'edit'):
+        cfg, m = manage_pending() if kind == 'manage' else edit_pending()
+        names = ('Created A', 'Created B', 'Created C') if kind == 'manage' else tuple(f'Song {i}' for i in range(1, 5))
+        before = ['Created B', 'Created A', 'Created C'] if kind == 'manage' else ['Song 2', 'Song 3', 'Song 1', 'Song 4']
+        reqs = 'order_reqs' if kind == 'manage' else 'track_reqs'
+        expect(step(m) == 1 and order_of(m, names) == before, f'{kind} order request runs before the kill switch')
+        want_toast = "Can't reorder playlist" if kind == 'manage' else 'Try Again'
+        bar = 'ne_manage_bar' if kind == 'manage' else 'ne_edit_bar'
+        mark_y = TOP_MENU + ROW if kind == 'manage' else TOP_TRACKS
+        base_t = len(toasts(m))
+        m.present.add('/mnt/mmc/m1plus-off')
+        page_tick(m)
+        expect(toasts(m)[base_t:] == [want_toast] and vis(m, bar) == (1, 1)
+               and order_of(m, names) == list(names) and mark_fill_y(m) == [mark_y]
+               and len(cfg.get(reqs, [])) == 1,
+               f'{kind}: the kill switch rolls back the pending order, toasts {want_toast!r} and keeps the mode ({toasts(m)[base_t:]})')
+        m.present.discard('/mnt/mmc/m1plus-off')
+        page_tick(m)
+        expect(len(cfg.get(reqs, [])) == 1 and not toasts(m) and step(m, want=0) == 0,
+               f'{kind}: an interrupted order is dropped and never resent after the kill switch clears ({toasts(m)})')
+        no_local(m, f'pending order kill switch {kind}')
+
+    for kind in ('manage', 'edit'):
+        cfg, m = manage_pending() if kind == 'manage' else edit_pending()
+        names = ('Created A', 'Created B', 'Created C') if kind == 'manage' else tuple(f'Song {i}' for i in range(1, 5))
+        before = ['Created B', 'Created A', 'Created C'] if kind == 'manage' else ['Song 2', 'Song 3', 'Song 1', 'Song 4']
+        reqs = 'order_reqs' if kind == 'manage' else 'track_reqs'
+        want_toast = "Can't reorder playlist" if kind == 'manage' else 'Try Again'
+        bar = 'ne_manage_bar' if kind == 'manage' else 'ne_edit_bar'
+        mark_y = TOP_MENU + ROW if kind == 'manage' else TOP_TRACKS
+        base_t = len(toasts(m))
+        expect(order_of(m, names) == before, f'{kind} drag is optimistic before the timeout')
+        m.clock += 15001
+        page_tick(m)
+        expect(toasts(m)[base_t:] == [want_toast] and vis(m, bar) == (1, 1)
+               and order_of(m, names) == list(names) and mark_fill_y(m) == [mark_y]
+               and not cfg.get(reqs) and step(m, want=0) == 0,
+               f'{kind}: a pending order timeout rolls back with {want_toast!r} and sends no request ({toasts(m)[base_t:]})')
+        page_tick(m)
+        expect(not cfg.get(reqs) and not toasts(m),
+               f'{kind}: a timed-out order is never resent ({toasts(m)})')
+        no_local(m, f'pending order timeout {kind}')
 
     # incomplete fresh snapshot and missing/stale detail: no handles, Playlist is too large; stale detail forces Loading/retry
     cfg = {}
