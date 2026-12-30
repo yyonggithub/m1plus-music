@@ -17,12 +17,13 @@
 #include "neaudio.h"
 int ne_cards_open(int kind);
 
-typedef struct { short start, len; } pw_line_t;
+typedef struct {
+    short start, len;
+} pw_line_t;
 void *m1_lift_sv __attribute__((section(".scratch")));
 static int pod_seg2(int px, int py, int ax, int ay, int bx, int by);
 static void pod_fill_row(void *canvas, int view_h, int x, int y, int w, unsigned c);
 static void sm_count(m1_sel_t *s);
-
 
 /* line wrapping (pcwrap.c) */
 #define PW_ELLIPSIS 0x2026u
@@ -98,9 +99,7 @@ int pw_wrap(unsigned *s, int n, const unsigned short *adv, int room, int maxl, i
     return l;
 }
 
-
 static const char *const pill_key[5] = {"normal:", "pressed:", "over:", "focused:", "disable:"};
-
 
 __attribute__((noinline)) void m1_scrim(void *scrim, int on) {
     if (!scrim) return;
@@ -108,16 +107,13 @@ __attribute__((noinline)) void m1_scrim(void *scrim, int on) {
     m1_bar_scrim(on ? widget_get_window(scrim) : (void *)0, scrim, on);
 }
 
-
 int m1_title_gone(int off, int head) { return off >= (head ? head : SG_COLLAPSE); }
-
 
 void m1_title_set(void *w, int *cur, int on) {
     if (on == *cur) return;
     *cur = on;
     if (w) widget_set_visible(w, on, 0);
 }
-
 
 int m1_text_wn(void *w, int dots, const char *s, unsigned n) {
     char b[M1_FIT_TAIL + 4];
@@ -132,7 +128,6 @@ int m1_text_wn(void *w, int dots, const char *s, unsigned n) {
     return m1_text_w(w, wide);
 }
 
-
 unsigned m1_utf8_mid(const char *v, unsigned lo, unsigned hi) {
     unsigned m = (lo + hi) / 2;
     while (m < hi && m1_utf8_cont(v, m)) ++m;
@@ -142,7 +137,6 @@ unsigned m1_utf8_mid(const char *v, unsigned lo, unsigned hi) {
     }
     return m;
 }
-
 
 void m1_fit(void *w, const char *v, int room) {
     char l[M1_FIT_TAIL + 8];
@@ -168,7 +162,6 @@ void m1_fit(void *w, const char *v, int room) {
     l[lo + 3] = 0;
     widget_set_text_utf8(w, l);
 }
-
 
 int m1_wrap2(void *w1, void *w2, const char *v, int room) {
     char l[M1_FIT_TAIL + 8];
@@ -207,15 +200,12 @@ int m1_wrap2(void *w1, void *w2, const char *v, int room) {
     return 1;
 }
 
-
 void m1_tap_at(m1_tap_t *t, void *e) { t->x = *(int *)((char *)e + PE_X), t->y = *(int *)((char *)e + PE_Y); }
-
 
 int m1_tap_near(const m1_tap_t *t, void *e) {
     return m1_abs(*(int *)((char *)e + PE_X) - t->x) < SC_DRAG_PX &&
            m1_abs(*(int *)((char *)e + PE_Y) - t->y) < SC_DRAG_PX;
 }
-
 
 void m1_pill_styles(void *btn, int pw, int ph, int glyph, int gap, int tw) {
     static const char *const prop[5] = {"margin_left", "icon_at", "margin_right", "spacer", "text_align_h"};
@@ -237,7 +227,6 @@ void m1_pill_styles(void *btn, int pw, int ph, int glyph, int gap, int tw) {
         }
     }
 }
-
 
 void m1_centre_pill(void *btn, int pw) {
     const unsigned *text = widget_get_text(btn);
@@ -264,7 +253,6 @@ void m1_centre_pill(void *btn, int pw) {
     m1_pill_styles(btn, pw, SG_PILL_H, SG_PILL_GLYPH, SG_PILL_GAP, tw);
 }
 
-
 int m1_make_marks(void *win, void *mark[2]) {
     mark[0] = m1_make_mark(win, "unselect");
     mark[1] = m1_make_mark(win, "selected");
@@ -274,7 +262,6 @@ int m1_make_marks(void *win, void *mark[2]) {
     mark[0] = mark[1] = (void *)0;
     return 0;
 }
-
 
 void *m1_make_chevron(void) {
     unsigned *px;
@@ -301,7 +288,6 @@ void *m1_make_chevron(void) {
     bitmap_unlock_buffer(b);
     return b;
 }
-
 
 void m1_capsule(void *canvas, int view_h, int x, int y, int w, int h, int r, unsigned c) {
     int i, top, bottom;
@@ -336,7 +322,6 @@ void m1_capsule(void *canvas, int view_h, int x, int y, int w, int h, int r, uns
     }
 }
 
-
 static int pod_seg2(int px, int py, int ax, int ay, int bx,
                     int by) { /* the squared distance of (px, py) to the segment a-b */
     int dx = bx - ax, dy = by - ay, n = (px - ax) * dx + (py - ay) * dy, d = dx * dx + dy * dy, cx, cy, cr;
@@ -351,19 +336,16 @@ static int pod_seg2(int px, int py, int ax, int ay, int bx,
     return cx * cx + cy * cy;
 }
 
-
 static void pod_fill_row(void *canvas, int view_h, int x, int y, int w, unsigned c) {
     if (w <= 0 || y < 0 || y >= view_h) return;
     ui_fill_color(canvas, c);
     canvas_fill_rect(canvas, x, y, w, 1);
 }
 
-
 static int grid_width(void *canvas, const unsigned *s, unsigned n) {
     float w = canvas_measure_text(canvas, s, n);
     return (int)(w + 0.999f);
 }
-
 
 static int grid_fit(void *canvas, unsigned *s, int maxw) {
     unsigned len = 0, lo, hi;
@@ -386,20 +368,17 @@ static int grid_fit(void *canvas, unsigned *s, int maxw) {
     return (int)len;
 }
 
-
 static void grid_wide(unsigned *dst, const char *s) {
     unsigned n = 0;
     while (s[n] && n < 255) n++;
     tk_utf8_to_utf16_ex(s, n, dst, GRID_TEXT);
 }
 
-
 void grid_set(grid_tile_t *t, const char *album, const char *artist, unsigned ckey) {
     t->ckey = ckey;
     grid_wide(t->title, album);
     grid_wide(t->artist, artist);
 }
-
 
 static void grid_name_at(void *canvas, grid_t *g, unsigned *s, int n, int x, int y, int view_h) {
     unsigned tmp[2], e[2];
@@ -422,7 +401,6 @@ static void grid_name_at(void *canvas, grid_t *g, unsigned *s, int n, int x, int
     }
 }
 
-
 void grid_wall_name(void *canvas, grid_t *g, const grid_tile_t *t, int x, int y) {
     unsigned s[GRID_TEXT];
     int n;
@@ -432,7 +410,6 @@ void grid_wall_name(void *canvas, grid_t *g, const grid_tile_t *t, int x, int y)
     }
     if (n) grid_name_at(canvas, g, s, n, x, y, 0);
 }
-
 
 void grid_plc_name(void *canvas, grid_t *g, const grid_tile_t *t, const char *name, int x, int y, int view_h) {
     unsigned s[64];
@@ -444,18 +421,13 @@ void grid_plc_name(void *canvas, grid_t *g, const grid_tile_t *t, const char *na
     grid_name_at(canvas, g, s, n, x, y, view_h);
 }
 
-
 int grid_cell_x(int i) { return GRID_MARGIN + i % GRID_COLS * GRID_COL_PITCH; }
-
 
 int grid_cell_y(int i, int origin_y) { return origin_y + i / GRID_COLS * GRID_PITCH; }
 
-
 int grid_x(const grid_t *g, int i) { return g->margin + i % g->cols * g->colp; }
 
-
 int grid_y(const grid_t *g, int i, int origin_y) { return origin_y + i / g->cols * g->pitch; }
-
 
 int grid_hit(const grid_t *g, int x, int y, int origin_y, int count) {
     int cy = y - origin_y, cx = x - g->margin, row, col, a;
@@ -466,7 +438,6 @@ int grid_hit(const grid_t *g, int x, int y, int origin_y, int count) {
     return a < count ? a : -1;
 }
 
-
 int grid_cell_at(int x, int y, int origin_y, int count) {
     int cy = y - origin_y, cx = x - GRID_MARGIN, row, col, a;
     if (cy < 0 || cx < 0) return -1;
@@ -475,7 +446,6 @@ int grid_cell_at(int x, int y, int origin_y, int count) {
     a = row * GRID_COLS + col;
     return a < count ? a : -1;
 }
-
 
 void grid_text(void *canvas, grid_tile_t *t, int pass, int x, int y, int w, int h, int view_h) {
     unsigned *s = pass ? t->artist : t->title;
@@ -486,7 +456,6 @@ void grid_text(void *canvas, grid_tile_t *t, int pass, int x, int y, int w, int 
     if (*len && (view_h <= 0 || (y >= 0 && y + h <= view_h))) canvas_draw_text_in_rect(canvas, s, (unsigned)*len, rect);
 }
 
-
 void grid_blit_from(void *canvas, void *bmp, int sx, int sy, int w, int h, int x, int y, int view_h) {
     int top = y < 0 ? -y : 0, bottom = view_h > 0 && y + h > view_h ? view_h - y : h;
     int src[4], dst[4];
@@ -496,7 +465,6 @@ void grid_blit_from(void *canvas, void *bmp, int sx, int sy, int w, int h, int x
     canvas_draw_image(canvas, bmp, src, dst);
 }
 
-
 void grid_mark_draw(void *canvas, void *bmp, int x, int top, int view_h) {
     int src[4], dst[4];
     if (top < 0 || top + SG_MARK > view_h) return;
@@ -504,7 +472,6 @@ void grid_mark_draw(void *canvas, void *bmp, int x, int top, int view_h) {
     dst[0] = x, dst[1] = top, dst[2] = dst[3] = SG_MARK;
     canvas_draw_image(canvas, bmp, src, dst);
 }
-
 
 void grid_blit(void *canvas, grid_t *g, grid_tile_t *t, int x, int y, int view_h) {
     void *bmp = t->art == 1 ? t->bmp : g->placeholder;
@@ -521,7 +488,6 @@ void grid_blit(void *canvas, grid_t *g, grid_tile_t *t, int x, int y, int view_h
         canvas_draw_image(canvas, g->spin[g->spin_n & 7], src, dst);
     }
 }
-
 
 void grid_paint_base(void *canvas, grid_t *g, int first, int last, int base, int origin_y, int view_h,
                      grid_tile_t *(*tile_of)(void *, int), void *ctx) {
@@ -544,12 +510,10 @@ void grid_paint_base(void *canvas, grid_t *g, int first, int last, int base, int
     }
 }
 
-
 void grid_paint(void *canvas, grid_t *g, int first, int last, int origin_y, int view_h,
                 grid_tile_t *(*tile_of)(void *, int), void *ctx) {
     grid_paint_base(canvas, g, first, last, 0, origin_y, view_h, tile_of, ctx);
 }
-
 
 int grid_moving(void *sv) {
     void *wa;
@@ -558,7 +522,6 @@ int grid_moving(void *sv) {
     wa = *(void **)((char *)sv + SC_WA);
     return wa && *(int *)((char *)wa + SC_AN_STATE) == SC_AN_RUNNING && *(void **)((char *)wa + SC_AN_WIDGET) == sv;
 }
-
 
 /* azlist AWTK furniture */
 #define AZ_TEXT 48 /* wide characters of a named header or its text button, the NUL included */
@@ -572,9 +535,6 @@ int grid_moving(void *sv) {
 #if SG_MAX_SEC < SG_RANKS
 #error a section per rank does not fit
 #endif
-
-
-
 
 int az_bind(az_t *az, void *win) {
     az->st_hdr = widget_lookup(win, "label_hdr", 1);
@@ -607,7 +567,6 @@ void az_bind_rail(az_t *az, int (*on)(void *, void *), int (*paint)(void *, void
  * Unknown section none; an entry jumps to its first section. More entries than SG_RAIL_ITEMS (only years before 1900 in more than eight centuries make it) leave the surplus ones to the
  * last entry. More runs than SG_MAX_SEC (128 distinct years): a plain list. */
 
-
 /* The Albums grid's sections in the Year order: the same albums (year[i], 0 = none, last) grouped by az_year_key (a decade from 1900, a century before, the Unknown ones last), each section starting a
  * new grid row of per albums. az counts grid rows (count; sec_start[s] is section s's first row, sec_year[s] its key, years 2: the headers read "2020s"), start[s] is its first album (SG_MAX_SEC entries).
  * Rows are az->row apart (the caller's). More sections than SG_MAX_SEC (not reachable with the keys' 23 values): none, a plain grid. */
@@ -636,11 +595,8 @@ int az_rail_on(const az_t *az) { return az->nsec > 0 && !az->norail && (!az->yea
  * both on unless the file says "0". A toggle saves first and changes only when the save worked: the new state, or -1.
  */
 
-
-
 int az_inset(const az_t *az) { return az_rail_on(az) ? SG_RAIL_INSET : 0; }
 int az_end(const az_t *az) { return LIST_HAIR_END - az_inset(az); }
-
 
 /* ---------------------------------------------------------------------------
  * Geometry. The rows (and the headers, with sections) start at az->top; section s's header is at az_hdr_y(s), its rows follow.
@@ -1094,7 +1050,6 @@ int az_fit_room(void *w, const char *text, int room) {
     return 1;
 }
 
-
 /* selmode AWTK chrome */
 static int sm_can(const m1_sel_t *s, int i) { return !s->can || s->can(s->ctx, i); }
 static void sm_count(m1_sel_t *s) {
@@ -1103,7 +1058,6 @@ static void sm_count(m1_sel_t *s) {
     for (i = 0; i < s->count; ++i)
         if (sm_can(s, (int)i)) ++s->nmark;
 }
-
 
 int m1_sel_init(m1_sel_t *s, void *win, void *back, void *title, void *btn_selall, void *bar, void *pill0, void *pill1,
                 int (*can)(void *ctx, int i), void *ctx) {
@@ -1114,7 +1068,6 @@ int m1_sel_init(m1_sel_t *s, void *win, void *back, void *title, void *btn_selal
     return m1_make_marks(win, s->mark);
 }
 
-
 int m1_sel_bind(m1_sel_t *s, unsigned char *bits, unsigned count) {
     if (s->own) free(s->bits);
     s->bits = bits, s->own = 0, s->count = count;
@@ -1123,12 +1076,10 @@ int m1_sel_bind(m1_sel_t *s, unsigned char *bits, unsigned count) {
     return bits != (unsigned char *)0;
 }
 
-
 void m1_sel_clear(m1_sel_t *s) {
     if (s->bits) memset(s->bits, 0, (s->count + 7) / 8);
     s->nsel = 0;
 }
-
 
 void m1_selall_fit(void *btn) {
     const unsigned *t = widget_get_text(btn);
@@ -1136,7 +1087,6 @@ void m1_selall_fit(void *btn) {
     widget_move(btn, SG_SELALL_R - w, SG_SELALL_Y);
     widget_resize(btn, w, SG_SELALL_H);
 }
-
 
 void m1_sel_head(m1_sel_t *s) {
     char buf[64];
@@ -1156,7 +1106,6 @@ void m1_sel_head(m1_sel_t *s) {
         }
 }
 
-
 void m1_sel_enter(m1_sel_t *s, int on, int off_end) {
     s->on = on;
     m1_sel_clear(s);
@@ -1166,7 +1115,6 @@ void m1_sel_enter(m1_sel_t *s, int on, int off_end) {
     grid_title_end(s->title, on ? SG_SELALL_X : off_end);
     m1_sel_head(s);
 }
-
 
 void m1_sel_paint(const m1_sel_t *s, void *canvas, int i, int y, int rh, int w, int mark_x, int view_h) {
     if (!s->on || !s->mark[0] || !sm_can(s, i)) return;
@@ -1217,8 +1165,10 @@ static void ne_pick_refresh(void *win, int kind) {
     int i, n = kind == 1 ? 6 : 2, sel;
     char name[16];
     for (i = 0; i < n; ++i) {
-        if (kind == 1) sel = ne_quality_get() == i;
-        else sel = ne_cache_mode() == (i == 0 ? 1 : 0);
+        if (kind == 1)
+            sel = ne_quality_get() == i;
+        else
+            sel = ne_cache_mode() == (i == 0 ? 1 : 0);
         snprintf(name, sizeof name, "pod_check%d", i);
         {
             void *w = widget_lookup(win, name, 1);
