@@ -2175,6 +2175,19 @@ NE_ICON_NAMES = ('pod_ic_netease', 'pod_ic_lsstats', 'pod_ic_artists', 'pod_ic_p
                  'pod_ic_recentadd', 'pod_ic_rd_browser', 'pod_ic_recent', 'pod_ic_albums', 'pod_ic_songs', 'pod_ic_vssettings', 'pod_ic_folders')
 
 
+_HANDLE_IMAGE = None
+
+
+def _install_handle(m):
+    global _HANDLE_IMAGE
+    if _HANDLE_IMAGE is None:
+        import mod_icons
+        px = O['SG_HANDLE_PX']
+        cov = mod_icons.handle_image().getchannel('A').tobytes()
+        _HANDLE_IMAGE = (px, px, b''.join(struct.pack('<4B', c, c, c, 255) for c in cov))
+    m.images['sg_handle'] = _HANDLE_IMAGE
+
+
 def page_m(answers=None, logged=False):
     m = PageMachine()
     m.wall = 1800000000
@@ -2188,6 +2201,7 @@ def page_m(answers=None, logged=False):
     for n in NE_ICON_NAMES: m.images[n] = (24, 24, bytes((0xee, 0xee, 0xee, 255)) * (24 * 24))
     for n in ('qk_mag', 'qk_clear'): m.images[n] = (16, 16, bytes((0xaa, 0xaa, 0xaa, 255)) * (16 * 16))
     m.images['se_close'] = (36, 36, bytes((0xbb, 0xbb, 0xbb, 255)) * (36 * 36))
+    _install_handle(m)
     for n in PAGE_NAMES:
         w = m.alloc(0x180); m.u.mem_write(w, bytes(0x180)); m.widgets[n] = w   # (scroll_view and view structs are larger than 0x80: the view's y must not overlap the scroll_view)
     m.view, m.sv = m.widgets['nemusic_view'], m.widgets['nemusic_scrollview']
@@ -12742,11 +12756,11 @@ def playlist_info_tests(ctx):
     expect(slot(m, 6) == (1, 'Select', 'pod_ic_vsselect')
            and slot(m, 7) == (1, 'Edit', 'pod_ic_vsedit')
            and slot(m, 8) == (1, 'Edit Info', 'pod_ic_vseditinfo')
-           and vis(m, 'vs_item9') == (0, 0)
+           and slot(m, 9) == (1, 'Sort', 'pod_ic_vssort')
            and 'Collect' not in [m.wtext.get(m.widgets[f'vs_label{i}']) for i in (6, 7, 8, 9)],
-           f'the owned detail card offers Select, Edit, Edit Info and no Collect ({[slot(m, i) for i in range(6, 10)]})')
-    expect(m.props.get((m.widgets['vs_card'], 'style:normal:bg_image')) == 'vs_glass7',
-           'the owned detail card computes a seven-row glass')
+           f'the owned detail card offers Select, Edit, Edit Info, Sort and no Collect ({[slot(m, i) for i in range(6, 10)]})')
+    expect(m.props.get((m.widgets['vs_card'], 'style:normal:bg_image')) == 'vs_glass8',
+           'the owned detail card computes an eight-row glass')
     close_card(m)
     # liked playlist (from Created) shows only Select
     page_click(m, 'btn_return')
@@ -14424,9 +14438,10 @@ def playlist_manage_tests(ctx):
         expect(cfg.get('detail_reqs') == ['555'], f'detail requested for the new id ({cfg.get("detail_reqs")})')
     page_tick(m)
     expect(m.wtext.get(m.widgets['label_title']) == 'Road Trip' and m.wtext.get(m.widgets['nemusic_title']) == 'Road Trip'
-           and m.wtext.get(m.widgets['label_status']) == 'No Results' and vis(m, 'label_status')[0] == 1
+           and 'Add Songs' in paint_text(m) and not (vis(m, 'label_status')[0] == 1
+                                                     and m.wtext.get(m.widgets['label_status']) == 'No Results')
            and len(cfg.get('create_reqs', [])) == 1,
-           'the new empty playlist page shows its title and No Results')
+           'the new empty owned playlist page shows its title and Add Songs row, not No Results')
     expect(not any(os.path.exists(p) for p in cache_before) and _list_file(search_key) not in m.fs,
            'create success invalidates the Created Playlists and Search Playlists caches (refreshed when returning)')
     page_click(m, 'btn_return')
@@ -15018,6 +15033,771 @@ def playlist_manage_tests(ctx):
     page_tick(m)
     expect(len(cfg.get('create_reqs', [])) == 1 and m.wtext.get(m.widgets['label_status']) == "Can't connect",
            'a failed list refresh after create also keeps the accepted state and one create request')
+
+
+def playlist_sort_tests(ctx):
+    """Playlist list/track drag reordering and the Change Song Sort page (patch/nepage.c, patch/lift.c): handles/gating, optimistic order, full-order jobs, readback confirmation, rollback and client-side sorts."""
+    expect = ctx.expect
+    ROW = O['LIST_ROW_H']
+    TOP_MENU = 60
+    TOP_TRACKS = O['SG_TOP']
+    HX, HPX = O['SG_HANDLE_CX'], O['SG_HANDLE_PX']
+    MARK, SEL_COL = O['SG_MARK'], O['SG_SEL_COL']
+    FORBIDDEN = ('createPlayListItem', 'deletePlaylist', 'batch_delete_file', 'batch_add_file',
+                 'deleteMusicFromPlaylist', 'toolsUpdateDbTable', 'toolsInsertDbTable', 'so_remove_ids',
+                 'so_reorder_rows', 'stock_playlist_export', 'stock_playlist_import', 'loadLocalClassList',
+                 'songs_open_playlist', 'playlist_page', 'pl_create', 'pl_delete', 'picker_add', 'picker_open',
+                 'pins_pin_song', 'plm_updated')
+    SORT_ROWS = ('Manual Sort', 'Added Newest First', 'Added Oldest First', 'By Song Title', 'By Album',
+                 'By Artist', 'Keep Unavailable Songs Last')
+
+    def pl(i, name, owned=True, special=0):
+        return {'id': i, 'name': name, 'userId': 42 if owned else 7, 'subscribed': not owned,
+                'specialType': special, 'trackCount': 2, 'picUrl': f'https://p1.music.126.net/pt{i}'}
+
+    NO_AT = object()
+
+    def song(i, title=None, album=None, artist=None, at=NO_AT, unavail=False):
+        d = {'id': 7000 + i, 'name': f'Song {i}' if title is None else title,
+             'ar': [{'name': f'Artist {i}' if artist is None else artist}],
+             'al': {'name': f'Album {i}' if album is None else album, 'picUrl': f'https://p1.music.126.net/ps{i}'},
+             'dt': 1000, 'fee': 0}
+        if at is not NO_AT:
+            d['_at'] = at
+        if unavail:
+            d['_unavail'] = True
+        return d
+
+    def mk_detail(cfg, pid, name='List', songs=None, owner=True, subscribed=False, complete=True, track_count=None):
+        cfg.setdefault('details', {})[str(pid)] = {
+            'name': name, 'songs': list(songs or []), 'owner': owner, 'subscribed': subscribed,
+            'complete': complete, 'track_count': track_count}
+
+    def make_route(cfg):
+        base = _page_route({})
+
+        def ans(req):
+            url, form = req['url'], form_dict(req)
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+            if url.endswith('/api/song/enhance/player/url/v1'):
+                return _url_answer(_url_ids(req))
+            if url.endswith('/api/song/like/get'):
+                return _body({'code': 200, 'ids': cfg.get('likes', [])})
+            if url.endswith('/api/user/playlist'):
+                off = int(form.get('offset', '0'))
+                cfg.setdefault('list_calls', []).append({'off': off, 'form': form})
+                if cfg.get('list_fail') or off in cfg.get('list_fail_offsets', []):
+                    return {'rc': 0, 'code': 500, 'body': b''}
+                pages = cfg.get('list_pages') or {}
+                if off in pages:
+                    rows, more = pages[off]
+                    return _body({'code': 200, 'playlist': list(rows), 'more': more, 'hasMore': more})
+                rows = list(cfg.get('created', [])) + list(cfg.get('subscribed', []))
+                more = bool(cfg.get('list_more', False))
+                return _body({'code': 200, 'playlist': rows, 'more': more, 'hasMore': more})
+            if url.endswith('/api/personalized/playlist'):
+                return _body({'code': 200, 'result': list(cfg.get('rec', []))})
+            if url.endswith('/api/v6/playlist/detail'):
+                pid = str(form.get('id', ''))
+                cfg.setdefault('detail_reqs', []).append(pid)
+                if cfg.get('detail_fail') or (cfg.get('detail_fail_after_order') and cfg.get('ordered')):
+                    return {'rc': 0, 'code': 500, 'body': b''}
+                d = cfg.get('details', {}).get(pid)
+                if not d:
+                    return _body({'code': 200, 'playlist': {'trackCount': 0, 'trackIds': [], 'tracks': []}})
+                songs = d['songs']
+                tc = d['track_count'] if d.get('track_count') is not None else len(songs)
+                playlist = {'name': d.get('name', 'List'), 'description': '', 'tags': [], 'privacy': 0,
+                            'creator': {'userId': 42 if d.get('owner', True) else 7},
+                            'subscribed': bool(d.get('subscribed', False)), 'trackCount': tc,
+                            'tracks': songs,
+                            'privileges': [{'id': s['id'], 'st': -200 if s.get('_unavail') else 0} for s in songs]}
+                if d.get('complete', True):
+                    tids = []
+                    for idx, s in enumerate(songs):
+                        t = {'id': s['id']}
+                        at = s.get('_at', 1700000000000 + idx * 1000)
+                        if at is not None:
+                            t['at'] = at
+                        tids.append(t)
+                    playlist['trackIds'] = tids
+                return _body({'code': 200, 'playlist': playlist})
+            if url.endswith('/api/playlist/order/update'):
+                cfg.setdefault('order_reqs', []).append(form)
+                if cfg.get('order_fail'):
+                    return {'rc': 0, 'code': 500, 'body': b''}
+                return _body({'code': cfg.get('order_code', 200)})
+            if url.endswith('/api/playlist/manipulate/tracks'):
+                pid = str(form.get('pid', ''))
+                op = form.get('op')
+                cfg.setdefault('track_reqs', []).append({'pid': pid, 'op': op, 'form': form})
+                mode = cfg.get('track_order_mode', 'ok') if op == 'update' else 'ok'
+                if mode == 'fail' or cfg.get('edit_fail'):
+                    return {'rc': 0, 'code': 500, 'body': b''}
+                if op == 'update':
+                    d = cfg.get('details', {}).get(pid)
+                    if d and mode != 'mismatch':
+                        ids = [str(x) for x in json.loads(form.get('trackIds', '[]'))]
+                        byid = {str(s['id']): s for s in d['songs']}
+                        new = [byid[x] for x in ids if x in byid]
+                        if len(new) == len(d['songs']) and len(set(ids)) == len(ids):
+                            d['songs'] = new
+                    cfg['ordered'] = True
+                    if mode in ('514', '518'):
+                        return _body({'code': int(mode)})
+                    return _body({'code': 200})
+                ids = [str(x) for x in json.loads(form.get('trackIds', '[]'))]
+                d = cfg.get('details', {}).get(pid)
+                if d:
+                    if op == 'del':
+                        drop = set(ids)
+                        d['songs'] = [s for s in d['songs'] if str(s['id']) not in drop]
+                    elif op == 'add':
+                        d['songs'] = [s for s in d['songs'] if str(s['id']) not in ids]
+                return _body({'code': 200})
+            if '/api/playlist/delete/' in url:
+                cfg.setdefault('delete_reqs', []).append({'url': url, 'pid': (q.get('pid') or [''])[0], 'form': form})
+                if cfg.get('delete_fail'):
+                    return {'rc': 0, 'code': 500, 'body': b''}
+                return _body({'code': 200})
+            return base(req)
+        return ans
+
+    def open_page(cfg):
+        m = page_m([make_route(cfg)], logged=True)
+        m.strings['msg_newplaylists'] = 'Enter a playlist name'
+        m.images['unselect'] = (MARK, MARK, struct.pack('<I', 0xff111111) * MARK * MARK)
+        m.images['selected'] = (MARK, MARK, struct.pack('<I', 0xff2222ee) * MARK * MARK)
+        for n in ('pod_ic_vsedit', 'pod_ic_vseditinfo', 'pod_ic_vstrash', 'pod_ic_playlists', 'pod_ic_vssettings',
+                  'pod_ic_vssort', 'pod_ic_vsselect', 'pod_ic_vsadd', 'pod_ic_vscollect'):
+            m.images[n] = (24, 24, bytes((0xee, 0xee, 0xee, 255)) * (24 * 24))
+        assert page_open(m) == 0
+        expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the account request runs')
+        page_tick(m)
+        _drain_likes(m)
+        return m
+
+    def step(m, want=1):
+        r = m.call(PSYMS['ne_api_step'], count=200_000_000)
+        if want is not None:
+            expect(r == want, f'the worker step returns {want} ({r})')
+        return r
+
+    def to_list(m):
+        if not vis(m, 'vs_card')[0]: page_click(m, 'btn_more')
+        if m.props.get((m.widgets['vs_tick5'], 'visible'), 0) != 1: page_click(m, 'vs_item5')
+        page_click(m, 'vs_scrim')
+
+    def open_list(cfg, which='Created Playlists', list_view=True):
+        m = open_page(cfg)
+        if which == 'Recommended Playlists':
+            page_tap(m, text_y(m, 'Recommendations'))
+            page_tap(m, text_y(m, which))
+        else:
+            page_tap(m, text_y(m, 'My Music'))
+            page_tap(m, text_y(m, which))
+        step(m)
+        page_tick(m)
+        if list_view: to_list(m)
+        return m
+
+    def open_detail(cfg, which='Created Playlists', row='Owned One', list_view=True):
+        m = open_list(cfg, which, list_view)
+        page_tap(m, text_y(m, row))
+        step(m, want=1)
+        page_tick(m)
+        return m
+
+    def open_card(m):
+        if not vis(m, 'vs_card')[0]: page_click(m, 'btn_more')
+
+    def close_card(m):
+        if vis(m, 'vs_card')[0]: page_click(m, 'btn_more')
+
+    def slot(m, i):
+        return (vis(m, f'vs_item{i}')[0], m.wtext.get(m.widgets[f'vs_label{i}']),
+                m.props.get((m.widgets[f'vs_glyph{i}'], 'image')))
+
+    def enter_manage(m, created=True):
+        if not vis(m, 'vs_card')[0]: page_click(m, 'btn_listplus')
+        page_click(m, 'vs_item9' if created else 'vs_item8')
+
+    def row_y(top, i):
+        return top + i * ROW + ROW // 2
+
+    def ptr(m, name, x, y, off=0):
+        m.setword(m.sv + O['SC_YOFF'], off & 0xffffffff)
+        m.setword(m.view + 4, (-off) & 0xffffffff)
+        e = m.alloc(0x30); m.u.mem_write(e, bytes(0x30))
+        m.setword(e, 0xff if name == 'EVT_POINTER_DOWN' else 0x103)
+        m.setword(e + 8, 1000); m.setword(e + 0x18, x); m.setword(e + 0x1c, y)
+        fn, ctx = m.bound[(m.view, O[name])]
+        m.call(fn, a0=ctx, a1=e, count=80_000_000)
+
+    def drag(m, y0, y1, off=0, x=HX):
+        ptr(m, 'EVT_POINTER_DOWN', x, y0, off)
+        ptr(m, 'EVT_POINTER_UP', x, y1, off)
+
+    def paint_scrolled(m, offs=(0, 200, 400)):
+        sv0 = m.word(m.sv + O['SC_YOFF']); vy0 = m.word(m.view + 4)
+        got = {}
+        for off in offs:
+            texts, styles, _, _ = page_paint(m, off)
+            for (t, rc), st in zip(texts, styles):
+                got[rc[1] + off] = (st, t)
+        m.setword(m.sv + O['SC_YOFF'], sv0)
+        m.setword(m.view + 4, vy0)
+        return got
+
+    def handles(m):
+        sv0 = m.word(m.sv + O['SC_YOFF']); vy0 = m.word(m.view + 4)
+        got = set()
+        for off in (0, 200, 400):
+            _, _, blits, _ = page_paint(m, off)
+            for b in blits:
+                if b[2][2:] == (HPX, HPX) and b[2][0] == HX - HPX // 2:
+                    got.add((b[2][0], b[2][1] + off))
+        m.setword(m.sv + O['SC_YOFF'], sv0)
+        m.setword(m.view + 4, vy0)
+        return sorted(got)
+
+    def order_of(m, names, off=0):
+        got = [(y, t) for y, (st, t) in paint_scrolled(m).items() if st == 'label_row_title' and t in names]
+        return [t for _, t in sorted(got)]
+
+    def title_rect(m, title):
+        texts, styles, _, _ = page_paint(m)
+        return next(rc for (t, rc), st in zip(texts, styles) if st == 'label_row_title' and t == title)
+
+    def sort_titles(m):
+        return [t for _, (st, t) in sorted(paint_scrolled(m).items()) if st == 'label_row_title' and t]
+
+    def confirms(m):
+        return [c[1] for c in m.calls if c[0] == 'confirm']
+
+    def no_local(m, label):
+        expect(not [c for c in m.calls if c[0] in FORBIDDEN
+                    or any(c[0].startswith(p) for p in ('sg_', 'so_remove', 'so_reorder', 'picker_', 'pins_', 'plm_', 'pl_'))]
+               and not any(any(x in p for x in ('database.db', 'playlists-meta', 'playlists-sort', 'plorder', 'playlist-covers'))
+                           for p in m.fs),
+               f'{label}: never calls local playlist/DB/page functions or writes local sort/playlist files')
+
+    def mark_fill_y(m):
+        _, _, _, fills = page_paint(m)
+        return sorted({f[2] for f in fills if f[0] == O['LIST_SEL_FILL']})
+
+    # 1. Detail card Sort action and the Change Song Sort page rows; non-owned/liked expose no Sort
+    cfg = {}
+    cfg['created'] = [pl(1, 'Owned One'), pl(9, 'Liked', special=5)]
+    cfg['subscribed'] = [pl(30, 'Sub One', owned=False)]
+    cfg['rec'] = [pl(20, 'Rec Non', owned=False)]
+    mk_detail(cfg, 1, 'Owned One', songs=[song(1), song(2), song(3)])
+    mk_detail(cfg, 9, 'Liked', songs=[song(1), song(2)])
+    mk_detail(cfg, 30, 'Sub One', songs=[song(1), song(2)], owner=False, subscribed=True)
+    mk_detail(cfg, 20, 'Rec Non', songs=[song(1), song(2)], owner=False)
+    m = open_detail(cfg, row='Owned One')
+    open_card(m)
+    expect(slot(m, 6) == (1, 'Select', 'pod_ic_vsselect')
+           and slot(m, 7) == (1, 'Edit', 'pod_ic_vsedit')
+           and slot(m, 8) == (1, 'Edit Info', 'pod_ic_vseditinfo')
+           and slot(m, 9) == (1, 'Sort', 'pod_ic_vssort'),
+           f'an owned detail card offers Select, Edit, Edit Info and Sort ({[slot(m, i) for i in range(6, 10)]})')
+    page_click(m, 'vs_item9')
+    expect(vis(m, 'vs_card') == (0, 0) and m.wtext.get(m.widgets['nemusic_title']) == 'Change Song Sort'
+           and m.wtext.get(m.widgets['label_title']) == 'Owned One' and vis(m, 'btn_more') == (0, 0)
+           and sort_titles(m) == list(SORT_ROWS),
+           f'the Sort card action opens Change Song Sort with the seven exact rows ({sort_titles(m)})')
+    page_click(m, 'btn_return')
+    expect(m.wtext.get(m.widgets['nemusic_title']) == 'Owned One' and 'Song 1' in paint_text(m),
+           'Back from Sort returns to the playlist detail')
+    page_click(m, 'btn_return')
+    page_tap(m, text_y(m, 'Liked')); step(m); page_tick(m)
+    open_card(m)
+    liked_labels = [m.wtext.get(m.widgets[f'vs_label{i}']) for i in range(6, 10) if vis(m, f'vs_item{i}')[0] == 1]
+    expect(vis(m, 'vs_item9') == (0, 0) and 'Sort' not in liked_labels,
+           f'a liked/Favorites detail card exposes no Sort ({liked_labels})')
+    close_card(m)
+    m = open_detail(cfg, which='Recommended Playlists', row='Rec Non')
+    open_card(m)
+    non_labels = [m.wtext.get(m.widgets[f'vs_label{i}']) for i in range(6, 10) if vis(m, f'vs_item{i}')[0] == 1]
+    expect(vis(m, 'vs_item9') == (0, 0) and 'Sort' not in non_labels,
+           f'a non-owned detail card exposes no Sort ({non_labels})')
+    close_card(m)
+    m = open_detail(cfg, which='Subscribed Playlists', row='Sub One')
+    open_card(m)
+    expect(vis(m, 'vs_item9') == (0, 0), 'a subscribed detail card exposes no Sort')
+    no_local(m, 'card Sort gating')
+
+    # 2. Created Manage drag: handles only on owned non-liked rows in list/Default with the complete list; full order job,
+    #    optimistic move and marks; pending blocks repeats/delete; success keeps order; failure rolls back with the local toast
+    cfg = {}
+    cfg['created'] = [pl(9, 'Liked', special=5), pl(1, 'Created A'), pl(2, 'Created B'), pl(3, 'Created C')]
+    m = open_list(cfg, 'Created Playlists')
+    enter_manage(m)
+    hs = handles(m)
+    want_y = [TOP_MENU + i * ROW + (ROW - 1 - HPX) // 2 for i in (1, 2, 3)]
+    expect([y for _, y in hs] == want_y and len(hs) == 3,
+           f'Created Manage draws handles on the three owned non-liked rows only, centred at x {HX} ({hs})')
+    tx = 56 + SEL_COL
+    expect(title_rect(m, 'Created A')[2] == O['SG_HANDLE_X'] - tx,
+           f'the handle rows keep text room ending at x {O["SG_HANDLE_X"]} ({title_rect(m, "Created A")})')
+    page_tap(m, row_y(TOP_MENU, 1))
+    expect(m.wtext.get(m.widgets['label_title']) == '1 Selected', 'Created A is marked before the drag')
+    drag(m, row_y(TOP_MENU, 1), row_y(TOP_MENU, 2))
+    expect(order_of(m, ('Created A', 'Created B', 'Created C')) == ['Created B', 'Created A', 'Created C'],
+           f'the drop updates the page order optimistically ({order_of(m, ("Created A", "Created B", "Created C"))})')
+    expect(mark_fill_y(m) == [TOP_MENU + 2 * ROW],
+           f'the mark follows the moved row to its new slot ({mark_fill_y(m)})')
+    # a repeat drag and Delete are ignored while the list order request is pending
+    drag(m, row_y(TOP_MENU, 1), row_y(TOP_MENU, 3))
+    m.confirm_yes = True
+    base_c = len(confirms(m))
+    page_click(m, 'ne_manage_act')
+    expect(len(confirms(m)) == base_c and not cfg.get('delete_reqs'),
+           'a pending list order blocks a second drag, mark changes and Delete')
+    expect(step(m) == 1, 'the playlist order job runs')
+    req = (cfg.get('order_reqs') or [{}])[-1]
+    expect(req.get('ids') == '[2,1,3]' and req.get('csrf_token') == 'csrf',
+           f'Created drag posts the full non-liked created numeric id order without Favorites ({req})')
+    page_tick(m)
+    expect(len(cfg.get('order_reqs', [])) == 1 and order_of(m, ('Created A', 'Created B', 'Created C'))
+           == ['Created B', 'Created A', 'Created C'] and vis(m, 'ne_manage_bar') == (1, 1),
+           'order success keeps the new page-memory order and stays in Manage without a resend')
+    # the mark is still on Created A (now row 2): Delete targets id 1
+    page_click(m, 'ne_manage_act')
+    expect(confirms(m)[-1] == 'Delete Playlist?', 'the marked row still confirms Delete Playlist? after the drag')
+    expect(step(m) == 1, 'the delete of the moved/marked row runs')
+    expect((cfg.get('delete_reqs') or [{}])[-1].get('pid') == '1',
+           f'the mark followed Created A so Delete sends id 1 ({cfg.get("delete_reqs")})')
+    no_local(m, 'Manage drag success')
+
+    cfg = {}
+    cfg['created'] = [pl(9, 'Liked', special=5), pl(1, 'Created A'), pl(2, 'Created B'), pl(3, 'Created C')]
+    cfg['order_fail'] = True
+    m = open_list(cfg, 'Created Playlists')
+    enter_manage(m)
+    page_tap(m, row_y(TOP_MENU, 1))
+    drag(m, row_y(TOP_MENU, 1), row_y(TOP_MENU, 2))
+    expect(step(m) == 1, 'the failing order job runs')
+    page_tick(m)
+    expect('Can\'t reorder playlist' in toasts(m)
+           and order_of(m, ('Created A', 'Created B', 'Created C')) == ['Created A', 'Created B', 'Created C']
+           and mark_fill_y(m) == [TOP_MENU + 1 * ROW] and len(cfg.get('order_reqs', [])) == 1,
+           f'a failed list order restores the old order/marks and toasts Can\'t reorder playlist ({toasts(m)}, {order_of(m, ("Created A", "Created B", "Created C"))})')
+    expect(step(m, want=0) == 0, 'a failed list order is never resent')
+    no_local(m, 'Manage drag failure')
+
+    # Grid and Subscribed Manage never draw handles or send a list order
+    m = open_list({}, 'Created Playlists', list_view=False)
+    enter_manage(m)
+    expect(not handles(m), 'Grid Manage draws no drag handles')
+    page_click(m, 'btn_return')
+    cfg = {}
+    cfg['subscribed'] = [pl(10, 'Sub A', owned=False), pl(11, 'Sub B', owned=False)]
+    m = open_list(cfg, 'Subscribed Playlists')
+    enter_manage(m, created=False)
+    expect(not handles(m), 'Subscribed Manage draws no drag handles')
+    drag(m, row_y(TOP_MENU, 0), row_y(TOP_MENU, 1))
+    expect(not cfg.get('order_reqs'), 'Subscribed Manage never sends a playlist order')
+
+    # paging in Manage: remaining pages load sequentially; no handles while incomplete; full order payload after completion
+    cfg = {}
+    cfg['list_pages'] = {0: ([pl(i, f'P {i}') for i in range(1, 51)], True),
+                         50: ([pl(51, 'P 51')], False)}
+    m = open_list(cfg, 'Created Playlists')
+    enter_manage(m)
+    expect(not handles(m) and [c['off'] for c in cfg.get('list_calls', [])] == [0],
+           'entering Manage with more pages hides handles and starts the remaining page')
+    expect(step(m) == 1, 'the remaining page request runs')
+    page_tick(m)
+    expect([c['off'] for c in cfg.get('list_calls', [])] == [0, 50] and len(handles(m)) >= 2,
+           f'the appended remaining page unlocks handles for the complete list ({len(handles(m))}, {cfg.get("list_calls")})')
+    drag(m, row_y(TOP_MENU, 0), row_y(TOP_MENU, 1))
+    expect(step(m) == 1, 'the full 51-row order job runs')
+    ids = json.loads((cfg.get('order_reqs') or [{}])[-1].get('ids', '[]'))
+    expect(ids == [2, 1] + list(range(3, 52)), f'the order payload lists all 51 non-liked playlists in the new order ({ids[:6]})')
+    page_tick(m)
+    no_local(m, 'Manage paging drag')
+
+    cfg = {}
+    cfg['list_pages'] = {0: ([pl(i, f'P {i}') for i in range(1, 51)], True)}
+    cfg['list_fail_offsets'] = [50]
+    m = open_list(cfg, 'Created Playlists')
+    enter_manage(m)
+    expect(step(m) == 1, 'the failing remaining page runs')
+    page_tick(m)
+    expect(not handles(m), 'a failed remaining page hides handles while keeping the loaded list')
+    page_tap(m, row_y(TOP_MENU, 0))
+    expect(m.wtext.get(m.widgets['label_title']) == '1 Selected'
+           and m.props.get((m.widgets['ne_manage_act'], 'sensitive')) == 1,
+           'delete/marking still works when the paged list failed to complete')
+    no_local(m, 'Manage paging failure')
+
+    cfg = {}
+    cfg['list_pages'] = {0: ([pl(i, f'P {i}') for i in range(1, 1002)], False)}
+    m = open_list(cfg, 'Created Playlists')
+    enter_manage(m)
+    expect(not handles(m) and 'Showing first 1000 tracks' in paint_text(m)
+           and not cfg.get('order_reqs'),
+           'a truncated >1000 playlist list draws no handles')
+    no_local(m, 'Manage truncated')
+
+    # 3. Edit drag: complete snapshot gate, full op=update numeric JSON, 200/514/518 readback confirmation, marks/scroll,
+    #    mismatch/readback/write failures roll back immediately, pending blocks repeats
+    def edit_page(cfg):
+        m = open_detail(cfg, row='Owned One')
+        open_card(m)
+        page_click(m, 'vs_item7')
+        return m
+
+    for code in (200, 514, 518):
+        cfg = {}
+        cfg['created'] = [pl(1, 'Owned One')]
+        mk_detail(cfg, 1, 'Owned One', songs=[song(i, f'Song {i}') for i in range(1, 9)])
+        if code != 200:
+            cfg['track_order_mode'] = str(code)
+        m = edit_page(cfg)
+        expect(len(handles(m)) == 8 and vis(m, 'ne_edit_bar') == (1, 1),
+               f'Edit mode with a complete 8-track snapshot draws a handle on every row ({len(handles(m))})')
+        tx = 56 + SEL_COL
+        expect(title_rect(m, 'Song 1')[2] == O['SG_HANDLE_X'] - tx,
+               f'Edit handle rows cut the text at x {O["SG_HANDLE_X"]} ({title_rect(m, "Song 1")})')
+        scroll_to(m, 120)
+        page_tap(m, row_y(TOP_TRACKS, 3) - 120, x=100, off=120)
+        expect(m.wtext.get(m.widgets['label_title']) == '1 Selected', 'Song 4 is marked in Edit')
+        drag(m, row_y(TOP_TRACKS, 3) - 120, row_y(TOP_TRACKS, 5) - 120, off=120)
+        expect(order_of(m, tuple(f'Song {i}' for i in range(1, 9)), off=120)
+               == ['Song 1', 'Song 2', 'Song 3', 'Song 5', 'Song 6', 'Song 4', 'Song 7', 'Song 8'],
+               'the Edit drop updates the row order optimistically')
+        expect(step(m) == 1, f'the op=update track order job runs (code {code})')
+        req = (cfg.get('track_reqs') or [{}])[-1]
+        expect(req.get('op') == 'update' and req.get('pid') == '1'
+               and req.get('form', {}).get('trackIds') == '[7001,7002,7003,7005,7006,7004,7007,7008]'
+               and req.get('form', {}).get('imme') == 'false' and req.get('form', {}).get('ex') == 'false'
+               and req.get('form', {}).get('csrf_token') == 'csrf',
+               f'Edit drag posts op=update with the full numeric JSON track order ({req})')
+        # pending: repeat drag and Delete ignored; result is not success until readback arrives
+        drag(m, row_y(TOP_TRACKS, 1) - 120, row_y(TOP_TRACKS, 2) - 120, off=120)
+        m.confirm_yes = True
+        base_c = len(confirms(m))
+        page_click(m, 'ne_edit_del')
+        expect(len(confirms(m)) == base_c and len(cfg.get('track_reqs', [])) == 1,
+               f'pending track order blocks repeats and Delete (code {code})')
+        before_detail = len(cfg.get('detail_reqs', []))
+        page_tick(m)
+        expect(len(cfg.get('detail_reqs', [])) == before_detail and vis(m, 'ne_edit_bar') == (1, 1)
+               and 'Try Again' not in toasts(m),
+               f'code {code} only queues the fresh detail readback and is not reported as success yet')
+        expect(step(m) == 1, f'the readback detail request runs (code {code})')
+        expect(len(cfg.get('detail_reqs', [])) == before_detail + 1, 'readback fetches the playlist detail')
+        page_tick(m)
+        expect(vis(m, 'ne_edit_bar') == (1, 1) and m.wtext.get(m.widgets['label_title']) == '1 Selected'
+               and order_of(m, tuple(f'Song {i}' for i in range(1, 9)), off=120)
+               == ['Song 1', 'Song 2', 'Song 3', 'Song 5', 'Song 6', 'Song 4', 'Song 7', 'Song 8']
+               and m.props.get((m.sv, 'yoffset')) == 120
+               and len(cfg.get('track_reqs', [])) == 1,
+               f'code {code} succeeds only after the matching readback, keeping Edit/marks by id/scroll ({toasts(m)})')
+        no_local(m, f'Edit drag code {code}')
+
+    for mode, want_detail_fail in (('mismatch', False), ('ok', True)):
+        cfg = {}
+        cfg['created'] = [pl(1, 'Owned One')]
+        mk_detail(cfg, 1, 'Owned One', songs=[song(i, f'Song {i}') for i in range(1, 5)])
+        cfg['track_order_mode'] = mode
+        if want_detail_fail:
+            cfg['detail_fail_after_order'] = True
+        m = edit_page(cfg)
+        page_tap(m, row_y(TOP_TRACKS, 0), x=100)
+        drag(m, row_y(TOP_TRACKS, 0), row_y(TOP_TRACKS, 2))
+        expect(step(m) == 1, f'the {mode} order request runs')
+        page_tick(m)
+        if not want_detail_fail:
+            expect(step(m) == 1, 'the mismatching readback detail runs')
+            page_tick(m)
+        else:
+            expect(step(m) == 1, 'the failing readback detail runs')
+            page_tick(m)
+        label = 'readback mismatch' if not want_detail_fail else 'readback failure'
+        expect('Try Again' in toasts(m) and vis(m, 'ne_edit_bar') == (1, 1)
+               and order_of(m, tuple(f'Song {i}' for i in range(1, 5))) == ['Song 1', 'Song 2', 'Song 3', 'Song 4']
+               and mark_fill_y(m) == [TOP_TRACKS + 0 * ROW]
+               and len(cfg.get('track_reqs', [])) == 1,
+               f'{label} restores the old row order/marks and toasts Try Again ({toasts(m)}, {order_of(m, tuple(f"Song {i}" for i in range(1, 5)))})')
+        expect(step(m, want=0) == 0, f'a {label} never resends the track order')
+        no_local(m, f'Edit drag {label}')
+
+    cfg = {}
+    cfg['created'] = [pl(1, 'Owned One')]
+    mk_detail(cfg, 1, 'Owned One', songs=[song(i, f'Song {i}') for i in range(1, 5)])
+    cfg['track_order_mode'] = 'fail'
+    m = edit_page(cfg)
+    page_tap(m, row_y(TOP_TRACKS, 0), x=100)
+    drag(m, row_y(TOP_TRACKS, 0), row_y(TOP_TRACKS, 2))
+    want = ['Song 2', 'Song 3', 'Song 1', 'Song 4']
+    expect(order_of(m, tuple(f'Song {i}' for i in range(1, 5))) == want, 'the failing write starts from the optimistic order')
+    expect(step(m) == 1, 'the failing track order write runs')
+    page_tick(m)
+    expect('Try Again' in toasts(m) and vis(m, 'ne_edit_bar') == (1, 1)
+           and order_of(m, tuple(f'Song {i}' for i in range(1, 5))) == ['Song 1', 'Song 2', 'Song 3', 'Song 4']
+           and mark_fill_y(m) == [TOP_TRACKS] and len(cfg.get('track_reqs', [])) == 1,
+           f'a write failure restores the old order/marks immediately with Try Again ({toasts(m)})')
+    expect(step(m, want=0) == 0, 'a failed track order write is never resent')
+    no_local(m, 'Edit drag write failure')
+
+    # incomplete fresh snapshot and missing/stale detail: no handles, Playlist is too large; stale detail forces Loading/retry
+    cfg = {}
+    cfg['created'] = [pl(1, 'Owned One')]
+    mk_detail(cfg, 1, 'Owned One', songs=[song(i) for i in range(1, 5)], complete=False)
+    m = edit_page(cfg)
+    expect('Playlist is too large' in toasts(m) and not handles(m) and vis(m, 'ne_edit_bar') == (1, 1),
+           f'an incomplete Edit snapshot toasts Playlist is too large and draws no handles ({toasts(m)}, bar {vis(m, "ne_edit_bar")})')
+    no_local(m, 'Edit incomplete snapshot')
+
+    cfg = {}
+    cfg['created'] = [pl(1, 'Owned One')]
+    mk_detail(cfg, 1, 'Owned One', songs=[song(i) for i in range(1, 5)], track_count=1001, complete=False)
+    m = edit_page(cfg)
+    expect('Playlist is too large' in toasts(m) and not handles(m) and 'Showing first 1000 tracks' in paint_text(m),
+           f'Edit refuses a >1000 snapshot with Playlist is too large and no handles ({toasts(m)}, bar {vis(m, "ne_edit_bar")})')
+    no_local(m, 'Edit >1000 snapshot')
+
+    cfg = {}
+    cfg['created'] = [pl(1, 'Owned One')]
+    mk_detail(cfg, 1, 'Owned One', songs=[song(i) for i in range(1, 5)])
+    m = open_detail(cfg, row='Owned One')
+    page_click(m, 'btn_return'); step(m, want=None); page_tick(m)
+    cfg['detail_fail'] = True
+    page_tap(m, text_y(m, 'Owned One'))
+    expect(m.wtext.get(m.widgets['label_status']) == 'Loading…', 'reopening the cached detail forces Loading')
+    open_card(m)
+    page_click(m, 'vs_item7')
+    expect(m.wtext.get(m.widgets['label_status']) == 'Loading…' and m.props.get((m.widgets['ne_spin'], 'visible')) == 1
+           and not handles(m) and vis(m, 'ne_edit_bar') == (1, 1),
+           'entering Edit without a fresh snapshot keeps Loading and draws no handles')
+    expect(step(m) == 1, 'the forced detail request runs')
+    page_tick(m)
+    expect(m.wtext.get(m.widgets['label_status']) == "Can't connect" and not handles(m),
+           'a failed forced detail shows retry and no handles')
+    cfg['detail_fail'] = False
+    page_click(m, 'label_status')
+    expect(m.wtext.get(m.widgets['label_status']) == 'Loading…' and step(m) == 1,
+           'tapping retry requests the detail again')
+    page_tick(m)
+    page_tick(m)
+    expect(len(handles(m)) == 4 and vis(m, 'ne_edit_bar') == (1, 1),
+           'the retried complete snapshot shows Edit handles while keeping Edit mode')
+    no_local(m, 'Edit stale detail retry')
+
+    # owning detail with no snapshot at all: Edit forces a detail request showing Loading, then retry fills rows/selection/handles
+    cfg = {}
+    cfg['created'] = [pl(1, 'Owned One')]
+    mk_detail(cfg, 1, 'Owned One', songs=[song(i) for i in range(1, 5)])
+    cfg['detail_fail'] = True
+    m = open_detail(cfg, row='Owned One')
+    expect(step(m, want=0) == 0, 'the failed initial detail left no request pending')
+    open_card(m)
+    page_click(m, 'vs_item7')
+    expect(vis(m, 'label_status') == (1, 1) and m.wtext.get(m.widgets['label_status']) == 'Loading…'
+           and vis(m, 'ne_spin') == (1, 1) and not handles(m),
+           'Edit with no fresh snapshot shows Loading and no handles')
+    expect(step(m) == 1, 'Edit queues a forced detail request')
+    page_tick(m)
+    expect(m.wtext.get(m.widgets['label_status']) == "Can't connect" and not handles(m),
+           'a failed forced detail shows the mapped retry')
+    cfg['detail_fail'] = False
+    page_click(m, 'label_status')
+    expect(step(m) == 1, 'tapping the status retries the forced detail')
+    page_tick(m)
+    page_tick(m)
+    expect(len(handles(m)) == 4 and vis(m, 'ne_edit_bar') == (1, 1)
+           and m.wtext.get(m.widgets['label_title']) == 'Select Items',
+           'after the retried detail rows, selection and handles are ready in Edit')
+    page_tap(m, row_y(TOP_TRACKS, 0), x=100)
+    expect(m.wtext.get(m.widgets['label_title']) == '1 Selected', 'the retried Edit selection can mark rows')
+    no_local(m, 'Edit no-snapshot detail retry')
+
+    # 4. Sort computation and readback for every automatic order: stable/missing-last, API ties, unavailable last
+    def run_sort(cfg, row, old_order_text, want_ids, want_order_text, off=0):
+        m = open_detail(cfg, row='Owned One')
+        open_card(m)
+        page_click(m, 'vs_item9')
+        expect(sort_titles(m) == list(SORT_ROWS), 'the Sort page lists the seven choices')
+        page_tap(m, row_y(TOP_MENU, row))
+        expect(step(m) == 1, f'sort row {row} queues the full track order')
+        req = (cfg.get('track_reqs') or [{}])[-1]
+        expect(req.get('op') == 'update' and req.get('pid') == '1'
+               and req.get('form', {}).get('trackIds') == json.dumps(want_ids, separators=(',', ':')),
+               f'sort row {row} posts the full numeric JSON order ({req.get("form", {}).get("trackIds")})')
+        page_tick(m)
+        expect(step(m) == 1, f'sort row {row} readback request runs')
+        page_tick(m)
+        expect(m.wtext.get(m.widgets['nemusic_title']) == 'Owned One'
+               and order_of(m, tuple(old_order_text), off=off) == list(want_order_text)
+               and 'Try Again' not in toasts(m),
+               f'sort row {row} closes back to the detail with the new API order ({order_of(m, tuple(old_order_text), off=off)}, {toasts(m)})')
+        no_local(m, f'Sort row {row}')
+        return m
+
+    cfg = {}
+    cfg['created'] = [pl(1, 'Owned One')]
+    cfg['details'] = {}
+    mk_detail(cfg, 1, 'Owned One', songs=[
+        song(1, 'S1', at=1700000002000), song(2, 'S2', at=None), song(3, 'S3', at=1700000001000),
+        song(4, 'S4', at=None), song(5, 'S5', at=1700000002000)])
+    run_sort(cfg, 1, [f'S{i}' for i in range(1, 6)], [7001, 7005, 7003, 7002, 7004],
+             ['S1', 'S5', 'S3', 'S2', 'S4'])
+    # Oldest from the current [1,5,3,2,4]: non-missing 3 (oldest), then 1,5 tie in API order, missing 2,4
+    m = run_sort(cfg, 2, [f'S{i}' for i in range(1, 6)], [7003, 7001, 7005, 7002, 7004],
+                 ['S3', 'S1', 'S5', 'S2', 'S4'])
+    no_local(m, 'Sort added oldest')
+
+    cfg = {}
+    cfg['created'] = [pl(1, 'Owned One')]
+    mk_detail(cfg, 1, 'Owned One', songs=[
+        song(1, 'Bravo', 'Yankee', 'Echo'), song(2, '', '', ''),
+        song(3, 'alpha', 'Bravo', 'Zed'), song(4, 'Alpha', 'alpha', 'Alpha'),
+        song(5, 'Bravo', 'Bravo', 'echo')])
+    m = run_sort(cfg, 3, ['Bravo', 'alpha', 'Alpha'], [7003, 7004, 7001, 7005, 7002],
+                 ['alpha', 'Alpha', 'Bravo', 'Bravo'])
+    no_local(m, 'Sort title')
+    # after title order [3,4,1,5,2], album order: 4(alpha), 3(Bravo), 5(Bravo tie API 3 then 5), 1(Yankee), 2(missing)
+    open_card(m); page_click(m, 'vs_item9'); page_tap(m, row_y(TOP_MENU, 4))
+    expect(step(m) == 1, 'By Album queues the full order')
+    expect((cfg.get('track_reqs') or [{}])[-1].get('form', {}).get('trackIds') == '[7004,7003,7005,7001,7002]',
+           f'By Album orders by the name collation with missing last and API ties ({cfg.get("track_reqs", [{}])[-1]})')
+    page_tick(m)
+    expect(step(m) == 1, 'By Album readback detail request runs')
+    page_tick(m)
+    expect(m.wtext.get(m.widgets['nemusic_title']) == 'Owned One'
+           and order_of(m, ('Bravo', 'alpha', 'Alpha')) == ['Alpha', 'alpha', 'Bravo', 'Bravo'],
+           'By Album success closes back to the detail with its new API order')
+    # now order [4,3,5,1,2]; artist order: 4(Alpha), 5/1 (echo tie keeps the current API order 5 then 1), 3(Zed), 2(missing)
+    open_card(m); page_click(m, 'vs_item9')
+    expect(sort_titles(m) == list(SORT_ROWS), 'By Artist sort page opens with seven rows')
+    page_tap(m, row_y(TOP_MENU, 5))
+    expect(step(m) == 1, 'By Artist queues the full order')
+    expect((cfg.get('track_reqs') or [{}])[-1].get('form', {}).get('trackIds') == '[7004,7005,7001,7003,7002]',
+           f'By Artist orders by artist names with missing last and API ties ({cfg.get("track_reqs", [{}])[-1]})')
+    page_tick(m)
+    expect(step(m) == 1, 'By Artist readback detail request runs')
+    page_tick(m)
+    no_local(m, 'Sort album artist')
+
+    cfg = {}
+    cfg['created'] = [pl(1, 'Owned One')]
+    mk_detail(cfg, 1, 'Owned One', songs=[
+        song(1, 'U1', unavail=True), song(2, 'A2'), song(3, 'U3', unavail=True),
+        song(4, 'A4'), song(5, 'A5')])
+    run_sort(cfg, 6, ['U1', 'A2', 'U3', 'A4', 'A5'], [7002, 7004, 7005, 7001, 7003],
+             ['A2', 'A4', 'A5', 'U1', 'U3'])
+    no_local(m, 'Sort unavailable last')
+
+    # same resulting order sends no request and returns to the detail; Manual closes Sort and opens Edit
+    cfg = {}
+    cfg['created'] = [pl(1, 'Owned One')]
+    mk_detail(cfg, 1, 'Owned One', songs=[song(1), song(2), song(3)])
+    m = open_detail(cfg, row='Owned One')
+    open_card(m); page_click(m, 'vs_item9')
+    page_tap(m, row_y(TOP_MENU, 6))   # all available: Keep Unavailable Last changes nothing
+    expect(not cfg.get('track_reqs') and m.wtext.get(m.widgets['nemusic_title']) == 'Owned One'
+           and 'Song 1' in paint_text(m),
+           'a sort producing the same order sends no request and closes back to the detail')
+    open_card(m); page_click(m, 'vs_item9')
+    page_tap(m, row_y(TOP_MENU, 0))   # Manual Sort
+    expect(m.wtext.get(m.widgets['nemusic_title']) == 'Owned One' and vis(m, 'ne_edit_bar') == (1, 1)
+           and len(handles(m)) == 3 and not cfg.get('track_reqs'),
+           'Manual Sort closes the Sort page and enters Edit with handles')
+    no_local(m, 'Sort same order and Manual')
+
+    # sort page missing snapshot: Loading/retry; incomplete/>1000 toasts Playlist is too large and has no actionable rows
+    cfg = {}
+    cfg['created'] = [pl(1, 'Owned One')]
+    mk_detail(cfg, 1, 'Owned One', songs=[song(1), song(2)])
+    m = open_detail(cfg, row='Owned One')
+    page_click(m, 'btn_return'); step(m, want=None); page_tick(m)
+    cfg['detail_fail'] = True
+    page_tap(m, text_y(m, 'Owned One'))
+    open_card(m); page_click(m, 'vs_item9')
+    expect(m.wtext.get(m.widgets['nemusic_title']) == 'Change Song Sort'
+           and m.wtext.get(m.widgets['label_status']) == 'Loading…' and not sort_titles(m),
+           'Sort without a fresh snapshot shows Loading and no rows')
+    expect(step(m) == 1, 'Sort forces a detail request')
+    page_tick(m)
+    expect(m.wtext.get(m.widgets['label_status']) == "Can't connect" and not sort_titles(m),
+           'a failed Sort detail shows retry and no rows')
+    cfg['detail_fail'] = False
+    page_click(m, 'label_status')
+    expect(m.wtext.get(m.widgets['label_status']) == 'Loading…' and step(m) == 1,
+           'tapping the Sort retry requests detail again')
+    page_tick(m)
+    expect(sort_titles(m) == list(SORT_ROWS), 'the retried Sort page fills the seven rows')
+    no_local(m, 'Sort loading retry')
+
+    cfg = {}
+    cfg['created'] = [pl(1, 'Owned One')]
+    mk_detail(cfg, 1, 'Owned One', songs=[song(1)], track_count=1001, complete=False)
+    m = open_detail(cfg, row='Owned One')
+    open_card(m); page_click(m, 'vs_item9')
+    expect('Playlist is too large' in toasts(m) and not sort_titles(m),
+           f'an incomplete >1000 Sort page toasts Playlist is too large and shows no actionable rows ({toasts(m)})')
+    page_tap(m, row_y(TOP_MENU, 1))
+    expect(not cfg.get('track_reqs'), 'an incomplete Sort page does not submit a sort')
+    no_local(m, 'Sort incomplete snapshot')
+
+    # 5. Sort failures, pending repeat block, and stale results dropped on Back
+    for mode in ('fail', 'mismatch'):
+        cfg = {}
+        cfg['created'] = [pl(1, 'Owned One')]
+        mk_detail(cfg, 1, 'Owned One', songs=[song(i, f'Track {i}') for i in range(1, 5)])
+        cfg['track_order_mode'] = mode
+        m = open_detail(cfg, row='Owned One')
+        open_card(m); page_click(m, 'vs_item9')
+        page_tap(m, row_y(TOP_MENU, 1))
+        expect(step(m) == 1, f'the {mode} sort request runs')
+        # pending ignores repeat sort picks
+        page_tap(m, row_y(TOP_MENU, 3))
+        page_tick(m)
+        if mode == 'mismatch':
+            expect(step(m) == 1, 'the mismatching sort readback detail runs')
+            page_tick(m)
+        expect('Try Again' in toasts(m) and m.wtext.get(m.widgets['nemusic_title']) == 'Change Song Sort'
+               and len(cfg.get('track_reqs', [])) == 1,
+               f'a {mode} sort toasts Try Again, stays on Sort and never resends ({toasts(m)})')
+        page_click(m, 'btn_return')
+        expect(m.wtext.get(m.widgets['nemusic_title']) == 'Owned One'
+               and order_of(m, tuple(f'Track {i}' for i in range(1, 5))) == [f'Track {i}' for i in range(1, 5)],
+               'Back after a failed sort shows the unchanged old detail order')
+        no_local(m, f'Sort {mode} rollback')
+
+    cfg = {}
+    cfg['created'] = [pl(1, 'Owned One')]
+    mk_detail(cfg, 1, 'Owned One', songs=[song(i, f'Track {i}') for i in range(1, 5)])
+    m = open_detail(cfg, row='Owned One')
+    open_card(m); page_click(m, 'vs_item9')
+    page_tap(m, row_y(TOP_MENU, 1))
+    expect(step(m) == 1, 'the sort request runs before Back')
+    page_click(m, 'btn_return')
+    page_tick(m)
+    expect(m.wtext.get(m.widgets['nemusic_title']) == 'Owned One'
+           and order_of(m, tuple(f'Track {i}' for i in range(1, 5))) == [f'Track {i}' for i in range(1, 5)]
+           and 'Try Again' not in toasts(m),
+           'Back drops the pending sort and returns to the old detail order with no toast')
+    expect(step(m, want=0) == 0, 'the cancelled sort result is dropped and never resent')
+    no_local(m, 'Sort Back stale')
+
+    # 6. No local sort/DB files from any drag/sort callback and cleanup on destroy/auth reset
+    cfg = {}
+    cfg['created'] = [pl(1, 'Owned One')]
+    mk_detail(cfg, 1, 'Owned One', songs=[song(1), song(2), song(3)])
+    m = open_detail(cfg, row='Owned One')
+    open_card(m); page_click(m, 'vs_item7')
+    page_tap(m, row_y(TOP_TRACKS, 0), x=100)
+    drag(m, row_y(TOP_TRACKS, 0), row_y(TOP_TRACKS, 2))
+    d = m.bound[(m.window, O['EVT_DESTROY'])]
+    m.call(d[0], a0=d[1], a1=0, count=10_000_000)
+    expect(m.call(PSYMS['nemusic_active'], count=200_000) == 0 and step(m, want=0) == 0,
+           'destroying the page drops a pending track order job')
+    no_local(m, 'destroy cleanup')
 
 
 def upnext_tests(ctx):
@@ -15632,6 +16412,6 @@ def upnext_tests(ctx):
 
 
 SECTIONS = [registry_tests, qr_tests, parse_tests, cookie_tests, format_tests, http_tests, api_tests, playlist_api_tests, artist_tests, login_tests, login_ui_tests,
-            likes_api_tests, likes_state_tests, favorites_ui_tests, favorites_queue_tests, cover_tests, queue_tests, refresh_tests, lifecycle_tests, playlist_ui_asset_tests, ui_tests, menu_integration_tests, isolation_tests, review_fix_tests, lyric_tests, paging_tests, view_sort_tests, az_view_tests, selection_tests, playlist_manage_tests, playlist_info_tests, playlist_songs_tests,
+            likes_api_tests, likes_state_tests, favorites_ui_tests, favorites_queue_tests, cover_tests, queue_tests, refresh_tests, lifecycle_tests, playlist_ui_asset_tests, ui_tests, menu_integration_tests, isolation_tests, review_fix_tests, lyric_tests, paging_tests, view_sort_tests, az_view_tests, selection_tests, playlist_manage_tests, playlist_info_tests, playlist_songs_tests, playlist_sort_tests,
             charts_tests, artist_ui_tests, search_tests, cache_tests, list_cache_tests, stream_cache_tests, stream_play_tests, dark_cache_tests, download_tests, download_ui_tests, album_add_tests, album_remove_tests,
             cached_group_tests, audit_fix_tests, audit2_fix_tests, upnext_tests]
