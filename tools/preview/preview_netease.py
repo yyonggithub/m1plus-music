@@ -9,7 +9,7 @@ the 52 px artist rows), a filtered variant and a Russian long-translation varian
 a chart list (names, update frequencies and covers), a playlist's tracks, playlist and album Grid/List views with [... | Now Playing] and the small title ending at 214, the album Title A-Z list (section headers and rail), the shared view-sort card opened by "..." on playlists/albums (Grid/List + Default/Title/Tracks/Plays or Artist/Year), song lists (Select + Default/Title/Artist/Album) and album tracks (Select + Add to My Albums + the four sorts) with the ticked direction line, the Add to Playlist target picker (created playlists only, no sort card), song-list selection mode (26 px marks, marked-row tint, shifted rows, "2 Selected", Select All and the five-icon Download / Play Next / Play After / Add / Remove bar), the six-row song sheet (Play Now / Like | Play Next / Play After | Pause Download / Cancel Download with its two group hairlines),
 the Cached Songs artist list (sorting in the ... popup), the NetEase Settings page (Audio Quality and Cache) and the Audio
 Quality and NetEase Cache pickers in English and Chinese, the liked-row stars and Favorites list (no stars) plus Cached Songs tracks, the playlist
-operation pages (the Created/Subscribed list action cards, Manage Playlists for Created and Subscribed, the playlist Edit mode with marks, handles and
+operation pages (the Created list action card, Manage Playlists for Created and Subscribed, the playlist Edit mode with marks, handles and
 the Delete | + bar, Edit Playlist Info with its red Delete Playlist row, Change Song Sort, Add Songs search with its plus/check marks, the picker's
 New Playlist row, and the owned/non-owned playlist detail cards with four actions and the eight-row vs_glass8), and the Sign In window in SHOW_QR
 (white card, 4-module quiet zone), SCANNED, EXPIRED and BLOCKED.
@@ -531,7 +531,7 @@ def _manage_page(s, created):
     their faint fill and 26 px marks; Created rows also carry the drag handle at SG_HANDLE_CX (Favorites stays unmarked), the
     bottom glass pill reads Delete or Uncollect."""
     im = Image.new('RGBA', (W, H), (0, 0, 0, 255))
-    _nav(s, im, back='ah_nav_close', selall='Select All', text=tr(s, '%d Selected').replace('%d', '2'))
+    _nav(s, im, back='ah_nav_close', selall='Select All', text=tr(s, '%d Selected').replace('%d', '2'), np=False)
     _title(s, im, tr(s, 'Created Playlists' if created else 'Subscribed Playlists'))
     if created:
         marked = {1, 3}
@@ -593,7 +593,7 @@ def _edit_mode(s):
     """Owned playlist Edit mode (NP_PLAYLIST_TRACKS in np.edit_mode): glass ✓, "%d Selected", Select All, no pills or "..." / Now
     Playing; marked rows with faint fill and marks, every track row's handle at SG_HANDLE_CX, and the Delete (red trash) | + bar."""
     im = Image.new('RGBA', (W, H), (0, 0, 0, 255))
-    _nav(s, im, back='ah_nav_done', selall='Select All', text=tr(s, '%d Selected').replace('%d', '2'))
+    _nav(s, im, back='ah_nav_done', selall='Select All', text=tr(s, '%d Selected').replace('%d', '2'), np=False)
     _title(s, im, 'Road Trip')
     marked = {1, 3}
     for i, (title, sub, color) in enumerate(EDIT_TRACKS):
