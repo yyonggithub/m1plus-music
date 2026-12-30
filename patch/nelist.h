@@ -9,15 +9,15 @@
 #define NE_LIST_MAX_ENTRIES 256
 #define NE_LIST_MAX_TOTAL (16u << 20)
 #define NE_LIST_KEY_MAX 128
-/* ne_list_cache_t.detail_flags bits: cached playlist detail ownership/subscription/privacy state. */
+/* ne_list_cache_t.detail_flags bits: cached playlist detail ownership/subscription/liked/privacy state. */
 #define NE_DETAIL_PRIVATE 64
-#define NE_LIST_DETAIL_MASK (NE_ROW_OWNED | NE_ROW_SUBSCRIBED | NE_DETAIL_PRIVATE)
+#define NE_LIST_DETAIL_MASK (NE_ROW_LIKED | NE_ROW_OWNED | NE_ROW_SUBSCRIBED | NE_DETAIL_PRIVATE)
 
 typedef struct {
     ne_rows_t rows;
     int more, offset, truncated, first_n, first_more;
     unsigned saved; /* wall-clock save time (or 0 to stamp now) */
-    int detail_flags; /* detail scope only: NE_ROW_OWNED / NE_ROW_SUBSCRIBED / NE_DETAIL_PRIVATE */
+    int detail_flags; /* detail scope only: NE_ROW_LIKED / NE_ROW_OWNED / NE_ROW_SUBSCRIBED / NE_DETAIL_PRIVATE */
 } ne_list_cache_t;
 
 /* Load key's list cache into out (zeroed on a miss); 1 valid cache (even with no rows), 0 miss/corrupt/invalid. Corrupt/unreadable-over-cap files are removed. */

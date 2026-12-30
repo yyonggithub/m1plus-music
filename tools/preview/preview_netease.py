@@ -6,7 +6,7 @@
 WORKDIR is a built tree (work/mod-release). Writes netease-*.png (320 x 450) to OUTDIR: the logged-out root (sign-in prompt, Scan / Import pills and Cached Songs), the logged-in root
 with a long Chinese nickname and seven rows including Search between Artists and Podcasts, the search result categories (the top-navbar search field between Back and Now Playing, no exterior X, the Artists / Albums / Songs / Playlists chips directly below it, rows and Songs-only pills with the compact Select button), the Artists filter/list page (measured and stretched 16 px area/type filter rows, a compactly wrapped 16 px initial row, selected pills and
 the 52 px artist rows), a filtered variant and a Russian long-translation variant, Hot Songs (VIP / TRIAL badges, a long clipped title, the 1000-track caption), the artist's Albums (release years), My Music L1 (Favorites first), the chart category page,
-a chart list (names, update frequencies and covers), a playlist's tracks, playlist and album Grid/List views with [... | Now Playing] and the small title ending at 214, the album Title A-Z list (section headers and rail), the shared view-sort card opened by "..." on playlists/albums (Grid/List + Default/Title/Tracks/Plays or Artist/Year), song lists (Select + Default/Title/Artist/Album) and album tracks (Select + Add to My Albums + the four sorts) with the ticked direction line, the Add to Playlist target picker (created playlists only, no sort card), song-list selection mode (26 px marks, marked-row tint, shifted rows, "2 Selected", Select All and the five-icon Download / Play Next / Play After / Add / Remove bar), the six-row song sheet (Play Now / Like | Play Next / Play After | Pause Download / Cancel Download with its two group hairlines),
+a chart list (names, update frequencies and covers), a playlist's tracks, playlist and album Grid/List views with [... | Now Playing] and the small title ending at 214, the album Title A-Z list (section headers and rail), the shared view-sort card opened by "..." on playlists/albums (Grid/List + Default/Title/Tracks/Plays or Artist/Year), song lists (Select + Default/Title/Artist/Album) and album tracks (Select + Add to My Albums + the four sorts) with the ticked direction line, the Add to Playlist target picker (created playlists only, no sort card), song-list selection mode (26 px marks, marked-row tint, shifted rows, "2 Selected", Select All and the five-icon Download / Play Next / Play After / Add / Remove bar), the eight-row song sheet (Play Now / Like | Play Next / Play After | Pause Download / Cancel Download | Add to Playlist | Remove from Playlist with its four group hairlines),
 the Cached Songs artist list (sorting in the ... popup), the NetEase Settings page (Audio Quality and Cache) and the Audio
 Quality and NetEase Cache pickers in English and Chinese, the liked-row stars and Favorites list (no stars) plus Cached Songs tracks, the playlist
 operation pages (the Created list action card, Manage Playlists for Created and Subscribed, the playlist Edit mode with marks, handles and
@@ -606,8 +606,8 @@ def _edit_mode(s):
 
 def _add_songs(s):
     """Add Songs search (NP_SEARCH_RESULTS with add_pid): the check disc where Back was, the 201 px search field and clear button,
-    no title/chips/pills/Now Playing; rows start at the navbar with the 24 px circle-plus (not in the playlist) or grey
-    circle-check (already in it) at x 276, no "...", text ending at TRACK_TEXT_END."""
+    the fitted "Add to <name>" large title above the rows, no chips/pills/Now Playing; rows start under the title with the
+    24 px circle-plus (not in the playlist) or grey circle-check (already in it) at x 276, no "...", text ending at TRACK_TEXT_END."""
     im = Image.new('RGBA', (W, H), (0, 0, 0, 255)); d = ImageDraw.Draw(im)
     d.rectangle((0, 0, W - 1, NAV - 1), fill=(0, 0, 0))
     PS.glass(s, im, 'ah_nav_done', 7, 44)
@@ -615,13 +615,15 @@ def _add_songs(s):
     im.alpha_composite(s.img('qk_mag'), (59 + 12, 7 + 10))
     s.text(im, 59 + 36, 7 + 18, 'Blue', 18, INK)
     im.alpha_composite(s.img('qk_clear'), (59 + 201 - 36 + 10, 7 + 10))
+    _title(s, im, tr(s, 'Add to %s').replace('%s', 'Road Trip'))
     plus = s.img('sg_padd')
     done = Image.new('RGBA', (O['RM_DOTS_PX'],) * 2, (0x8E, 0x8E, 0x93, 0))
     done.putalpha(s.img('sg_pdone').getchannel('A'))
     rows = (('Blue in Green', 'Miles Davis', 0, done), ('Night Drive', 'Midnight Ensemble', 3, plus),
             ('Kind of Blue', 'Miles Davis', 0, done), ('So What', 'Miles Davis', 0, plus))
+    top = NAV + O['SG_TITLE_H'] + 8
     for i, (title, sub, color, mk) in enumerate(rows):
-        _track_row(s, im, NAV + i * TRACK, title, sub, color, marker=mk, right=TRACK_TEXT_END)
+        _track_row(s, im, top + i * TRACK, title, sub, color, marker=mk, right=TRACK_TEXT_END)
     return im
 
 
@@ -676,21 +678,22 @@ def _selection(s):
 
 
 def _row_sheet(s):
-    """The NetEase song row sheet (patch/nepage.c np_open_rowmenu + patch/rowmenu.c): the 6-row glass card with the group
-    hairlines after Like and Play After; Play Now / Like | Play Next / Play After | Pause Download / Cancel Download."""
+    """The NetEase song row sheet (patch/nepage.c np_open_rowmenu + patch/rowmenu.c): the 8-row pc_sheet8 with four group
+    hairlines: Play Now / Like | Play Next / Play After | Pause Download / Cancel Download | Add to Playlist | Remove from Playlist."""
     im = _tracks(s)
     im.alpha_composite(Image.new('RGBA', im.size, (0, 0, 0, 0x82)))
-    rows = (('Play Now', 'rm_ic_pplay'), ('Unlike', 'rm_ic_fav'), ('Play Next', 'rm_ic_next'),
-            ('Play After', 'rm_ic_after'), ('Pause Download', 'pod_ic_pause'), ('Cancel Download', 'rm_ic_cxdl'))
+    rows = (('Play Now', 'rm_ic_pplay'), ('Like', 'rm_ic_fav'), ('Play Next', 'rm_ic_next'),
+            ('Play After', 'rm_ic_after'), ('Pause Download', 'pod_ic_pause'), ('Cancel Download', 'rm_ic_cxdl'),
+            ('Add to Playlist', 'rm_ic_add'), ('Remove from Playlist', 'pod_ic_remove_red'))
     rh = O['PM_ROW_H']; y0 = H - len(rows) * rh
     im.alpha_composite(s.img('pc_sheet%d' % len(rows)), (0, y0))
     for i, (label, glyph) in enumerate(rows):
         y = y0 + i * rh
-        if i in (2, 4):
+        if i in (2, 4, 6, 7):
             im.alpha_composite(Image.new('RGBA', (W, 1), (255, 255, 255, 0x22)), (0, y))
         g = s.img(glyph)
         im.alpha_composite(g, (14, y + (rh - g.height) // 2))
-        s.text(im, 48, y + rh / 2, tr(s, label), 18, INK)
+        s.text(im, 48, y + rh / 2, tr(s, label), 18, (0xFF, 0x6B, 0x6B) if label == 'Remove from Playlist' else INK)
     return im
 
 

@@ -69,7 +69,7 @@ typedef struct {
 typedef struct {
     char name[NE_TITLE], description[NE_DESC_MAX + 1], tags[NE_TAGS_MAX + 1];
     unsigned track_count;
-    unsigned char owned, subscribed, privacy, complete;
+    unsigned char owned, subscribed, privacy, complete, liked;
     int nids;
     char (*ids)[NE_ID];
     unsigned *added_at;
@@ -111,7 +111,8 @@ int ne_parse_album_meta(const char *j, unsigned n, const char *song_id, ne_meta_
 /* Parses the playlist detail answer into out (zeroed first): playlist name/description/tags/privacy/creator/subscribed,
  * trackCount and, for a complete trackIds snapshot (all valid unique ids, count == trackCount, <= NE_ROWS_MAX), the
  * ids, added_at seconds (trackIds[].at ms, 0 on missing/overflow) and unavailable flags (privileges[].st < 0).
- * owned is 1 only when uid is non-NULL and matches creator.userId and the playlist is not subscribed.
+ * owned is 1 only when uid is non-NULL, matches creator.userId and the playlist is not subscribed/liked (specialType 5);
+ * liked is 1 for specialType 5 (Favorites), never editable.
  * Returns 1 when the playlist object exists (complete=0 when the snapshot is absent/partial), 0 otherwise. */
 int ne_parse_playlist_info(const char *j, unsigned n, const char *uid, ne_playlist_info_t *out);
 /* Releases the snapshot arrays (if allocated) and zeroes p. */

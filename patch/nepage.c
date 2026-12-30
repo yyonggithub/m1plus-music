@@ -82,6 +82,7 @@
 #define NP_SEARCH_CHIP_GAP 6
 #define NP_SEARCH_SEP_Y 32
 #define NP_SEARCH_LIST_Y 34
+#define NP_ADD_TOP (SG_TITLE_H + 8) /* Add Songs: the large "Add to <name>" title above the rows (no chips or pills) */
 enum { NP_SCAT_ARTISTS, NP_SCAT_ALBUMS, NP_SCAT_SONGS, NP_SCAT_PLAYLISTS };
 #define NP_SEARCH_CAT_N 4
 
@@ -387,6 +388,7 @@ static void np_pick_close(void);
 static void np_pick_insert_created(const char *pid, const char *name);
 static void np_list_insert_created(const char *pid, const char *name);
 static void np_manage_rows_loaded(void);
+static void np_manage_auto_more(void);
 static void np_manage_changed(void);
 static void np_manage_sync(void);
 static void np_manage_finish(void);
@@ -401,6 +403,8 @@ static int np_detail_fresh_for(const char *pid);
 static void np_detail_take(const char *pid, ne_playlist_info_t *pl);
 static int np_detail_need(void);
 static int np_detail_flags(const np_frame_t *f);
+static int np_detail_rejects(const char *pid);
+static int np_detail_editable(const char *pid);
 static void np_detail_request_bg(void);
 static void np_info_open(const char *pid, const char *name);
 static int np_info_row(int row);
@@ -409,6 +413,7 @@ static void np_info_fill_rows(void);
 static void np_collect_toggle(int collect);
 static int np_is_info_kind(int k);
 static int np_detail_liked(const np_frame_t *f);
+static int np_is_favorites_page(void);
 static void np_info_name_done(const char *text);
 static void np_info_desc_done(const char *text);
 static void np_info_tags_done(const char *text);
@@ -576,7 +581,8 @@ static int np_is_info_kind(int k) { return k == NP_PLAYLIST_INFO; }
 static int np_is_sort_kind(int k) { return k == NP_PLAYLIST_SORT; }
 static int np_detail_liked(const np_frame_t *f) {
     if (!f || f->kind != NP_PLAYLIST_TRACKS) return 0;
-    return f->liked || f->favorites || (f->id[0] && np.fav_id[0] && !strcmp(f->id, np.fav_id));
+    return f->liked || f->favorites || (f->id[0] && np.fav_id[0] && !strcmp(f->id, np.fav_id)) ||
+           (f->id[0] && np_detail_fresh_for(f->id) && np.detail.liked);
 }
 
 /* The list views that share View & Sort state (docs/superpowers/specs design section 2): playlist lists, album lists and song lists;
@@ -621,12 +627,19 @@ static int np_sel_kind(int kind) {
     }
 }
 
-static int np_select_available(int kind) { return np_sel_kind(kind) && np.rows.n > 0 && !np.loading && !np.error_key; }
+static int np_select_available(int kind) {
+    if (!np_sel_kind(kind) || np.rows.n <= 0) return 0;
+    if (kind == NP_PLAYLIST_TRACKS) return 1; /* (cached detail rows stay selectable during a detail refresh/error) */
+    return !np.loading && !np.error_key;
+}
 
 static int np_can_remove_playlist(void) {
     if (!np.logged || np.depth < 0 || np.depth >= NP_FRAMES) return 0;
     np_frame_t *f = &np.stack[np.depth];
-    return f->kind == NP_PLAYLIST_TRACKS && f->owned && f->id[0];
+    if (f->kind != NP_PLAYLIST_TRACKS || !f->owned || !f->id[0]) return 0;
+    if (f->liked && !f->favorites) return 0; /* (a liked playlist opened outside Favorites is never editable) */
+    if (!f->favorites && np_detail_rejects(f->id)) return 0;
+    return 1;
 }
 
 static void np_view_reset(void) {
@@ -694,7 +707,7 @@ static int np_can_remove_row_playlist(void) {
     if (!np.logged || np.depth < 0 || np.depth >= NP_FRAMES) return 0;
     np_frame_t *f = &np.stack[np.depth];
     return f->kind == NP_PLAYLIST_TRACKS && f->owned && !f->subscribed && f->id[0] && !f->favorites &&
-           !np_detail_liked(f) && !np_is_favorites_page();
+           !np_detail_liked(f) && !np_is_favorites_page() && np_detail_editable(f->id);
 }
 static int np_empty_add_row(void) {
     if (np.depth < 0 || np.depth >= NP_FRAMES) return 0;
@@ -721,7 +734,7 @@ static int np_rows_top(int kind) {
         return NP_ART_BAR_Y + (np.art_area_rows + np.art_type_rows + np.art_init_rows) * NP_ART_BAR_PITCH + 2;
     }
     if (kind == NP_SEARCH_RESULTS)
-        return np_add_active() ? 0 : NP_SEARCH_LIST_Y + (np_search_songs(kind) ? 8 + SG_PILL_H + 12 : 0);
+        return np_add_active() ? NP_ADD_TOP : NP_SEARCH_LIST_Y + (np_search_songs(kind) ? 8 + SG_PILL_H + 12 : 0);
     if (np_is_cache_kind(kind)) return NP_TOP_TRACKS;
     if (np_is_track_kind(kind)) return NP_TOP_TRACKS;
     return NP_TOP_MENU;
@@ -1029,7 +1042,7 @@ static const char *np_write_key(int code) {
 
 static int np_detail_flags(const np_frame_t *f) {
     if (!f) return 0;
-    return (f->owned ? NE_ROW_OWNED : 0) | (f->subscribed ? NE_ROW_SUBSCRIBED : 0) |
+    return (f->liked ? NE_ROW_LIKED : 0) | (f->owned ? NE_ROW_OWNED : 0) | (f->subscribed ? NE_ROW_SUBSCRIBED : 0) |
            (f->privacy ? NE_DETAIL_PRIVATE : 0);
 }
 
@@ -1045,11 +1058,19 @@ static int np_detail_fresh_for(const char *pid) {
     return pid && pid[0] && np.detail_fresh && !strcmp(np.detail_pid, pid);
 }
 
+static int np_detail_rejects(const char *pid) {
+    return pid && np_detail_fresh_for(pid) && (!np.detail.owned || np.detail.subscribed || np.detail.liked);
+}
+
+static int np_detail_editable(const char *pid) {
+    return pid && np_detail_fresh_for(pid) && np.detail.owned && !np.detail.subscribed && !np.detail.liked;
+}
+
 /* Moves a detail result's metadata/snapshot into the page state and applies its flags/title to matching playlist frames. */
 static void np_detail_take(const char *pid, ne_playlist_info_t *pl) {
     if (!pid || !pid[0] || !pl) return;
-    int has_meta =
-        pl->name[0] || pl->owned || pl->subscribed || pl->privacy || pl->description[0] || pl->tags[0] || pl->nids > 0;
+    int has_meta = pl->name[0] || pl->owned || pl->subscribed || pl->privacy || pl->liked || pl->description[0] ||
+                   pl->tags[0] || pl->nids > 0;
     ne_playlist_info_free(&np.detail);
     np.detail = *pl;
     memset(pl, 0, sizeof *pl);
@@ -1060,8 +1081,8 @@ static void np_detail_take(const char *pid, ne_playlist_info_t *pl) {
         np.edit_info = 1;
         np_edit_snapshot_sync();
     }
-    int fl = (np.detail.owned ? NE_ROW_OWNED : 0) | (np.detail.subscribed ? NE_ROW_SUBSCRIBED : 0) |
-             (np.detail.privacy == 10 ? NE_DETAIL_PRIVATE : 0);
+    int fl = (np.detail.liked ? NE_ROW_LIKED : 0) | (np.detail.owned ? NE_ROW_OWNED : 0) |
+             (np.detail.subscribed ? NE_ROW_SUBSCRIBED : 0) | (np.detail.privacy == 10 ? NE_DETAIL_PRIVATE : 0);
     np.cache_detail_flags = fl;
     for (int i = 0; i <= np.depth && i < NP_FRAMES; ++i) {
         np_frame_t *g = &np.stack[i];
@@ -1072,10 +1093,12 @@ static void np_detail_take(const char *pid, ne_playlist_info_t *pl) {
             g->owned = 1;
             g->subscribed = 0;
             g->privacy = 0;
+            g->liked = 1;
         } else {
             g->owned = np.detail.owned ? 1 : 0;
             g->subscribed = np.detail.subscribed ? 1 : 0;
             g->privacy = np.detail.privacy == 10 ? 1 : 0;
+            g->liked = np.detail.liked ? 1 : 0;
         }
         if (np.detail.name[0] && !(g->kind == NP_PLAYLIST_TRACKS && g->favorites)) {
             np_copy(g->title, sizeof g->title, np.detail.name);
@@ -1321,7 +1344,7 @@ static void np_set_title(void) {
                                                     : title;
     if (np.big) {
         m1_fit(np.big, big, SG_TITLE_W);
-        widget_set_visible(np.big, f->kind != NP_SEARCH_RESULTS, 0);
+        widget_set_visible(np.big, f->kind != NP_SEARCH_RESULTS || (f->kind == NP_SEARCH_RESULTS && f->add_pid[0]), 0);
     }
     if (np.title && !np.select) m1_fit(np.title, title, np_title_room());
     if (np.title) widget_set_visible(np.title, 0, 0);
@@ -1436,6 +1459,11 @@ static void np_card_open(void) {
     np.card_mode = NP_CARD_VIEW;
     np_card_config(kind, group);
     vs_menu(&np.vs, 1, np_sort_effective(kind, group), np.lrev[group], np.lview[group] == NP_VIEW_LIST);
+    if (kind == NP_PLAYLIST_TRACKS && np.depth >= 0 && np.depth < NP_FRAMES) {
+        np_frame_t *f = &np.stack[np.depth];
+        if (f->id[0] && !f->owned && !np_detail_fresh_for(f->id) && !np_detail_liked(f) && !np_is_favorites_page())
+            np_detail_request_bg(); /* (non-owned cached detail: fetch metadata so Collect can appear; silent offline) */
+    }
 }
 
 /* A sort row: an unselected row sets its default direction, the selected row reverses it (Default stays plain and cannot reverse).
@@ -2060,13 +2088,25 @@ static void np_manage_mark_keep(int free_after) {
     if (free_after) np_manage_keep_free();
 }
 
+static void np_manage_auto_more(void) {
+    if (!np.manage || np.manage != 1 || np.depth < 0 || np.depth >= NP_FRAMES) return;
+    if (np.stack[np.depth].kind != NP_MY_CREATED || np_is_pick()) return;
+    if (!np.page_more || np.rows.truncated || np.rows.n >= NE_ROWS_MAX || np.page_error || np.page_loading_more) return;
+    if (np.loading || np.waiting_kind || np.cache_stale || np.refreshing) return;
+    np_request_more();
+}
+
 static void np_manage_rows_loaded(void) {
     if (!np.manage) return;
-    if (!m1_sel_reset(&np.sel, (unsigned)np_display_n())) return;
+    if (!m1_sel_reset(&np.sel, (unsigned)np_display_n())) {
+        np_manage_auto_more();
+        return;
+    }
     np.sel.on = 1;
     np_manage_mark_keep(1);
     m1_sel_head(&np.sel);
     np_manage_sync();
+    np_manage_auto_more();
 }
 
 static void np_manage_enter(int kind_created) {
@@ -2101,9 +2141,7 @@ static void np_manage_enter(int kind_created) {
     np.title_on = -1;
     np_sync_search_ui();
     np_manage_sync();
-    if (np.manage == 1 && np.page_more && !np.rows.truncated && np.rows.n < NE_ROWS_MAX && !np.page_loading_more &&
-        !np.page_error)
-        np_request_more();
+    np_manage_auto_more();
     np_update_layout();
     np_rail_update();
     np_title_update();
@@ -2428,7 +2466,7 @@ static void np_pick_insert_created(const char *pid, const char *name) {
 static int np_info_ready(np_frame_t **out) {
     if (!np.win || !np.logged || np.depth < 0 || np.depth >= NP_FRAMES) return 0;
     np_frame_t *f = &np.stack[np.depth];
-    if (f->kind != NP_PLAYLIST_INFO || !f->id[0] || !np_detail_fresh_for(f->id)) return 0;
+    if (f->kind != NP_PLAYLIST_INFO || !f->id[0] || !np_detail_editable(f->id)) return 0;
     if (out) *out = f;
     return 1;
 }
@@ -2472,6 +2510,7 @@ static int np_info_row(int row) {
 
 static void np_info_open(const char *pid, const char *name) {
     if (!np.win || !pid || !pid[0] || np_write_busy() || np.depth < 0 || np.depth >= NP_FRAMES - 1) return;
+    if (np_detail_fresh_for(pid) && !np_detail_editable(pid)) return;
     np_push(NP_PLAYLIST_INFO, 0, name ? name : "", pid);
 }
 
@@ -2755,7 +2794,8 @@ static int np_manage_sortable_row(int r) {
     int raw = np_display_raw(r);
     if (raw < 0 || raw >= np.rows.n) return 0;
     ne_row_t *row = &np.rows.v[raw];
-    return row->kind == NE_ROW_PLAYLIST && (row->flags & NE_ROW_OWNED) && !(row->flags & NE_ROW_LIKED);
+    return row->kind == NE_ROW_PLAYLIST && (row->flags & NE_ROW_OWNED) && !(row->flags & NE_ROW_SUBSCRIBED) &&
+           !(row->flags & NE_ROW_LIKED);
 }
 
 static int np_manage_reorder_on(void) {
@@ -2778,7 +2818,7 @@ static int np_edit_reorder_on(void) {
     if (!np.win || np.depth < 0 || np.depth >= NP_FRAMES) return 0;
     np_frame_t *f = &np.stack[np.depth];
     if (f->kind != NP_PLAYLIST_TRACKS || !np.edit_pid[0] || strcmp(f->id, np.edit_pid)) return 0;
-    if (!np_detail_fresh_for(np.edit_pid) || !np.detail.complete || np.detail.nids <= 0 || np.detail.nids > NE_ROWS_MAX)
+    if (!np_detail_editable(np.edit_pid) || !np.detail.complete || np.detail.nids <= 0 || np.detail.nids > NE_ROWS_MAX)
         return 0;
     if (np.rows.truncated || np.rows.n != np.detail.nids) return 0;
     if (!np.edit_snapshot || np.edit_snapshot_n != np.rows.n) return 0;
@@ -2951,7 +2991,9 @@ static int np_order_send_manage(void) {
         int raw = np_display_raw(i);
         if (raw < 0 || raw >= np.rows.n) continue;
         ne_row_t *row = &np.rows.v[raw];
-        if (row->kind != NE_ROW_PLAYLIST || !(row->flags & NE_ROW_OWNED) || (row->flags & NE_ROW_LIKED)) continue;
+        if (row->kind != NE_ROW_PLAYLIST || !(row->flags & NE_ROW_OWNED) || (row->flags & NE_ROW_SUBSCRIBED) ||
+            (row->flags & NE_ROW_LIKED))
+            continue;
         np_copy(ids[n], NE_ID, row->id);
         if (ids[n][0]) ++n;
     }
@@ -3260,7 +3302,7 @@ static void np_sort_fill_rows(void) {
     np_clear_rows();
     if (np.depth < 0 || np.depth >= NP_FRAMES) return;
     np_frame_t *f = &np.stack[np.depth];
-    if (f->kind != NP_PLAYLIST_SORT || !np_detail_fresh_for(f->id) || !np.detail.complete) return;
+    if (f->kind != NP_PLAYLIST_SORT || !np_detail_editable(f->id) || !np.detail.complete) return;
     ne_row_t *rv = (ne_row_t *)calloc(NP_SORT_N, sizeof *rv);
     if (!rv) return;
     for (int i = 0; i < NP_SORT_N; ++i) {
@@ -3280,7 +3322,7 @@ static int np_sort_frame(void) {
 static int np_sort_has_snapshot(void) {
     if (!np_sort_frame()) return 0;
     np_frame_t *f = &np.stack[np.depth];
-    return f->id[0] && np_detail_fresh_for(f->id) && np.detail.complete && np.detail.nids <= NE_ROWS_MAX;
+    return f->id[0] && np_detail_editable(f->id) && np.detail.complete && np.detail.nids <= NE_ROWS_MAX;
 }
 
 static void np_sort_open(void) {
@@ -3289,7 +3331,7 @@ static void np_sort_open(void) {
     if (f->kind != NP_PLAYLIST_TRACKS || !f->id[0] || np_is_pick() || !f->owned || f->subscribed || f->favorites ||
         np_detail_liked(f) || np_is_favorites_page())
         return;
-    if (np_detail_fresh_for(f->id) && (!np.detail.owned || np.detail.subscribed)) return;
+    if (np_detail_fresh_for(f->id) && (!np.detail.owned || np.detail.subscribed || np.detail.liked)) return;
     char pid[NE_ID], name[NE_TITLE];
     np_copy(pid, sizeof pid, f->id);
     np_copy(name, sizeof name, np_detail_fresh_for(f->id) && np.detail.name[0] ? np.detail.name : f->title);
@@ -4655,6 +4697,7 @@ static void np_edit_mode_enter(void) {
     np_frame_t *f = &np.stack[np.depth];
     if (f->kind != NP_PLAYLIST_TRACKS || !f->id[0] || f->favorites || np_detail_liked(f) || !f->owned || f->subscribed)
         return;
+    if (np_detail_fresh_for(f->id) && !np_detail_editable(f->id)) return;
     rowmenu_close(&np.rm);
     rowmenu_close(&np.popup);
     np_card_close();
@@ -4721,6 +4764,7 @@ static void np_edit_delete_marked(void) {
     if (np.depth < 0 || np.depth >= NP_FRAMES) return;
     np_frame_t *f = &np.stack[np.depth];
     if (f->kind != NP_PLAYLIST_TRACKS || strcmp(f->id, np.edit_pid)) return;
+    if (!np_detail_editable(np.edit_pid)) return;
     char (*ids)[NE_ID] = (char (*)[NE_ID])0;
     int n = np_sel_song_ids(&ids);
     if (n <= 0) return;
@@ -4751,7 +4795,7 @@ static void np_add_title(char *out, unsigned cap, const char *name) {
 
 static void np_add_songs_open(const char *pid, const char *name) {
     if (!np.win || !pid || !pid[0] || np.depth < 0 || np.depth >= NP_FRAMES - 1 || !np.logged) return;
-    if (!np_detail_fresh_for(pid) || !np.detail.complete) return;
+    if (!np_detail_editable(pid) || !np.detail.complete) return;
     np_add_have_free();
     int n = np.detail.nids;
     if (n > NE_ROWS_MAX) n = NE_ROWS_MAX;
@@ -4793,6 +4837,7 @@ static void np_edit_add_open(void) {
     np_frame_t *f = &np.stack[np.depth];
     if (f->kind != NP_PLAYLIST_TRACKS || !f->id[0] || f->favorites || np_detail_liked(f) || !f->owned || f->subscribed)
         return;
+    if (np_detail_fresh_for(f->id) && !np_detail_editable(f->id)) return;
     char pid[NE_ID], name[NE_TITLE];
     np_copy(pid, sizeof pid, f->id);
     if (!np_detail_fresh_for(f->id)) {
@@ -5625,10 +5670,12 @@ static void np_load(int keep) {
                             f->owned = 1;
                             f->subscribed = 0;
                             f->privacy = 0;
+                            f->liked = 1;
                         } else {
                             f->owned = (fl & NE_ROW_OWNED) ? 1 : 0;
                             f->subscribed = (fl & NE_ROW_SUBSCRIBED) ? 1 : 0;
                             f->privacy = (fl & NE_DETAIL_PRIVATE) ? 1 : 0;
+                            f->liked = (fl & NE_ROW_LIKED) ? 1 : 0;
                         }
                     }
                 }
@@ -5640,11 +5687,15 @@ static void np_load(int keep) {
             np.waiting_kind = 0;
             np.req_gen = 0;
             np.wait_deadline = 0;
+        } else if (hit && f->kind == NP_PLAYLIST_TRACKS && (f->favorites || f->liked || np_is_favorites_page())) {
+            np.waiting_kind = 0;
+            np.req_gen = 0;
+            np.cache_stale = 0;
         } else if (hit && fresh && (!force || detail_need)) {
             np.waiting_kind = 0;
             np.req_gen = 0;
             np.cache_stale = 0;
-            if (detail_need) np_detail_need();
+            if (detail_need && force) np_detail_need();
         } else {
             if (!hit) np.loading = 1;
             np.waiting_kind = NE_KIND_ROWS;
@@ -5797,8 +5848,9 @@ static int np_on_sfield_clear(void *ctx, void *e) {
 static void np_open_search(void) {
     if (!np.win) return;
     if (keyboard_open(TR("Search"), TR("Search"), np.search[0] ? np.search : (const char *)0, np_search_done,
-                      (kb_cancel_fn)0, 0) == 0)
-        (void)keyboard_set_categories(np_add_active() ? NP_SCAT_SONGS : np.search_cat, np_search_cat_cb);
+                      (kb_cancel_fn)0, 0) == 0 &&
+        !np_add_active())
+        (void)keyboard_set_categories(np.search_cat, np_search_cat_cb);
 }
 
 static void np_open_favorites(void) {
@@ -8090,9 +8142,18 @@ static void np_handle_rows(ne_result_t *r) {
             np_copy(pid, sizeof pid, np.stack[np.depth].id);
             np_detail_take(pid, &r->pl);
             np.error_key = 0;
-            np_info_fill_rows();
-            np_order_sync(0);
-            np_set_title();
+            if (!np_detail_editable(pid)) {
+                if (np.depth > 0 && np.stack[np.depth].kind == NP_PLAYLIST_INFO &&
+                    !strcmp(np.stack[np.depth].id, pid)) {
+                    --np.depth;
+                    np.force_refresh = 0;
+                    np_load(0);
+                }
+            } else {
+                np_info_fill_rows();
+                np_order_sync(0);
+                np_set_title();
+            }
         } else if (!bg) {
             np.error_key = np_err_key(r->code);
         }
@@ -8113,15 +8174,19 @@ static void np_handle_rows(ne_result_t *r) {
             char pid[NE_ID];
             np_copy(pid, sizeof pid, np.stack[np.depth].id);
             np_detail_take(pid, &r->pl);
-            if (np.sort_back_valid) ne_rows_free(&np.sort_back);
-            np.sort_back = r->rows;
-            memset(&r->rows, 0, sizeof r->rows);
-            np.sort_back_valid = 1;
-            np.error_key = 0;
-            if (!np.detail.complete) pod_toast(TR("Playlist is too large"));
-            np_sort_fill_rows();
-            np_order_sync(0);
-            np_set_title();
+            if (!np_detail_editable(pid)) {
+                np_sort_close_restore();
+            } else {
+                if (np.sort_back_valid) ne_rows_free(&np.sort_back);
+                np.sort_back = r->rows;
+                memset(&r->rows, 0, sizeof r->rows);
+                np.sort_back_valid = 1;
+                np.error_key = 0;
+                if (!np.detail.complete) pod_toast(TR("Playlist is too large"));
+                np_sort_fill_rows();
+                np_order_sync(0);
+                np_set_title();
+            }
         } else if (!bg) {
             np.error_key = np_err_key(r->code);
             np_sort_fill_rows();
@@ -8216,6 +8281,10 @@ static void np_handle_rows(ne_result_t *r) {
         char pid[NE_ID];
         np_copy(pid, sizeof pid, np.stack[np.depth].id);
         np_detail_take(pid, &r->pl);
+        if (edit_same && !np_detail_editable(pid)) {
+            np_edit_mode_leave();
+            edit_same = 0;
+        }
         if (edit_same && !np.detail.complete && !np.add_open_pending) pod_toast(TR("Playlist is too large"));
         if (edit_same && np.select && np.sel.bits && !np.edit_restore) np_edit_marks_capture();
     }
@@ -8243,9 +8312,7 @@ static void np_handle_rows(ne_result_t *r) {
                 if (np.manage) np_manage_rows_appended();
             }
         }
-        if (np.manage == 1 && np.page_more && !np.page_error && !np.rows.truncated && np.rows.n < NE_ROWS_MAX &&
-            !np.page_loading_more)
-            np_request_more();
+        np_manage_auto_more();
         np_update_layout();
         np_update_status();
         np_title_update();
@@ -8464,12 +8531,12 @@ static int neg_tick(const void *timer) {
         np_frame_t *f = &np.stack[np.depth];
         if (f->kind == NP_PLAYLIST_TRACKS && np_detail_fresh_for(f->id)) {
             np.add_open_pending = 0;
-            if (np.detail.complete) {
+            if (np_detail_editable(f->id) && np.detail.complete) {
                 char pid[NE_ID], name[NE_TITLE];
                 np_copy(pid, sizeof pid, f->id);
                 np_copy(name, sizeof name, np.detail.name[0] ? np.detail.name : f->title);
                 np_add_songs_open(pid, name);
-            } else
+            } else if (np_detail_editable(f->id))
                 pod_toast(TR("Playlist is too large"));
             np.dirty = 1;
         }
@@ -8541,6 +8608,7 @@ static int neg_tick(const void *timer) {
         if (np.write_op == NP_WRITE_CREATE_OP) {
             if (np.write_kind && np.write_gen) ne_api_drop(np.write_kind, np.write_gen);
             np_write_done();
+            np_nav_sync();
             np.create_name[0] = 0;
             pod_toast(TR("Try Again"));
         } else if (np.write_ids) {
@@ -8635,6 +8703,7 @@ static int neg_tick(const void *timer) {
             np.refresh_retry_at = now + NE_PAGE_RETRY_MS;
         }
     }
+    if (np.manage) np_manage_auto_more();
     if (np.depth >= 0 && np_paged_kind(np.stack[np.depth].kind) && np.page_more && !np.loading && !np.waiting_kind &&
         !np.page_loading_more && !np.page_error && (int)(now - np.page_retry_at) >= 0 && !np.cache_stale &&
         !np.refreshing && np.rows.n < NE_ROWS_MAX && np_off() + GRID_VIEW_H + NP_PAGE_NEAR >= np_content_h()) {

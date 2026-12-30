@@ -83,8 +83,9 @@ albums `playCount`/`year` (bounded, invalid 0). Search uses `result.songs`/`play
 `artists[]` + `hasMore`/`more` (cover/creator/count, artist alias/`img1v1Url`/`picUrl`); Recently
 Played dedupes ids. Playlist rows carry `NE_ROW_LIKED`/`OWNED`/`SUBSCRIBED` (`specialType == 5` first
 in Created; Created keeps owned, Subscribed keeps subscribed by uid). Detail fills `ne_playlist_info_t`:
-name, description, tags joined `;`, privacy, track_count, subscribed, owned (`creator.userId` == uid,
-not subscribed), complete `trackIds` snapshot (<=1000 unique valid ids, count == trackCount) with
+name, description, tags joined `;`, privacy, track_count, subscribed, liked (`specialType` 5), owned
+(`creator.userId`==uid, not subscribed/liked), complete `trackIds` (<=1000 unique valid ids, count ==
+trackCount) with
 `added_at` (`at` ms -> s, missing/overflow 0), `unavailable` (`privileges[].st < 0`, missing
 available); any defect leaves `complete=0` (never cached). Create parses top-level `id` else
 `playlist.id`. URLs stay `http(s)` on NetEase hosts (`music.126.net`, `music.163.com`, `126.net`,
@@ -176,11 +177,12 @@ use shared assets.
 
 ## Playlist operations
 
-Playlist operations (`patch/nepage.c`, `neapi.c`, `neparse.c`) are API/cache/page-memory only (never
-local SQLite, playlists, Favorites, pins, library, view/sort files or stock playlist actions).
+Playlist operations (`patch/nepage.c`, `neapi.c`, `neparse.c`) use only APIs/caches/page memory (never
+local SQLite, playlists, Favorites, pins, library, view/sort files or stock actions).
 
 - **Ownership/writes**: `NE_ROW_OWNED` (or fresh detail `owned`, not liked/Favorites) offers Edit/Edit
-  Info/Sort/Add Songs/Remove; non-owned fresh offers Collect/Uncollect; liked/Favorites only Select.
+  Info/Sort/Add Songs/Remove; non-owned fresh offers Collect/Uncollect; liked/Favorites only Select;
+  fresh detail revalidates ownership (stale modes close).
   One pending write per page (15 s timeout); repeats ignore while busy; failure keeps old state and
   toasts mapped guard/auth/blocked or `Try Again`, no retry. Accepted writes invalidate detail and
   playlist list caches (Created/Subscribed, Personalized, Search Playlists) and refresh; failed refresh
@@ -198,8 +200,9 @@ local SQLite, playlists, Favorites, pins, library, view/sort files or stock play
   (×, `Select Items`/`%d Selected`, Select All/Deselect All; list-plus/`...`/pills/Now Playing hidden).
   List rows shift `SG_SEL_COL`, 26 px marks, faint fill/hairline; grid marks cover corner; Favorites
   unmarked/no handle/not in order payload. Created list + Default + fully loaded (`!page_more`, not
-  truncated, <=1000, auto-fetch remaining) shows 20 px handles; drop moves rows/marks and posts complete
-  non-liked owned ids (`ne_api_playlist_order`; failure rollback + `Can't reorder playlist`). Subscribed
+  truncated, <=1000, auto-fetch remaining incl. Loading/stale) shows 20 px handles on owned
+  non-subscribed non-liked rows; drop moves rows/marks and posts that order
+  (`ne_api_playlist_order`; failure rollback + `Can't reorder playlist`). Subscribed
   has no handles/order. Bottom glass pill Delete/Uncollect dim without marks; confirm `Delete Playlist?`/
   `Uncollect Playlist?` or `%d playlists?`; marked ids one per request; all success toasts `Playlist
   Deleted`/`Playlists Deleted` or `Uncollected`/`Uncollected Playlists`, exits/top/clears/refreshes;
@@ -208,8 +211,8 @@ local SQLite, playlists, Favorites, pins, library, view/sort files or stock play
 - **Detail card/edit mode**: `...` offers owned Select/Edit/Edit Info/Sort + four sorts on eight-row
   `vs_glass8`; non-owned fresh Select + Collect/Uncollect (`vs_glass6`; confirm Uncollect, toasts
   `Collected`/`Uncollected`, invalidates caches); liked/Favorites only Select. Cached flags restore
-  owned/subscribed/privacy; metadata/snapshot actions force detail Loading/retry; incomplete/>1000
-  refuses `Playlist is too large`. Empty owned playlist shows Add Songs row (dark tile + plus); non-owned
+  liked/owned/subscribed/privacy; cached hits open quiet (stale bg refresh; non-owned card-open
+  metadata); metadata/snapshot actions force Loading/retry; incomplete/>1000 refuses `Playlist is too large`. Empty owned playlist shows Add Songs row (dark tile + plus); non-owned
   stays `No Results`. **Edit mode** hides pills/`...`, enters `m1_sel` with ✓, `%d Selected`/`Select
   Items`, Select All; rows get marks/faint fill and handles when fresh complete snapshot matches rows
   (`complete==1`, <=1000, not truncated); drag moves rows/marks in memory, posts full
@@ -233,8 +236,8 @@ local SQLite, playlists, Favorites, pins, library, view/sort files or stock play
   else posts full `op=update` + readback match (failure rollback + `Try Again` stays); success closes
   with new API order. Back restores saved rows.
 - **Add Songs/row menu**: Add Songs search (`NP_SEARCH_RESULTS` + `add_pid`) uses only NetEase
-  `/api/search/get` Songs (`type=1`); frame title `Add to <name>`; navbar shows glass ✓ + search field,
-  no title/chips/pills/Now Playing; rows start under navbar, hide `...`, show 24 px white circle-plus
+  `/api/search/get` Songs (`type=1`); fitted large title `Add to <name>`; navbar glass ✓ + search field,
+  no chips/categories/pills/Now Playing; rows start under it, hide `...`, show 24 px circle-plus
   (not member) or grey circle-check (member; inert); tap posts single-id `op=add`, success adds
   membership + `Added to Playlist`, failure keeps plus + `Try Again`; complete snapshot required (else
   `Playlist is too large`); Back restores Edit/marks and refreshes. Song sheets append **Add to
@@ -247,8 +250,8 @@ local SQLite, playlists, Favorites, pins, library, view/sort files or stock play
 `patch/nelist.c` caches API list pages at `/mnt/mmc/.m1plus/ne-lists/<fnv1a32(key)>.lst` (atomic
 `m1_card_write`, card required): `M1NL4\t<first_n>\t<first_more>\t<more>\t<offset>\t<truncated>\t<row_count>\t<saved>\t<detail_flags>\t<key>\n`
 then tab rows (`kind`, `flags`, `duration_ms`, `play_count`, `track_count`, `year`, `id`, `title`,
-`sub`, `album`, `art`); `detail_flags` (detail scope only: `NE_ROW_OWNED`, `NE_ROW_SUBSCRIBED`,
-`NE_DETAIL_PRIVATE` 64) carries cached ownership/subscription/privacy, other scopes write 0; old
+`sub`, `album`, `art`); `detail_flags` (`NE_ROW_LIKED`/`OWNED`/`SUBSCRIBED`, `NE_DETAIL_PRIVATE` 64) carries
+cached liked/ownership/subscription/privacy, others 0; old
 `M1NL3`/`M1NL2`/invalid/empty/wrong-key/corrupt files delete (miss); control bytes become spaces, UTF-8
 stays. Limits: 1 MiB/file, 256 files, 16 MiB; saves trim oldest mtime, remove stale `.lst.tmp`, count
 bytes; mutex-serialized; unreadable files miss; failed writes write nothing; separate from audio/cover
@@ -258,15 +261,15 @@ caches.
   plus `uid` for 7 account kinds (Recommended Playlists, Daily, My Subscriptions, Recently Played,
   Created/Subscribed, Albums); public lists omit uid. Login/import persist `/ne-lists/owner`; another
   owner clears cache; account saves need matching owner (no uid/owner misses until account arrives).
-  Sign Out clears in `neapi`; page also clears on logout.
+  Sign Out/clear in `neapi`; page clears on logout.
 - **Open/refresh/paging**: hit fills rows/paging at once; <=300 s old serves cache (**Refresh Data**
   forces page 0), older refreshes page 0 in background. Offline/guard/failure keeps cached rows; miss
-  keeps Loading/error. Refresh compares filtered/truncated page 0 with `first_n`/`first_more`/`more`:
-  equal keeps rows/scroll/file, different replaces/resets/rewrites; empty cached rows valid. Cached
-  detail hits fill rows + cached flags; fresh detail results update flags saved with that detail file.
-  Stale/refreshing cached views suppress `np_request_more`; equal refresh resumes, different restarts.
-  Offline guard paging errors quiet/retry 30 s; misses show error footer tap retry. Next pages append
-  deduped; saves defer 2 s and flush on leave/background/close (failed saves dirty/retry), keeping
+  keeps Loading/error. Refresh compares page 0 with `first_n`/`first_more`/`more`: equal keeps
+  rows/scroll/file, different replaces/resets; empty cache valid. Cached detail hits fill rows+flags;
+  fresh results update saved flags. Stale/refreshing views suppress `np_request_more`; equal refresh
+  resumes, different restarts.
+  Offline paging errors quiet/retry 30 s; misses show error footer retry. Next pages append
+  deduped; saves defer 2 s and flush on leave/background/close (failed dirty/retry), keeping
   first-page fields. Back/close/gen drops stale results; likes not persisted.
 
 ## Covers
@@ -427,7 +430,7 @@ surface checks `ne_rec_ours` before Subsonic/local paths:
   non-paged; search 50/category (`type=1/1000/10/100`); Back/close cancels stale jobs.
 - Playlist operations: name 1..63 B (trimmed, no controls); description/tags <=255 B (`NE_DESC_MAX`/
   `NE_TAGS_MAX`, tags trimmed/deduped); order JSON `NE_ORDER_JSON_MAX` 24 KiB, <=1000 ids, one pending
-  order job per kind; complete snapshot <=1000; one write per page, 15 s timeout, 32-id batches, no retry.
+  order job/kind; snapshot <=1000; one write/page, 15 s timeout, 32-id batches, no retry.
 - Queue: <=500 tracks/start (`NE_QUEUE_MAX`), <=1000-row insert; 512 B URLs, 2 MiB JSON, 32 ids/batch,
   512 KiB/2 MiB covers, 8 queued covers, 32 MiB cover cache, 2048 lyrics/128 MiB; list cache 1 MiB/file,
   256 files, 16 MiB; stack 8 frames.
@@ -443,10 +446,9 @@ surface checks `ne_rec_ours` before Subsonic/local paths:
   audio continuity/URL keep-alive/download throughput; one transfer at a time.
 - Cookie/import/ne-art plain text; import file removed only when verified; Sign Out deletes cookie, not
   network logs; cached audio stays until evicted.
-- Excluded: cover edit (NOS upload unavailable), share/copy link, comments, cloud drive/video/radio
-  playlists, recycle-bin restore (no verified endpoint). New write endpoints (create/delete/meta/
-  subscribe/list order/track order) are scripted-server verified only; real-account writes need device
-  confirmation.
+- Excluded: cover edit (NOS upload), share/copy link, comments, cloud drive/video/radio
+  playlists, recycle-bin restore (no verified API). New write endpoints are scripted-server
+  verified only; real-account writes need device confirmation.
 
 ## Possible improvements
 

@@ -1875,8 +1875,9 @@ static int ne_enqueue(ne_job_t *job, int guard) {
         }
         unsigned long th = 0;
         if (pthread_create(&th, (const void *)0, ne_worker, (void *)0)) {
+            ne_job_free(&ne.jobs[slot]);
+            job->order = (char *)0;
             ne.tail = slot;
-            ne.jobs[slot].order = (char *)0;
             pthread_mutex_unlock(ne_mu);
             return NE_ERR;
         }

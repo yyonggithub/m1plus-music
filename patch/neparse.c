@@ -876,7 +876,9 @@ int ne_parse_playlist_info(const char *j, unsigned n, const char *uid, ne_playli
     char cid[NE_ID];
     cid[0] = 0;
     if (ne_obj(pl, pll, "creator", &cr, &crl)) ne_strict_id(cr, crl, "userId", cid, sizeof cid);
-    out->owned = (unsigned char)((uid && uid[0] && !out->subscribed && cid[0] && ne_same(cid, uid)) ? 1 : 0);
+    out->liked = (unsigned char)(ne_uint(pl, pll, "specialType") == 5 ? 1 : 0);
+    out->owned =
+        (unsigned char)((uid && uid[0] && !out->subscribed && !out->liked && cid[0] && ne_same(cid, uid)) ? 1 : 0);
 
     const char *tarr;
     unsigned tal;

@@ -153,8 +153,11 @@ static void vs_fit(vs_t *v) {
         w += VS_TEXT_SLACK + VS_LABEL_R; /* (the slack: a label exactly as wide as its text gets an ellipsis) */
         if (w < VS_CARD_MIN) w = VS_CARD_MIN;
         if (w > PL_CARD_MAX) w = PL_CARD_MAX;
-        widget_move(v->card, PL_CARD_RIGHT - w, PL_CARD_Y);
-        widget_resize(v->card, w, v->rows * VS_ROW_H);
+        int h = v->rows * VS_ROW_H, y = PL_CARD_Y;
+        if (y + h > NAV_H + GRID_VIEW_H)
+            y = NAV_H + GRID_VIEW_H - h; /* (the eight-row NetEase card lifts 2 px to stay inside 450) */
+        widget_move(v->card, PL_CARD_RIGHT - w, y);
+        widget_resize(v->card, w, h);
     } else
         w = PL_CARD_MAX;
     if (vs_actions(v) ||

@@ -344,6 +344,7 @@ def view_card(s, im, rows, glass_name, hairs, pressed=None):
     need = [x_of(r[1]) + max(s.font.width(PS.tr(s, r[0]), 18), s.font.width(r[3], 15) if r[3] else 0) for r in rows]
     cw = max(o['VS_CARD_MIN'], min(o['PL_CARD_MAX'], max(need) + o['VS_TEXT_SLACK'] + o['VS_LABEL_R']))
     cx, cy, ch = o['PL_CARD_RIGHT'] - cw, o['PL_CARD_Y'], len(rows) * o['VS_ROW_H']
+    if cy + ch > 450: cy = 450 - ch   # (the eight-row NetEase card lifts to stay inside the 450 px client area)
     g = s.img(glass_name); t = g.width // 3
     assert g.height == ch, (g.height, ch)
     glass = Image.new('RGBA', (cw, g.height))
