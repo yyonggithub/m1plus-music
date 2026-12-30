@@ -144,11 +144,6 @@ DAILY = DAILY + VINYL
 import vu_art
 VU = list(vu_art.NAMES)
 DAILY = DAILY + VU
-# The largest generated pictures are packed losslessly with png_pack to free rootfs headroom.
-PACKED = ('tape_hubs_normal', 'tape_hubs_chrome', 'tape_hubs_metal', 'usb_dac', 'usb_storage', 'btrecv_icon', 'wifits_icon',
-          'ipod_wheel', 'pc_atlas', 'ipod_wheel_dark', 'tape_top', 'drop_cc_album', 'ah_nav_set_down', 'drop_cc_album_off',
-          'ah_nav_set', 'drop_settings', 'drop_dlna', 'drop_cc_rd_my', 'drop_cc_podhome', 'drop_cc_rd_recent', 'drop_transfer',
-          'drop_cc_rd_info', 'drop_cc_notes', 'drop_cc_rd_search', 'drop_airplay', 'drop_cc_speed', 'drop_cc_bkhome', 'drop_power')
 # The Settings pages (tools/pod_settings.py, docs/modules/settings.md "Cards"): a 20 px glyph (CARD_GLYPH_PX, stroke 2) centred in a 24 px image on each row, by the row's label; the card's
 # chevron (Lucide chevron-right fitted to 9 x 15, #777777, stroke 2) and the picker's check (20 px, white).
 CARD_GLYPH_PX, CARD_CHEVRON, CARD_CHECK = 20, ('pod_chev', 10, 16, (0x8A,) * 3), ('pod_check', 20)
@@ -1504,18 +1499,6 @@ SELBAR_PIECES = {'sg_bar_add': ('list-plus', WHITE, (0, 2 * SELBAR_SLOT)), 'sg_b
                  'sg_bar_pladd': ('list-plus', WHITE, (-3 * SELBAR_SLOT, NEBAR_SLOT - 3 * SELBAR_SLOT)),
                  'sg_bar_pldel': ('list-x', SELBAR_RED, (-4 * SELBAR_SLOT, NEBAR_SLOT - 4 * SELBAR_SLOT))}   # a playlist's Edit: Delete (left slot) | + (right slot, a 16 px plus: fit-to-box makes it look bigger than the trash); NetEase select bar: Download, Play Next, Play After, Add to Playlist, Remove from Playlist
 SELBAR_NAMES = sorted(['sg_selall_glass', 'sg_selall_glass_down'] + [n + s for n in SELBAR_PIECES for s in ('', '_down', '_off')])
-ZOPFLI_PACKED = ({n + s for n in ('sg_bar_next', 'sg_bar_after', 'sg_bar_pladd', 'sg_bar_pldel') for s in ('', '_down', '_off')} |
-                 {'tape_shell_normal', 'tape_shell_chrome', 'tape_shell_metal', 'tape_tex', 'ipod_placeholder', 'ipod_podcasts',
-                  'sg_bar_one_down', 'pod_nav_globe_down', 'pod_ic_ar_art', 'pod_nav_search_down', 'pod_nav_restore_down',
-                  'dm_disc_down', 'dm_disc', 'pod_nav_gridl_down', 'sg_bar_del_down', 'pod_nav_settings_down',
-                  'ah_nav_close_down', 'sg_bar_dl_down', 'drop_sleep', 'pod_nav_selectl_down', 'sg_bar_one',
-                  'ah_nav_close', 'drop_cc_artist', 'sg_bar_edel_down', 'pod_nav_globe', 'ah_nav_play_down',
-                  'drop_shot', 'sg_bar_one_off', 'ah_nav_np', 'ah_nav_done_down', 'pod_nav_coverflow_down',
-                  'ah_nav_done', 'drop_cc_artist_off', 'sg_bar_add_down', 'ah_nav_back_down', 'drop_dlnaopen',
-                  'pod_nav_listplus_down', 'pod_nav_listl_down', 'm1plus', 'm1plus_down', 'pod_nav_bprev_down',
-                  'ah_nav_back', 'drop_sleepopen', 'dp_back_down', 'sg_bar_eplus_down', 'pod_nav_more_down',
-                  'drop_equalizer', 'pod_ic_rd_art', 'dp_back', 'pod_nav_restore', 'pod_nav_search',
-                  'drop_cc_pm_order', 'drop_cc_nextep', 'drop_cc_pm_off', 'drop_cc_sleep', 'pod_nav_gridl'})   # zopfli-packed where rootfs headroom is tight (the select bar slices, the tape shells/texture, the Pod's pictures and selected menu/glass/drop pictures)
 ALBUM += SELBAR_NAMES
 
 def selbar_images():
@@ -2079,11 +2062,7 @@ def cmd_generate():
     for n, im in sorted(files.items()):
         want = sizes.get(n)
         assert n in pod_names() + np_names() or n in NARROWED or im.size == ((TILE_N, TILE_N) if n in TILES else want), (n, im.size, want)
-        if n in VINYL or n in VU or n in TAPE or n in PACKED or n == 'pod_ic_vssettings': open(os.path.join(PNG, n + '.png'), 'wb').write(png_pack.pack(im))   # (Vinyl, VU, Tape and packed pictures: smallest lossless, tools/png_pack.py)
-        elif n in ZOPFLI_PACKED:
-            import zopfli.png as zopfli_png
-            buf = io.BytesIO(); im.save(buf, format='PNG', optimize=True)
-            open(os.path.join(PNG, n + '.png'), 'wb').write(zopfli_png.optimize(buf.getvalue()))
+        if n in VINYL or n in VU or n in TAPE: open(os.path.join(PNG, n + '.png'), 'wb').write(png_pack.pack(im))   # (Vinyl, VU and Tape pictures: smallest lossless, tools/png_pack.py)
         else: im.save(os.path.join(PNG, n + '.png'), optimize=True)
     print(f'{len(files)} PNGs, {sum(os.path.getsize(os.path.join(PNG, f)) for f in os.listdir(PNG))} bytes -> {PNG}')
 

@@ -8,15 +8,7 @@
 #pragma once
 
 typedef struct {
-    void *win, *sv; /* (page) the window and the scroll_view the rail scrolls */
-    void *rail, *bubble, *bubble_letter; /* (page) the rail widget, the bubble and its letter label */
-    void *st_hdr, *st_rail, *st_rail_on; /* (page) hidden labels */
-    void *disc; /* the touched letter's disc */
-    int top; /* (page) content y of the first header */
-    int row; /* (page) the rows' height */
     int count; /* (page) rows */
-    int content; /* (page) the content's height */
-
     int nsec; /* 0: a plain list; else the sections */
     unsigned sec_start[SG_MAX_SEC]; /* the first row of each section */
     unsigned char sec_letter[SG_MAX_SEC];
@@ -26,10 +18,15 @@ typedef struct {
     unsigned short sec_year[SG_MAX_SEC];
     unsigned char rail_sec[SG_RAIL_ITEMS];
     unsigned short rail_label[SG_RAIL_ITEMS];
-    int bub_small; /* the bubble's letter label is at the smaller year size */
-    int grab, rail_on, rail_i; /* a finger holds the rail; it has set a letter; the letter's section */
     int hdr_h; /* the section header's height: SG_HDR_H, 0 with Section Headers off (az_prefs sets it: the page calls it when it opens) */
     int norail; /* Index Rail off (az_prefs) */
+    /* NetEase compatibility fields (old AWTK A-Z furniture), after the LVGL layout fields so their offsets stay unchanged. */
+    void *win, *sv;
+    void *rail, *bubble, *bubble_letter;
+    void *st_hdr, *st_rail, *st_rail_on;
+    void *disc;
+    int top, row, content;
+    int bub_small, grab, rail_on, rail_i;
     const char *const *sec_text;
     const char *sec_act;
     void *st_act;

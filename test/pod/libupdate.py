@@ -331,4 +331,116 @@ def page_tests(ctx):
 
 
 
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+# The folder picker (patch/lupick.c): the page on a fake card.
+FO = sibling('folders')
+D, F_, L_, U_ = 4, 8, 10, 0   # d_type: directory, file, link, unknown
+LP_WIDGETS = ('view_grid', 'btn_return', 'btn_selall', 'lp_scan', 'label_title', 'label_status', 'label_row_title', 'label_row_dim', 'label_cap', 'lp_bar', 'img_nb_fade')
+SCREEN_Y0, ROW, VIEW_H = FO.SCREEN_Y0, pod_ui.ROW_H, O['GRID_VIEW_H']
+CARD = {
+    '/mnt/mmc': [('Hi-Res', D), ('.m1plus', D), ('lost+found', D), ('System Volume Information', D), ('RECYCLER', D), ('$RECYCLE.BIN', D), ('.LOST.DIR', D), ('.fseventsd', D), ('.Spotlight-V100', D), ('.Trashes', D),
+                 ('lockscreenimage', D), ('._hidden', D), ('Android', D), ('readme.mp3', F_), ('Linked', L_), ('Weird', U_), ('NotADir', U_), ('Downloads', D), ('10 Ten', D), ('2 Two', D), ('album', D), ('Albums', D), ('Classical', D)],
+    '/mnt/mmc/Hi-Res': [('DSD', D), ('FLAC 24-96', D), ('FLAC 24-192', D), ('MQA', D), ('x.flac', F_)],
+    '/mnt/mmc/Hi-Res/DSD': [('Mastered', D)], '/mnt/mmc/Hi-Res/DSD/Mastered': [('deep', D)], '/mnt/mmc/Hi-Res/DSD/Mastered/deep': [],
+    '/mnt/mmc/Hi-Res/FLAC 24-96': [('a.flac', F_)], '/mnt/mmc/Hi-Res/FLAC 24-192': [], '/mnt/mmc/Hi-Res/MQA': [('b.mqa', F_), ('.hid', D)],
+    '/mnt/mmc/Albums': [('Rock', D), ('Pop', D)], '/mnt/mmc/Albums/Rock': [('Deep', D)], '/mnt/mmc/Albums/Pop': [], '/mnt/mmc/Albums/Rock/Deep': [],
+    '/mnt/mmc/Android': [('data', D)], '/mnt/mmc/Android/data': [('com.example', D)],
+    '/mnt/mmc/Linked': [('k', D)], '/mnt/mmc/Weird': [('w', D)], '/mnt/mmc/Downloads': [], '/mnt/mmc/Classical': [('Bach', D)], '/mnt/mmc/10 Ten': [], '/mnt/mmc/2 Two': [], '/mnt/mmc/album': [],
+}
+ROOT_ORDER = ['2 Two', '10 Ten', 'album', 'Albums', 'Android', 'Classical', 'Downloads', 'Hi-Res', 'Linked', 'Weird']   # (cc_key_cmp: digit runs by value, case folded: "album" is shorter than "Albums")
+
+
+class PM(FO.FM):
+    """The picker's machine: the folders machine's page, the fake card, the scan dialog's context and the strings pushed on the deque."""
+    def __init__(self):
+        super().__init__()
+        self.pushed, self.ctxs, self.nav = [], [], []
+
+    def _hook(self, u, address, size, _):
+        name = self.handlers.get(address, '')
+        if name not in ('_deque_push_back', 'readdir', 'navigator_to_with_context', 'navigator_back', 'toolsCheckMount', 'stop_player'): return super()._hook(u, address, size, _)
+        a0, a1 = u.reg_read(UC_MIPS_REG_A0), u.reg_read(UC_MIPS_REG_A1)
+        if name == '_deque_push_back': self.pushed.append(self.read_cstr(a1))
+        if name == 'readdir':   # one dirent buffer, reused (the picker copies a name at once; a 4000-entry folder would use the heap up)
+            ent = self.open_dirs.get(a0); ret = 0
+            if ent:
+                nm, typ = ent.pop(0)
+                if not hasattr(self, 'dirent'): self.dirent = self.alloc(280)
+                self.u.mem_write(self.dirent + 10, bytes([typ]) + nm.encode('latin-1') + b'\0'); ret = self.dirent
+            u.reg_write(UC_MIPS_REG_V0, ret); u.reg_write(UC_MIPS_REG_PC, u.reg_read(UC_MIPS_REG_RA)); return
+        if name == 'navigator_to_with_context' and self.read_cstr(a0) == 'dialog/scanmusic_dialog':
+            self.ctxs.append([self.word(a1 + 4 * i) for i in range(4)]); self.nav.append(('dialog', len(self.pushed)))
+        if name == 'navigator_back': self.nav.append(('back',))
+        if name in ('toolsCheckMount', 'stop_player'):
+            self.calls.append((name,)); u.reg_write(UC_MIPS_REG_V0, 1); u.reg_write(UC_MIPS_REG_PC, u.reg_read(UC_MIPS_REG_RA)); return
+        return super()._hook(u, address, size, _)
+
+
+def picker(card=None):
+    m = PM()
+    m.mtimes, m.statx_paths, m.copy_queue = {}, [], True
+    m.window, m.load_image = 0x20001000, 0
+    m.layer, m.path, m.offs, m.shown = 0, '', [], []
+    m.listing = {k: list(v) for k, v in (card or CARD).items()}
+    for w in LP_WIDGETS: Machine.widget(m, w)
+    m.canvas = m.alloc(0x80); m.oy_canvas = m.canvas
+    m.images = {'unselect': (26, 26, struct.pack('<I', 0xff111111) * 676), 'selected': (26, 26, struct.pack('<I', 0xff2222ee) * 676)}
+    win, lv, sv, view = m.alloc(0x80), m.alloc(0x80), m.alloc(0x180), m.widgets['view_grid']
+    m.u.mem_write(sv, bytes(0x180))
+    for w, y, h, parent in ((win, 30, 450, 0), (lv, 50, VIEW_H, win), (sv, 0, VIEW_H, lv)):
+        for off, v in ((4, y), (8, 320), (0xc, h), (0x44, parent)): m.setword(w + off, v)
+    m.setword(sv + 8, 310)
+    m.widgets['lupick_scrollview'] = sv
+    for off, v in ((4, 0), (8, 320), (0xc, VIEW_H), (0x44, sv)): m.setword(view + off, v)
+    m.setword(m.widgets['label_title'] + 8, 156)
+    m.mem_geometry, m.live_scroll = True, frozenset({sv})
+    m.sv, m.view = sv, view
+    m.call(PSYMS['lupick_open'], count=900000000)
+    return m
+
+
+def lp_paint(m):
+    ev = m.paint_event()
+    m.setword(m.canvas + O['CANVAS_OY'], (SCREEN_Y0 - m.word(m.sv + O['SC_YOFF'])) & 0xffffffff)
+    m.blits.clear(); m.texts.clear(); m.text_styles.clear(); m.fills.clear()
+    m.call(PSYMS['lp_on_paint'], a0=0, a1=ev, count=400000000)
+    return list(m.blits), list(zip(m.texts, m.text_styles)), list(m.fills)
+
+
+def lp_probe(m):
+    for _ in range(40): m.call(PSYMS['lp_on_probe'], a0=0, count=40000000)
+
+
+def lp_tap(m, r, x=150, top=44):
+    m.calls.clear()
+    y = top + r * ROW + 20
+    m.touch('down', x, SCREEN_Y0 + y, 1000, fn='lp_on_down'); m.touch('up', x, SCREEN_Y0 + y, 1080, fn='lp_on_up')
+
+
+def lp_sweep(m, n):
+    """Scroll through the level, probing and painting each stretch: (names by row, the rows with a chevron)."""
+    rows, chev = {}, set()
+    top = 44 if m.wtext.get(m.widgets['label_title']) == 'Choose Folders' else 10
+    for off in range(0, top + n * ROW + 90, 150):
+        m.setword(m.sv + O['SC_YOFF'], off); lp_probe(m)
+        blits, texts, fills = lp_paint(m)
+        for (t, r), s in texts:
+            if s in ('label_row_title', 'label_row_dim'): rows[(r[1] + off - top) // ROW if isinstance(r, (tuple, list)) else len(rows)] = t
+        for b in blits:
+            if (b[2][2], b[2][3]) == (10, 16): chev.add((b[2][1] + off - top - (ROW - 1 - 16) // 2) // ROW)
+    m.setword(m.sv + O['SC_YOFF'], 0)
+    return [rows[i] for i in sorted(rows)], sorted(chev)
+
+
+def lp_state(m, r): return m.call(PSYMS['lp_state'], a0=r, count=4000000)
+def lp_states(m, n): return [lp_state(m, r) for r in range(n)]
+def lp_click(m, name): m.click(name, count=400000000)
+def lp_back(m): m.calls.clear(); lp_click(m, 'btn_return')
+def pill(m): return m.wtext[m.widgets['lp_scan']], vis(m, 'lp_scan')[1]
+def sa(m): return m.wtext[m.widgets['btn_selall']], vis(m, 'btn_selall')[1], m.props.get((m.widgets['btn_selall'], 'enable'), 1)   # label, sensitive, enable
+
+
+
 SECTIONS = [state_tests, hook_tests, path_tests, entry_tests, page_tests]
