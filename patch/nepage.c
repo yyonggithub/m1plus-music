@@ -1309,14 +1309,17 @@ static void np_update_layout(void) {
     if (np.sv) widget_set_prop_int(np.sv, "virtual_h", h);
     if (np.sv && !np.loading && !np.page_loading_more) {
         int max = h > GRID_VIEW_H ? h - GRID_VIEW_H : 0;
-        if (np.scroll_restore_on && !np.waiting_kind && np.rows.n > 0) {
-            int off = np.scroll_restore;
-            if (off > max) off = max;
-            if (off < 0) off = 0;
-            widget_set_prop_int(np.sv, "yoffset", off);
+        if (np.scroll_restore_on && !np.waiting_kind) {
+            if (np.rows.n > 0) {
+                int off = np.scroll_restore;
+                if (off > max) off = max;
+                if (off < 0) off = 0;
+                widget_set_prop_int(np.sv, "yoffset", off);
+                np_title_update();
+            }
             np.scroll_restore_on = 0;
-            np_title_update();
-        } else if (np_off() > max) {
+        }
+        if (np_off() > max) {
             widget_set_prop_int(np.sv, "yoffset", max);
             np_title_update();
         }
@@ -3922,17 +3925,16 @@ static void np_add_songs_open(const char *pid, const char *name) {
 }
 
 static void np_edit_add_open(void) {
-    if (!np.win || !np.logged || np.depth < 0 || np.depth >= NP_FRAMES || np_write_busy() || np.add_open_pending)
-        return;
+    if (!np.win || !np.logged || np.depth < 0 || np.depth >= NP_FRAMES || np_write_busy()) return;
     np_frame_t *f = &np.stack[np.depth];
     if (f->kind != NP_PLAYLIST_TRACKS || !f->id[0] || f->favorites || np_detail_liked(f) || !f->owned || f->subscribed)
         return;
     char pid[NE_ID], name[NE_TITLE];
     np_copy(pid, sizeof pid, f->id);
     if (!np_detail_fresh_for(f->id)) {
+        int waiting = np.waiting_kind == NE_KIND_ROWS && np.req_gen && (np.detail_need_pending || np.loading);
         np.add_open_pending = 1;
-        if (!(np.waiting_kind == NE_KIND_ROWS && np.req_gen && (np.detail_need_pending || np.loading)))
-            np_detail_need();
+        if (!waiting && !np_detail_need()) np.add_open_pending = 0;
         np_update_layout();
         np_update_status();
         np_title_update();
@@ -4613,11 +4615,11 @@ static void np_load(int keep) {
     if (np.select && !np.edit_mode) np_select_enter(0);
     np_cache_flush();
     np_frame_t *f = &np.stack[np.depth];
-    if ((f->kind != NP_PLAYLIST_TRACKS && f->kind != NP_PLAYLIST_INFO) ||
-        (np.detail_pid[0] && strcmp(np.detail_pid, f->id)))
-        np_detail_clear();
     int force = np.force_refresh;
     np.force_refresh = 0;
+    if ((f->kind != NP_PLAYLIST_TRACKS && f->kind != NP_PLAYLIST_INFO) ||
+        (np.detail_pid[0] && strcmp(np.detail_pid, f->id)) || (f->kind == NP_PLAYLIST_TRACKS && force))
+        np_detail_clear();
     np_card_close();
     rowmenu_close(&np.rm);
     rowmenu_close(&np.popup);
@@ -7456,6 +7458,7 @@ static int neg_tick(const void *timer) {
             np_handle_rows(&r);
         ne_result_free(&r);
     }
+    if (np.add_open_pending && !np.loading && !np.waiting_kind && np.error_key) np.add_open_pending = 0;
     if (np.add_open_pending && !np.loading && !np.waiting_kind && !np.error_key && np.depth >= 0 &&
         np.depth < NP_FRAMES) {
         np_frame_t *f = &np.stack[np.depth];

@@ -13552,13 +13552,21 @@ def playlist_songs_tests(ctx):
             return base(req)
         return ans
 
-    def open_page(cfg):
+    def open_page(cfg, cache_ids=()):
         m = page_m([make_route(cfg)], logged=True)
         m.images['unselect'] = (MARK, MARK, struct.pack('<I', 0xff111111) * MARK * MARK)
         m.images['selected'] = (MARK, MARK, struct.pack('<I', 0xff2222ee) * MARK * MARK)
         si = mod_icons.songs_images()
         for k in ('sg_padd', 'sg_pdone'):
             m.images[k] = (PX, PX, b''.join(struct.pack('<4B', c, c, c, 255) for c in si[k].getchannel('A').tobytes()))
+        if cache_ids:
+            entries = []
+            for sid in cache_ids:
+                sid = str(sid)
+                _cache_file(m, sid, 'flac', b'fLaC' + bytes([int(sid) & 0xff]) * 24)
+                entries.append({'id': sid, 'title': f'Cached {sid}', 'sub': f'Artist {sid}', 'album': f'Album {sid}',
+                                'art': f'https://p1.music.126.net/{sid}.jpg', 'size': 1000 + int(sid), 'type': 'flac'})
+            _cache_index(m, entries, next_seq=100)
         assert page_open(m) == 0
         expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the account request runs')
         page_tick(m)
@@ -13606,6 +13614,10 @@ def playlist_songs_tests(ctx):
     def labels(m):
         return [m.wtext.get(m.widgets[f'rm_label{i}']) for i in range(8)
                 if m.props.get((m.widgets[f'rm_item{i}'], 'visible'), 0) == 1]
+
+    def rm_item(m, label):
+        return next(i for i in range(8) if m.props.get((m.widgets[f'rm_item{i}'], 'visible'), 0) == 1
+                    and m.wtext.get(m.widgets[f'rm_label{i}']) == label)
 
     def confirm_list(m):
         return [c[1] for c in m.calls if c[0] == 'confirm']
@@ -13997,6 +14009,187 @@ def playlist_songs_tests(ctx):
            and not vis(m, 'ne_edit_bar')[1],
            'an auth reset leaves the Add Songs/Edit page and drops its state')
     no_local(m, 'Add Songs auth reset')
+
+    # 8. Add Songs snapshot gate after an accepted Edit delete: + during reload waits, then uses the post-delete membership
+    cfg = mk_cfg()
+    cfg['details']['1']['songs'] = [song(1), song(2), song(3)]
+    cfg['search_songs'] = [song(1), song(2), song(3)]
+    m = open_detail(cfg, row='Owned One'); enter_edit(m)
+    page_tap(m, text_y(m, 'Song 2'))
+    m.confirm_yes = True; page_click(m, 'ne_edit_del')
+    step(m)
+    expect(vis(m, 'ne_edit_bar') == (1, 1) and 'Removed from Playlist' in toasts(m)
+           and m.wtext.get(m.widgets['label_status']) == 'Loading…',
+           'accepted Edit delete reloads the detail with Loading while Edit stays visible')
+    page_click(m, 'ne_edit_add')
+    expect(m.wtext.get(m.widgets['label_title']) != 'Add to Owned One' and not shows(m, 'ne_sfield')
+           and not cfg.get('search_reqs'),
+           '+ tapped during the post-delete reload does not open Add Songs over the stale snapshot')
+    step(m)
+    expect(m.wtext.get(m.widgets['label_title']) == 'Add to Owned One' and shows(m, 'ne_sfield'),
+           '+ opens Add Songs once the post-delete detail arrives')
+    enter_query(m, 'q'); step(m)
+    expect(add_marks(m) == ['done', 'add', 'done'],
+           f'Add Songs uses the refreshed post-delete membership: the deleted song is not checked ({add_marks(m)})')
+    no_local(m, 'Add Songs post-delete reload')
+
+    # + after a failed post-delete reload forces a detail retry with Loading instead of opening over the stale snapshot
+    cfg = mk_cfg()
+    cfg['details']['1']['songs'] = [song(1), song(2), song(3)]
+    cfg['search_songs'] = [song(1), song(2), song(3)]
+    m = open_detail(cfg, row='Owned One'); enter_edit(m)
+    page_tap(m, text_y(m, 'Song 2'))
+    m.confirm_yes = True; page_click(m, 'ne_edit_del')
+    step(m)
+    cfg['detail_fail'] = True
+    page_click(m, 'ne_edit_add')
+    expect(m.wtext.get(m.widgets['label_title']) != 'Add to Owned One' and not shows(m, 'ne_sfield'),
+           '+ during the failing post-delete reload stays on the detail')
+    step(m)
+    expect(m.wtext.get(m.widgets['label_status']) == "Can't connect"
+           and m.wtext.get(m.widgets['label_title']) != 'Add to Owned One'
+           and not shows(m, 'ne_sfield') and not cfg.get('search_reqs'),
+           f'a failed post-delete reload does not open Add Songs over the stale snapshot ({m.wtext.get(m.widgets["label_status"])})')
+    page_click(m, 'ne_edit_add')
+    expect(m.wtext.get(m.widgets['label_status']) == 'Loading…'
+           and m.wtext.get(m.widgets['label_title']) != 'Add to Owned One' and not shows(m, 'ne_sfield'),
+           '+ after a failed post-delete reload forces a fresh detail with Loading')
+    cfg['detail_fail'] = False
+    step(m)
+    expect(m.wtext.get(m.widgets['label_title']) == 'Add to Owned One' and shows(m, 'ne_sfield'),
+           'the retried post-delete detail then opens Add Songs')
+    enter_query(m, 'q'); step(m)
+    expect(add_marks(m) == ['done', 'add', 'done'],
+           f'Add Songs after retry uses the post-delete membership ({add_marks(m)})')
+    page_tap(m, text_y(m, 'Song 2')); step(m)
+    req = (cfg.get('edit_reqs') or [{}])[-1]
+    expect(req.get('op') == 'add' and req.get('pid') == '1'
+           and json.loads(req.get('trackIds', '[]')) == ['7002']
+           and 'Added to Playlist' in toasts(m),
+           f'the deleted song is addable again after the fresh snapshot ({req}, {toasts(m)})')
+    no_local(m, 'Add Songs failed post-delete reload')
+
+    # Add Songs Back while an add write is pending drops the unsent write and restores Edit with marks
+    cfg = mk_cfg()
+    cfg['details']['1']['songs'] = [song(1), song(2)]
+    m = open_detail(cfg, row='Owned One'); enter_edit(m)
+    page_tap(m, text_y(m, 'Song 2'))
+    page_click(m, 'ne_edit_add')
+    enter_query(m, 'q'); step(m)
+    page_tap(m, text_y(m, 'New Song 5'))
+    expect(not cfg.get('edit_reqs'), 'the Add Songs add waits as a pending write before Back')
+    page_click(m, 'btn_return')
+    expect(m.wtext.get(m.widgets['label_title']) != 'Add to Owned One' and not cfg.get('edit_reqs'),
+           'Back while an Add Songs write is pending returns to the detail and drops the unsent write')
+    step(m)
+    expect(not cfg.get('edit_reqs') and 'New Song 5' not in paint_text(m)
+           and vis(m, 'ne_edit_bar') == (1, 1) and m.wtext.get(m.widgets['label_title']) == '1 Selected'
+           and m.props.get((m.widgets['btn_return'], 'style:normal:icon')) == 'ah_nav_done',
+           f'Back with a pending Add Songs write restores Edit with marks and no added row ({paint_text(m)})')
+    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 0,
+           'the dropped pending Add Songs write is never sent or retried')
+    no_local(m, 'Add Songs pending Back')
+
+    # actual >1000/truncated detail snapshot refuses Add Songs with Playlist is too large and no markers
+    cfg = mk_cfg()
+    cfg['details']['2'] = {'name': 'Big List', 'songs': [song(1)], 'owner': True, 'track_count': 1001}
+    m = open_detail(cfg, row='Big List')
+    enter_edit(m)
+    m.calls = []; page_click(m, 'ne_edit_add')
+    expect('Playlist is too large' in toasts(m) and m.wtext.get(m.widgets['label_title']) != 'Add to Big List'
+           and not shows(m, 'ne_sfield') and not add_marks(m) and not cfg.get('search_reqs')
+           and 'Showing first 1000 tracks' in paint_text(m),
+           f'a >1000-track detail snapshot refuses Add Songs with Playlist is too large and no markers ({toasts(m)})')
+    no_local(m, 'Add Songs >1000 snapshot')
+
+    # 9. Row sheet Add to Playlist from browse, search and Cached Songs rows
+    cfg = mk_cfg()
+    m = open_page(cfg)
+    page_tap(m, text_y(m, 'Recommendations'))
+    page_tap(m, text_y(m, 'Daily Recommendations'))
+    step(m)
+    page_tap(m, text_y(m, 'Song A'), x=300)
+    ai = rm_item(m, 'Add to Playlist')
+    expect('Remove from Playlist' not in labels(m), 'a browse track row sheet offers Add to Playlist without Remove')
+    page_click(m, f'rm_item{ai}')
+    expect(m.wtext.get(m.widgets['label_title']) == 'Add to Playlist',
+           'browse row Add to Playlist opens the picker')
+    step(m)
+    page_tap(m, text_y(m, 'Empty One'))
+    step(m, want=None)
+    if not cfg.get('edit_reqs'): step(m, want=1)
+    req = (cfg.get('edit_reqs') or [{}])[-1]
+    expect(req.get('op') == 'add' and req.get('pid') == '41'
+           and json.loads(req.get('trackIds', '[]')) == ['1001'] and 'Added to Playlist' in toasts(m),
+           f'browse row Add to Playlist adds only that row id to the picked playlist ({req}, {toasts(m)})')
+    no_local(m, 'browse row Add to Playlist')
+
+    cfg = mk_cfg()
+    m = open_page(cfg)
+    m.traps[PSYMS['keyboard_open']] = 'kb'; m.handlers[PSYMS['keyboard_open']] = 'kb_trap'; m.trap_log = []
+    page_tap(m, text_y(m, 'Search'))
+    kb = m.trap_log[-1]
+    m.call(kb[4], a0=m.cstr('q'), count=80_000_000)
+    sx, sy, sw, sh = next(r for t, r in page_paint(m)[0] if t == 'Songs' and r[3] == 26)
+    page_tap(m, sy + sh // 2, x=sx + sw // 2)
+    step(m)
+    page_tap(m, text_y(m, 'Song 1'), x=300)
+    ai = rm_item(m, 'Add to Playlist')
+    expect('Remove from Playlist' not in labels(m), 'a search song row sheet offers Add to Playlist without Remove')
+    page_click(m, f'rm_item{ai}')
+    expect(m.wtext.get(m.widgets['label_title']) == 'Add to Playlist',
+           'search row Add to Playlist opens the picker')
+    step(m)
+    page_tap(m, text_y(m, 'Empty One'))
+    step(m, want=None)
+    if not cfg.get('edit_reqs'): step(m, want=1)
+    req = (cfg.get('edit_reqs') or [{}])[-1]
+    expect(req.get('op') == 'add' and req.get('pid') == '41'
+           and json.loads(req.get('trackIds', '[]')) == ['7001'] and 'Added to Playlist' in toasts(m),
+           f'search row Add to Playlist adds only that row id to the picked playlist ({req}, {toasts(m)})')
+    no_local(m, 'search row Add to Playlist')
+
+    cfg = mk_cfg()
+    m = open_page(cfg, cache_ids=[9101])
+    page_tap(m, text_y(m, 'Cached Songs'))
+    page_tap(m, text_y(m, 'Artist 9101'))
+    page_tap(m, text_y(m, 'Album 9101'))
+    page_tap(m, text_y(m, 'Cached 9101'), x=300)
+    ai = rm_item(m, 'Add to Playlist')
+    expect('Remove from Playlist' not in labels(m),
+           'a Cached Songs row sheet offers Add to Playlist without Remove from Playlist')
+    page_click(m, f'rm_item{ai}')
+    expect(m.wtext.get(m.widgets['label_title']) == 'Add to Playlist',
+           'Cached Songs row Add to Playlist opens the picker')
+    step(m)
+    page_tap(m, text_y(m, 'Empty One'))
+    step(m, want=None)
+    if not cfg.get('edit_reqs'): step(m, want=1)
+    req = (cfg.get('edit_reqs') or [{}])[-1]
+    expect(req.get('op') == 'add' and req.get('pid') == '41'
+           and json.loads(req.get('trackIds', '[]')) == ['9101'] and 'Added to Playlist' in toasts(m),
+           f'Cached Songs row Add to Playlist adds only that row id to the picked playlist ({req}, {toasts(m)})')
+    no_local(m, 'Cached Songs row Add to Playlist')
+
+    # refreshed list becoming empty clears the scroll restore flag before a later list load
+    cfg = mk_cfg()
+    cfg['created'] = [pl(1, 'Owned One')] + [pl(100 + i, f'Extra {i}') for i in range(1, 15)]
+    cfg['details']['1']['songs'] = [song(i) for i in range(1, 13)]
+    m = open_detail(cfg, row='Owned One')
+    scroll_to(m, 300)
+    page_tap(m, text_y(m, 'Song 8', off=300), x=300, off=300)
+    wi = rm_item(m, 'Remove from Playlist')
+    page_click(m, f'rm_item{wi}')
+    cfg['details']['1']['songs'] = []
+    step(m)
+    step(m)
+    expect('Add Songs' in paint_text(m) and m.props.get((m.sv, 'yoffset')) == 0,
+           f'a row delete whose refreshed detail is empty clamps the scroll to 0 ({m.props.get((m.sv, "yoffset"))})')
+    page_click(m, 'btn_return')
+    step(m)
+    expect('Owned One' in paint_text(m) and m.props.get((m.sv, 'yoffset')) == 0,
+           f'the empty refresh clears the stale scroll restore flag before the list reloads ({m.props.get((m.sv, "yoffset"))})')
+    no_local(m, 'stale scroll restore flag')
 
 
 def playlist_manage_tests(ctx):
