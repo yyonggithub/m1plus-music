@@ -94,7 +94,7 @@ def pack_args(stock):
     for module, args in [(m, []) for m in BASE] + STEPS:
         rels = getattr(importlib.import_module(module), 'added_rels', None)
         added += [x for rel in (rels(os.path.join(stock, 'rootfs'), *args) if rels else []) for x in ('--allow-added', rel)]
-    removed = [*mod_space.REMOVE, *mod_space.theme1_paths(os.path.join(stock, 'rootfs')), *mod_webapp.removed_rels()]
+    removed = [*mod_space.REMOVE, *mod_space.theme1_paths(os.path.join(stock, 'rootfs')), *mod_space.zone_right_paths(os.path.join(stock, 'rootfs')), *mod_webapp.removed_rels()]
     return [x for p in removed for x in ('--allow-removed', p)], added
 
 def main():

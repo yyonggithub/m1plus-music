@@ -128,7 +128,9 @@ A plain fwtool rebuild of stock is 16 KB under the stock size, which fwtool enfo
   `usr/lib/libdbus-1.so.3.19.8`; `usr/lib/lib{gio,glib,gmodule,gobject,gthread}-2.0.so.0.5400.3`
   (6,438,409 bytes). Nothing on the rootfs references them: the sonames resolve to newer copies,
   and no script or binary invokes the tools. fwtool accepts the missing inodes only via an
-  explicit `--allow-removed PATH` list.
+  explicit `--allow-removed PATH` list. The stock `usr/share/zoneinfo/right` tree (594 files,
+  666,097 bytes, tree SHA-256 pinned in `mod_space.py`) is also removed: configured TZ names
+  resolve under `usr/share/zoneinfo` (region links point into `posix/`), never `right/`.
 
 The checkappprocess.sh watchdog (`usr/bin/checkappprocess.sh`, started by `demo`) polls
 `pgrep /release/bin/demo` every 2 s and reboots if it is gone; the release leaves it as it is.

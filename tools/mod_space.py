@@ -12,12 +12,14 @@ Stock rebuilt with fwtool leaves ~12 KB headroom. This step frees room without c
   theme1   delete the whole stock `release/assets/theme1` tree (2.3 MB). Stock System > Theme is
            gone and demo reads a stored THEME=1 as 0 (tools/themeoff.py, docs/modules/theme.md);
            the tree is unreachable only together with that clamp.
+  zoneinfo/right  delete the stock right-side leap-second zoneinfo tree (666 KB): every configured
+           TZ name resolves under usr/share/zoneinfo (region links point into posix/), never right/.
 
 The -tailends half of the saving lives in `fwtool.py repack --tailends`.
 
 Usage: mod_space.py WORKDIR   (modifies WORKDIR in place)
 """
-import os, shutil, struct, sys
+import hashlib, os, shutil, struct, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from modlib import write_keep_mode, sha256
 
@@ -42,6 +44,30 @@ REMOVE = {
 }
 
 THEME1 = 'release/assets/theme1'
+ZONE_RIGHT = 'usr/share/zoneinfo/right'
+ZONE_RIGHT_SHA = 'fa36cfec95eddcbcebe1242f0348c0949a38c1e12c54a7e35f3a813ef00da761'
+
+def zone_right_paths(rootfs):
+    """Every stock entry (the directory, its subdirectories, files and links) of the right zoneinfo tree, relative to rootfs."""
+    top = os.path.join(rootfs, ZONE_RIGHT)
+    out = [ZONE_RIGHT]
+    for d, dirs, files in os.walk(top):
+        out += [os.path.relpath(os.path.join(d, n), rootfs) for n in sorted(dirs + files)]
+    return out
+
+def _zone_right_digest(rootfs):
+    top = os.path.join(rootfs, ZONE_RIGHT)
+    h = hashlib.sha256()
+    for d, dirs, files in os.walk(top):
+        dirs.sort(); files.sort()
+        for n in dirs + files:
+            p = os.path.join(d, n); rel = os.path.relpath(p, top)
+            if os.path.islink(p): h.update(b'L\0' + rel.encode() + b'\0' + os.readlink(p).encode() + b'\n')
+            elif os.path.isdir(p): h.update(b'D\0' + rel.encode() + b'\n')
+            else:
+                data = open(p, 'rb').read()
+                h.update(b'F\0' + rel.encode() + b'\0' + str(len(data)).encode() + b'\0' + hashlib.sha256(data).hexdigest().encode() + b'\n')
+    return h.hexdigest()
 
 def theme1_paths(rootfs):
     """Every stock entry (the directory, its subdirectories, files and links) of the theme1 tree, relative to rootfs."""
@@ -108,11 +134,20 @@ def remove_theme1(rootfs):
     shutil.rmtree(top)
     return size
 
+def remove_zone_right(rootfs):
+    top = os.path.join(rootfs, ZONE_RIGHT)
+    assert os.path.isdir(top), f'missing {ZONE_RIGHT}'
+    assert _zone_right_digest(rootfs) == ZONE_RIGHT_SHA, f'{ZONE_RIGHT} is not the stock tree'
+    size = sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(top) for f in fs)
+    shutil.rmtree(top)
+    return size
+
 def main():
     if len(sys.argv) != 2: sys.exit(__doc__)
     rootfs = os.path.join(sys.argv[1], 'rootfs')
     print(f'remove: {len(REMOVE)} unused files, {remove_unused(rootfs)} bytes')
     print(f'theme1: removed {THEME1}, {remove_theme1(rootfs)} bytes')
+    print(f'zoneinfo: removed {ZONE_RIGHT}, {remove_zone_right(rootfs)} bytes')
     print(f'pdr: zeroed .pdr in {DEMO}, {zero_pdr(rootfs)} bytes')
 
 if __name__ == '__main__': main()
