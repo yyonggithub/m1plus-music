@@ -192,6 +192,7 @@ static struct {
     ne_playlist_info_t detail; /* current playlist detail metadata/snapshot */
     char detail_pid[NE_ID];
     int detail_fresh; /* metadata came from a detail response this session */
+    int detail_need_pending; /* forced detail refresh for a cache hit keeps cached rows on failure */
     int cache_detail_flags; /* M1NL4 detail flags written with the current detail cache */
     int detail_refreshing; /* background detail refresh after an accepted write */
     int edit_newpick; /* the batch add after creating a playlist from the picker: close the picker on success */
@@ -916,6 +917,7 @@ static void np_detail_clear(void) {
     ne_playlist_info_free(&np.detail);
     np.detail_pid[0] = 0;
     np.detail_fresh = 0;
+    np.detail_need_pending = 0;
     np.detail_refreshing = 0;
 }
 
@@ -933,11 +935,10 @@ static void np_detail_take(const char *pid, ne_playlist_info_t *pl) {
     memset(pl, 0, sizeof *pl);
     np_copy(np.detail_pid, sizeof np.detail_pid, pid);
     np.detail_fresh = has_meta ? 1 : 0;
-    int fl = has_meta ? ((np.detail.owned ? NE_ROW_OWNED : 0) | (np.detail.subscribed ? NE_ROW_SUBSCRIBED : 0) |
-                         (np.detail.privacy == 10 ? NE_DETAIL_PRIVATE : 0))
-                      : 0;
-    np.cache_detail_flags = fl;
     if (!has_meta) return;
+    int fl = (np.detail.owned ? NE_ROW_OWNED : 0) | (np.detail.subscribed ? NE_ROW_SUBSCRIBED : 0) |
+             (np.detail.privacy == 10 ? NE_DETAIL_PRIVATE : 0);
+    np.cache_detail_flags = fl;
     for (int i = 0; i <= np.depth && i < NP_FRAMES; ++i) {
         np_frame_t *g = &np.stack[i];
         if ((g->kind != NP_PLAYLIST_TRACKS && g->kind != NP_PLAYLIST_INFO) || strcmp(g->id, pid)) continue;
@@ -972,12 +973,14 @@ static int np_detail_need(void) {
     np.waiting_kind = NE_KIND_ROWS;
     np.req_gen = np.gen;
     np.wait_deadline = (unsigned)time_now_ms() + NE_PAGE_RETRY_MS;
+    np.detail_need_pending = 1;
     int r = ne_api_playlist_detail(f->id, np.uid[0] ? np.uid : (const char *)0, np.gen);
     if (r != NE_OK) {
         np.waiting_kind = 0;
         np.req_gen = 0;
         np.wait_deadline = 0;
         np.loading = 0;
+        np.detail_need_pending = 0;
         np.error_key = np_err_key(r);
         return 0;
     }
@@ -4099,6 +4102,7 @@ static void np_load(int keep) {
     int keep_account = np.account_pending;
     if (np.waiting_kind && np.req_gen && np.waiting_kind != NE_KIND_ACCOUNT) ne_api_drop(np.waiting_kind, np.req_gen);
     ne_api_drop(NE_KIND_ROWS, 0);
+    np.detail_need_pending = 0;
     np.detail_refreshing = 0;
     np.gen = ++np_seq;
     if (np.gen == 0) np.gen = ++np_seq;
@@ -4201,6 +4205,7 @@ static void np_load(int keep) {
         np_update_layout();
     } else {
         int hit = 0, fresh = 0;
+        int detail_need = f->kind == NP_PLAYLIST_TRACKS && !np_detail_fresh_for(f->id);
         if (np_cache_key(np.cache_key, sizeof np.cache_key)) {
             np.cache_ok = 1;
             ne_list_cache_t lc;
@@ -4242,10 +4247,11 @@ static void np_load(int keep) {
             np.waiting_kind = 0;
             np.req_gen = 0;
             np.wait_deadline = 0;
-        } else if (hit && fresh && !force) {
+        } else if (hit && fresh && (!force || detail_need)) {
             np.waiting_kind = 0;
             np.req_gen = 0;
             np.cache_stale = 0;
+            if (detail_need) np_detail_need();
         } else {
             if (!hit) np.loading = 1;
             np.waiting_kind = NE_KIND_ROWS;
@@ -5619,10 +5625,15 @@ static void np_paint(void *canvas, int off) {
                     grid_text(canvas, t, 1, tx, y + LIST_SUB_Y, text_r - tx, LIST_SUB_H, 0);
             } else if (np_row_two_lines(kind)) {
                 int red = np_is_info_kind(kind) && raw == NP_PI_DELETE && np.st_title;
-                if (red) widget_set_prop_str(np.st_title, "style:normal:text_color", "#FF6B6B");
+                char prev_col[16] = "#FFFFFF";
+                if (red) {
+                    const char *pv = widget_get_prop_str(np.st_title, "style:normal:text_color", "#FFFFFF");
+                    if (pv && pv[0]) np_copy(prev_col, sizeof prev_col, pv);
+                    widget_set_prop_str(np.st_title, "style:normal:text_color", "#FF6B6B");
+                }
                 widget_prepare_text_style(np.st_title, canvas);
                 grid_text(canvas, t, 0, tx, y + LIST_TITLE_Y, text_r - tx - fw, LIST_TITLE_H, 0);
-                if (red) widget_set_prop_str(np.st_title, "style:normal:text_color", "#FFFFFF");
+                if (red) widget_set_prop_str(np.st_title, "style:normal:text_color", prev_col);
                 if (fw) fs_star_after(canvas, np.win, t, tx, y + LIST_TITLE_Y, LIST_TITLE_H, GRID_VIEW_H);
                 widget_prepare_text_style(np.st_sub, canvas);
                 grid_text(canvas, t, 1, tx, y + LIST_SUB_Y, text_r - tx, LIST_SUB_H, 0);
@@ -6461,6 +6472,8 @@ static void np_handle_rows(ne_result_t *r) {
     np.wait_deadline = 0;
     int kind = np.stack[np.depth].kind;
     int was_detail_bg = np.detail_refreshing;
+    int was_detail_need = np.detail_need_pending;
+    np.detail_need_pending = 0;
     if (kind != NP_PLAYLIST_TRACKS) np.detail_refreshing = 0;
     if (kind == NP_PLAYLIST_INFO) {
         int bg = was_detail_bg;
@@ -6478,6 +6491,20 @@ static void np_handle_rows(ne_result_t *r) {
         } else if (!bg) {
             np.error_key = np_err_key(r->code);
         }
+        np_update_layout();
+        np_update_status();
+        np_title_update();
+        np.dirty = 1;
+        return;
+    }
+    if (kind == NP_PLAYLIST_TRACKS && was_detail_need && r->code != NE_OK) {
+        np.waiting_kind = 0;
+        np.req_gen = 0;
+        np.loading = 0;
+        np.detail_refreshing = 0;
+        np.refreshing = 0;
+        np.cache_stale = 0;
+        np.error_key = np_err_key(r->code);
         np_update_layout();
         np_update_status();
         np_title_update();
@@ -6760,7 +6787,11 @@ static int neg_tick(const void *timer) {
             np.refresh_retry_at = now + NE_PAGE_RETRY_MS;
         } else if (np.loading) {
             np.loading = 0;
-            if (np.cache_hit) {
+            if (np.detail_need_pending) {
+                np.detail_need_pending = 0;
+                np.cache_stale = 0;
+                np.error_key = np_err_key(NE_ERR);
+            } else if (np.cache_hit) {
                 np.cache_stale = 1;
                 np.refresh_retry_at = now + NE_PAGE_RETRY_MS;
             } else {

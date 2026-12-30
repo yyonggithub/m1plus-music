@@ -2138,6 +2138,12 @@ class PageMachine(PlayMachine):
         if name == 'widget_set_prop_str':
             self.prop_log.append((u.reg_read(UC_MIPS_REG_A0), self.read_cstr(u.reg_read(UC_MIPS_REG_A1)),
                                   self.read_cstr(u.reg_read(UC_MIPS_REG_A2))))
+        if name == 'widget_get_prop_str':
+            a0, a1, a2 = (u.reg_read(r) for r in (UC_MIPS_REG_A0, UC_MIPS_REG_A1, UC_MIPS_REG_A2))
+            v = self.props.get((a0, self.read_cstr(a1)))
+            ret = self.cstr(v) if isinstance(v, str) else a2
+            u.reg_write(UC_MIPS_REG_V0, ret & 0xffffffff); u.reg_write(UC_MIPS_REG_PC, u.reg_read(UC_MIPS_REG_RA))
+            return
         if name in ('widget_set_text_utf8', 'widget_set_tr_text'):
             super()._hook(u, address, size, _)
             a0 = u.reg_read(UC_MIPS_REG_A0)
@@ -8573,9 +8579,15 @@ def list_cache_ui_tests(ctx):
            'Back returns to the Created Playlists grid before the detail cache hit')
     reqs_before = len(md.site.reqs)
     page_tap(md, text_y(md, 'Created 2'), x=220)
-    expect(step_job(md) == 0 and len(md.site.reqs) == reqs_before and 'Song A' in paint_text(md)
-           and md.fs[dfile] == flagged_raw,
-           'a fresh M1NL4 detail cache hit paints cached tracks without a request or rewrite')
+    expect(md.wtext.get(md.widgets['label_status']) == 'Loading…'
+           and md.props.get((md.widgets['ne_spin'], 'visible')) == 1 and 'Song A' in paint_text(md),
+           'a fresh M1NL4 detail cache hit paints cached tracks and forces a detail refresh with Loading')
+    expect(step_job(md) == 1 and len(md.site.reqs) == reqs_before + 1
+           and md.site.reqs[-1]['url'].endswith('/api/v6/playlist/detail'),
+           'the fresh detail cache hit without metadata issues a detail request')
+    page_tick(md)
+    expect('Song A' in paint_text(md) and _list_cache_info(md, dfile)['detail_flags'] == NE_DETAIL_MASK,
+           'the refreshed minimal detail keeps the M1NL4 owned/subscribed/private flags')
     dout = _list_out(md, 0xaa)
     expect(_list_load(md, dinfo['key'], dout) == 1 and _list_read(md, dout)['detail_flags'] == NE_DETAIL_MASK,
            'the detail cache hit restores the M1NL4 owned/subscribed/private flags')
@@ -12705,6 +12717,11 @@ def playlist_info_tests(ctx):
     def confirms(m):
         return [c[1] for c in m.calls if c[0] == 'confirm']
 
+    def no_local(m, label):
+        expect(not [c for c in m.calls if c[0] in FORBIDDEN]
+               and not any(any(x in p for x in ('database.db', 'playlists-meta', 'playlist-covers')) for p in m.fs),
+               f'{label}: no local playlist/SQLite call or local playlist/DB write happened')
+
     def open_info(cfg, which='Created Playlists', row='Old Name', pid='40'):
         m = open_detail(cfg, which, row)
         open_card(m)
@@ -12765,7 +12782,7 @@ def playlist_info_tests(ctx):
            f'a subscribed detail card offers Select and Uncollect ({[slot(m, i) for i in range(6, 10)]})')
     close_card(m)
 
-    # owned detail from a source with no owned flag: M1NL4 flags restored on cache hit; Edit Info forces a detail request and Loading/retry
+    # owned detail from a source with no owned flag: M1NL4 flags restored on cache hit; a fresh cache hit without metadata forces detail refresh with Loading/retry
     cfg = {}
     cfg['rec'] = [pl(21, 'Butterfly', owned=False)]
     cfg['subscribed'] = [pl(22, 'Other Sub', owned=False)]
@@ -12776,33 +12793,81 @@ def playlist_info_tests(ctx):
            'the recommended-owned detail saves its owned flag in M1NL4')
     page_click(m, 'btn_return')
     reqs = len(m.site.reqs)
+    before_detail = len(cfg.get('detail_reqs', []))
+    cfg['detail_fail'] = True
     page_tap(m, text_y(m, 'Butterfly'))
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 0 and len(m.site.reqs) == reqs
+    expect(m.wtext.get(m.widgets['label_status']) == 'Loading…'
+           and m.props.get((m.widgets['ne_spin'], 'visible')) == 1
+           and 'Song 1' in paint_text(m) and len(m.site.reqs) == reqs
+           and len(cfg.get('detail_reqs', [])) == before_detail,
+           'a fresh detail cache hit paints cached tracks and forces a detail refresh with Loading')
+    expect(step(m) == 1 and len(cfg.get('detail_reqs', [])) == before_detail + 1,
+           'the cached detail refresh issues a detail request')
+    page_tick(m)
+    expect(m.wtext.get(m.widgets['label_status']) == "Can't connect"
+           and m.props.get((m.widgets['ne_spin'], 'visible')) == 0
            and 'Song 1' in paint_text(m),
-           'a fresh detail cache hit paints cached tracks with no request')
+           f'a failed forced detail refresh shows the mapped retry while keeping cached tracks ({m.wtext.get(m.widgets["label_status"])})')
     open_card(m)
     expect(slot(m, 7)[1] == 'Edit' and slot(m, 8)[1] == 'Edit Info',
            f'the cache-hit detail restores owned flags from M1NL4 and shows Edit/Edit Info ({[slot(m, i) for i in range(6, 10)]}, {_list_cache_info(m, dfile)["detail_flags"]}, {len(cfg.get("detail_reqs", []))}, {m.wtext.get(m.widgets["nemusic_title"])})')
-    page_click(m, 'vs_item8')
-    expect(m.wtext.get(m.widgets['label_status']) == 'Loading…' and m.props.get((m.widgets['ne_spin'], 'visible')) == 1
-           and m.wtext.get(m.widgets['nemusic_title']) == 'Edit Playlist Info',
-           'entering Edit Info without fresh metadata shows the Loading state')
-    cfg['detail_fail'] = True
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the forced detail request runs')
-    page_tick(m)
-    expect(m.wtext.get(m.widgets['label_status']) == "Can't connect" and m.props.get((m.widgets['ne_spin'], 'visible')) == 0
-           and 'Name' not in paint_text(m),
-           f'a failed detail refresh shows the mapped retry status ({m.wtext.get(m.widgets["label_status"])})')
+    close_card(m)
     cfg['detail_fail'] = False
     page_click(m, 'label_status')
-    expect(m.wtext.get(m.widgets['label_status']) == 'Loading…', 'tapping the failed status retries with Loading')
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the retry detail request runs again')
+    expect(m.wtext.get(m.widgets['label_status']) == 'Loading…'
+           and m.props.get((m.widgets['ne_spin'], 'visible')) == 1,
+           'tapping the failed status retries the forced detail refresh with Loading')
+    expect(step(m) == 1 and len(cfg.get('detail_reqs', [])) == before_detail + 2,
+           'the retried cached detail request runs')
     page_tick(m)
+    expect(m.props.get((m.widgets['label_status'], 'visible')) == 0
+           and m.props.get((m.widgets['ne_spin'], 'visible')) == 0,
+           'the successful retried detail refresh clears the Loading/error status')
+    open_card(m)
+    expect(slot(m, 7)[1] == 'Edit' and slot(m, 8)[1] == 'Edit Info',
+           'the refreshed owned detail keeps Edit/Edit Info')
+    page_click(m, 'vs_item8')
+    expect(m.wtext.get(m.widgets['nemusic_title']) == 'Edit Playlist Info',
+           'Edit Info opens from the refreshed owned detail')
     rows = info_rows(m)
     expect(rows.get(0) == {'label_row_title': 'Name', 'label_row_sub': 'Butterfly'}
            and rows.get(1, {}).get('label_row_sub') == 'From detail'
            and rows.get(2, {}).get('label_row_sub') == 't1;t2',
-           f'a successful detail response fills the Info rows ({rows})')
+           f'a successful detail refresh fills the Info rows ({rows})')
+    no_local(m, 'detail/Info cache refresh')
+
+    # non-owned cached detail without fresh metadata is refreshed before Collect appears
+    cfg = {}
+    cfg['rec'] = [pl(23, 'Rec Cache', owned=False)]
+    mk_detail(cfg, 23, 'Rec Cache', owner=False, subscribed=False)
+    m = open_detail(cfg, 'Recommended Playlists', 'Rec Cache')
+    open_card(m)
+    expect(slot(m, 7)[1] == 'Collect', 'the initial non-owned detail offers Collect')
+    close_card(m)
+    page_click(m, 'btn_return')
+    before_detail = len(cfg.get('detail_reqs', []))
+    cfg['detail_fail'] = True
+    page_tap(m, text_y(m, 'Rec Cache'))
+    expect(m.wtext.get(m.widgets['label_status']) == 'Loading…'
+           and m.props.get((m.widgets['ne_spin'], 'visible')) == 1
+           and 'Song 1' in paint_text(m),
+           'a cached non-owned detail without fresh metadata triggers a forced refresh with Loading')
+    expect(step(m) == 1 and len(cfg.get('detail_reqs', [])) == before_detail + 1,
+           'the cached non-owned detail request runs')
+    page_tick(m)
+    expect(m.wtext.get(m.widgets['label_status']) == "Can't connect" and 'Song 1' in paint_text(m),
+           'a failed cached non-owned detail refresh shows retry and keeps cached tracks')
+    cfg['detail_fail'] = False
+    page_click(m, 'label_status')
+    expect(m.wtext.get(m.widgets['label_status']) == 'Loading…', 'retrying the cached non-owned detail shows Loading')
+    expect(step(m) == 1 and len(cfg.get('detail_reqs', [])) == before_detail + 2,
+           'the retried cached non-owned detail request runs')
+    page_tick(m)
+    open_card(m)
+    expect(slot(m, 7) == (1, 'Collect', 'pod_ic_vscollect'),
+           f'after the cached detail refresh the non-owned card shows Collect ({slot(m, 7)})')
+    close_card(m)
+    no_local(m, 'non-owned detail cache refresh')
 
     # 2. Collect/Uncollect: requests, confirm, toast, cache invalidation, failures, single pending and stale results
     cfg = {}
@@ -12841,6 +12906,7 @@ def playlist_info_tests(ctx):
     expect(slot(m, 7)[1] == 'Uncollect', 'the flipped Uncollect row survives a failed refresh')
     close_card(m)
     cfg['detail_fail'] = False
+    no_local(m, 'collect success/refresh paths')
 
     # Uncollect asks first; No sends nothing; Yes posts unsubscribe and toasts Uncollected
     cfg = {}
@@ -12874,6 +12940,7 @@ def playlist_info_tests(ctx):
     open_card(m)
     expect(slot(m, 7)[1] == 'Collect', 'the refreshed detail keeps Collect')
     close_card(m)
+    no_local(m, 'uncollect paths')
 
     # unsubscribe failure keeps Uncollect + Try Again; collect failure keeps Collect + Try Again
     cfg = {}
@@ -12904,6 +12971,7 @@ def playlist_info_tests(ctx):
     expect('Try Again' in toasts(m)[base_t:] and not cfg['details']['20']['subscribed'],
            'a failed Collect toasts Try Again and keeps Collect')
     open_card(m); expect(slot(m, 7)[1] == 'Collect', 'the Collect row stays after failure'); close_card(m)
+    no_local(m, 'collect/uncollect failure paths')
 
     # stale collect result dropped on Back and on close
     cfg = {}
@@ -12917,6 +12985,7 @@ def playlist_info_tests(ctx):
     page_tick(m)
     expect('Collected' not in toasts(m)[base_t:] and 'Rec Non' in paint_text(m),
            'a stale Collect result is dropped after Back')
+    no_local(m, 'stale collect result after Back')
     cfg = {}
     cfg['rec'] = [pl(20, 'Rec Non', owned=False)]
     mk_detail(cfg, 20, 'Rec Non', owner=False, subscribed=False)
@@ -12931,8 +13000,7 @@ def playlist_info_tests(ctx):
     page_tick(m); _drain_likes(m)
     expect('Collected' not in toasts(m)[base_t:] and 'Recommendations' in paint_text(m),
            'a stale Collect result is dropped after close')
-    expect(not [c for c in m.calls if c[0] in FORBIDDEN] and not any('database.db' in p for p in m.fs),
-           'card callbacks never call local playlist/SQLite functions')
+    no_local(m, 'collect/close paths')
 
     # 3. Edit Playlist Info page: rows, red Delete, keyboard fields, tags/privacy normalization, delete and cleanup
     cfg = {}
@@ -12953,8 +13021,9 @@ def playlist_info_tests(ctx):
            and rows.get(4, {}).get('label_row_sub', '') == '',
            f'the Info page rows show Name, Description, Tags, Privacy and Delete Playlist ({rows})')
     expect(any(w == m.widgets['label_row_title'] and k == 'style:normal:text_color' and v == '#FF6B6B'
-               for (w, k, v) in m.prop_log),
-           'the Delete Playlist row paints with the red text colour')
+               for (w, k, v) in m.prop_log)
+           and m.props.get((m.widgets['label_row_title'], 'style:normal:text_color')) == '#FFFFFF',
+           'the Delete Playlist row paints red and restores the label previous text colour')
     dfile = next((p for p in _list_files(m) if 'scope=4' in _list_cache_info(m, p)['key']), None)
     lfile = next((p for p in _list_files(m) if 'kind=10;' in _list_cache_info(m, p)['key']), None)
     expect(dfile is not None and lfile is not None, 'the playlist detail and list caches exist before edits')
@@ -12993,6 +13062,7 @@ def playlist_info_tests(ctx):
     page_tick(m)
     expect(m.wtext.get(m.widgets['nemusic_title']) == 'New Name' and 'Song 1' in paint_text(m),
            'the back detail frame shows the new name')
+    no_local(m, 'Info name success path')
     # name failure keeps old value and Try Again
     cfg = {}
     cfg['created'] = [pl(40, 'Old Name')]
@@ -13008,6 +13078,7 @@ def playlist_info_tests(ctx):
            'a failed rename toasts Try Again and keeps the old name')
     page_tick(m)
     expect(len(cfg['meta_reqs']) == 1, 'a failed rename is never resent')
+    no_local(m, 'Info name failure path')
 
     # Description: KB_LONG 255 cap, display truncation, empty clears, failure keeps old
     cfg = {}
@@ -13049,6 +13120,7 @@ def playlist_info_tests(ctx):
     expect('Try Again' in toasts(m)[base_t:] and info_rows(m).get(1, {}).get('label_row_sub') == 'Add a description',
            'a failed description update keeps the old value and toasts Try Again')
     cfg['meta_fail'] = False
+    no_local(m, 'Info description path')
 
     # Tags: trim/dedup/empty segments join, KB_LONG, failure keeps old
     cfg = {}
@@ -13085,6 +13157,7 @@ def playlist_info_tests(ctx):
     expect('Try Again' in toasts(m)[base_t:] and info_rows(m).get(2, {}).get('label_row_sub') == 'None',
            'a failed tags update keeps the old tags and toasts Try Again')
     cfg['meta_fail'] = False
+    no_local(m, 'Info tags path')
 
     # Privacy: card highlights the current value; current tap is a no-op; other posts privacy=0|10
     cfg = {}
@@ -13120,6 +13193,7 @@ def playlist_info_tests(ctx):
     expect('Try Again' in toasts(m)[base_t:] and info_rows(m).get(3, {}).get('label_row_sub') == 'Private',
            'a failed privacy update keeps Private and toasts Try Again')
     cfg['meta_fail'] = False
+    no_local(m, 'Info privacy path')
 
     # Delete Playlist: confirm, request, success pops Info+detail and refreshes the list; failure stays
     cfg = {}
@@ -13150,6 +13224,7 @@ def playlist_info_tests(ctx):
     texts = paint_text(m)
     expect('Old Name' not in texts and 'Keep Me' in texts,
            f'the refreshed Created list no longer shows the deleted playlist ({texts})')
+    no_local(m, 'Info delete success path')
 
     cfg = {}
     cfg['created'] = [pl(40, 'Old Name')]
@@ -13168,6 +13243,7 @@ def playlist_info_tests(ctx):
            'a failed delete toasts Try Again and stays on the Info page')
     page_tick(m)
     expect(len(cfg.get('delete_reqs', [])) == 1, 'a failed delete is never resent')
+    no_local(m, 'Info delete failure path')
 
     # a newly created playlist whose detail was not loaded yet shows Loading/retry on Info
     cfg = {}
@@ -13197,6 +13273,151 @@ def playlist_info_tests(ctx):
     page_tick(m)
     expect(info_rows(m).get(0) == {'label_row_title': 'Name', 'label_row_sub': 'Fresh New'},
            'the retried Info page fills its rows')
+    no_local(m, 'Info detail loading/retry path')
+
+    # new write ops: kill switch and timeout clear pending with Try Again, keep state and never resend
+    for mode in ('guard', 'timeout', 'interrupt'):
+        cfg = {}
+        cfg['rec'] = [pl(20, 'Rec Non', owned=False)]
+        mk_detail(cfg, 20, 'Rec Non', owner=False, subscribed=False)
+        m = open_detail(cfg, 'Recommended Playlists', 'Rec Non')
+        open_card(m)
+        if mode == 'guard':
+            m.present.add('/mnt/mmc/m1plus-off')
+            m.site.reqs.clear()
+            page_click(m, 'vs_item7')
+            expect(not m.site.reqs and not cfg.get('sub_reqs') and 'Try Again' in toasts(m),
+                   f'kill switch refuses Collect with Try Again and no request ({toasts(m)})')
+            m.present.discard('/mnt/mmc/m1plus-off')
+            open_card(m)
+            expect(slot(m, 7)[1] == 'Collect', 'a refused Collect keeps the Collect row')
+            close_card(m)
+        elif mode == 'timeout':
+            page_click(m, 'vs_item7')
+            expect(not cfg.get('sub_reqs'), 'Collect waits as a pending write before timeout')
+            base_t = len(toasts(m))
+            m.clock += 15001
+            page_tick(m)
+            expect('Try Again' in toasts(m)[base_t:] and not cfg.get('sub_reqs')
+                   and m.call(PSYMS['ne_api_step'], count=200_000_000) == 0,
+                   f'a Collect timeout toasts Try Again and sends nothing ({toasts(m)[base_t:]})')
+            page_tick(m)
+            expect(not cfg.get('sub_reqs'), 'a timed-out Collect is never resent')
+            open_card(m)
+            expect(slot(m, 7)[1] == 'Collect', 'a timed-out Collect keeps the Collect row')
+            close_card(m)
+        else:
+            page_click(m, 'vs_item7')
+            expect(step(m) == 1, 'the Collect request runs before the kill switch')
+            base_t = len(toasts(m))
+            m.present.add('/mnt/mmc/m1plus-off')
+            page_tick(m)
+            expect('Try Again' in toasts(m)[base_t:] and len(cfg.get('sub_reqs', [])) == 1,
+                   f'an in-flight Collect interrupted by the kill switch toasts Try Again ({toasts(m)[base_t:]})')
+            m.present.discard('/mnt/mmc/m1plus-off')
+            page_tick(m)
+            expect(len(cfg.get('sub_reqs', [])) == 1, 'an interrupted Collect is never resent')
+            open_card(m)
+            expect(slot(m, 7)[1] == 'Collect', 'an interrupted Collect keeps the old Collect row')
+            close_card(m)
+        no_local(m, f'Collect {mode}')
+
+    def field_act(m, which):
+        if which == 'name':
+            trap_kb(m); tap_info_row(m, 0); kb_done(m, 'New Name')
+        elif which == 'desc':
+            trap_kb(m); tap_info_row(m, 1); kb_done(m, 'New desc')
+        elif which == 'tags':
+            trap_kb(m); tap_info_row(m, 2); kb_done(m, 'newtag')
+        else:
+            tap_info_row(m, 3); page_click(m, 'vs_item1')
+
+    for name, row, old_sub, which in (('Name', 0, 'Old Name', 'name'), ('Description', 1, 'Old desc', 'desc'),
+                                      ('Tags', 2, 'oldtag', 'tags'), ('Privacy', 3, 'Public', 'privacy')):
+        for mode in ('guard', 'timeout'):
+            cfg = {}
+            cfg['created'] = [pl(40, 'Old Name')]
+            mk_detail(cfg, 40, 'Old Name', desc='Old desc', tags='oldtag', privacy=0, owner=True)
+            m = open_info(cfg)
+            if mode == 'guard':
+                m.present.add('/mnt/mmc/m1plus-off')
+                field_act(m, which)
+                expect(not cfg.get('meta_reqs') and 'Try Again' in toasts(m)
+                       and info_rows(m).get(row, {}).get('label_row_sub') == old_sub,
+                       f'kill switch refuses Info {name} with Try Again and keeps the old value ({toasts(m)})')
+                m.present.discard('/mnt/mmc/m1plus-off')
+            else:
+                field_act(m, which)
+                expect(not cfg.get('meta_reqs'), f'Info {name} waits as a pending write before timeout')
+                base_t = len(toasts(m))
+                m.clock += 15001
+                page_tick(m)
+                expect('Try Again' in toasts(m)[base_t:] and not cfg.get('meta_reqs')
+                       and m.call(PSYMS['ne_api_step'], count=200_000_000) == 0
+                       and info_rows(m).get(row, {}).get('label_row_sub') == old_sub,
+                       f'Info {name} timeout toasts Try Again and keeps the old value ({toasts(m)[base_t:]})')
+                page_tick(m)
+                expect(not cfg.get('meta_reqs'), f'a timed-out Info {name} write is never resent')
+            no_local(m, f'Info {name} {mode}')
+
+    cfg = {}
+    cfg['created'] = [pl(40, 'Old Name')]
+    mk_detail(cfg, 40, 'Old Name', desc='Old desc', tags='oldtag', privacy=0, owner=True)
+    m = open_info(cfg)
+    trap_kb(m); tap_info_row(m, 0); kb_done(m, 'Interrupted Name')
+    expect(step(m) == 1, 'the rename request runs before the kill switch')
+    base_t = len(toasts(m))
+    m.present.add('/mnt/mmc/m1plus-off')
+    page_tick(m)
+    expect('Try Again' in toasts(m)[base_t:] and len(cfg.get('meta_reqs', [])) == 1
+           and info_rows(m).get(0, {}).get('label_row_sub') == 'Old Name',
+           f'an in-flight rename interrupted by the kill switch toasts Try Again and keeps the old value ({toasts(m)[base_t:]})')
+    m.present.discard('/mnt/mmc/m1plus-off')
+    page_tick(m)
+    expect(len(cfg.get('meta_reqs', [])) == 1, 'an interrupted rename is never resent')
+    no_local(m, 'Info rename kill interruption')
+
+    for mode in ('guard', 'timeout', 'interrupt'):
+        cfg = {}
+        cfg['created'] = [pl(40, 'Old Name')]
+        mk_detail(cfg, 40, 'Old Name', desc='Old desc', tags='oldtag', privacy=0, owner=True)
+        m = open_info(cfg)
+        m.confirm_yes = True
+        if mode == 'guard':
+            m.present.add('/mnt/mmc/m1plus-off')
+            m.site.reqs.clear()
+            tap_info_row(m, 4)
+            expect(not m.site.reqs and not cfg.get('delete_reqs') and 'Try Again' in toasts(m)
+                   and m.wtext.get(m.widgets['nemusic_title']) == 'Edit Playlist Info'
+                   and info_rows(m).get(0, {}).get('label_row_title') == 'Name',
+                   f'kill switch refuses Delete Playlist with Try Again and keeps the Info page ({toasts(m)})')
+            m.present.discard('/mnt/mmc/m1plus-off')
+        elif mode == 'timeout':
+            tap_info_row(m, 4)
+            expect(not cfg.get('delete_reqs'), 'Delete Playlist waits as a pending write before timeout')
+            base_t = len(toasts(m))
+            m.clock += 15001
+            page_tick(m)
+            expect('Try Again' in toasts(m)[base_t:] and not cfg.get('delete_reqs')
+                   and m.call(PSYMS['ne_api_step'], count=200_000_000) == 0
+                   and m.wtext.get(m.widgets['nemusic_title']) == 'Edit Playlist Info'
+                   and info_rows(m).get(0, {}).get('label_row_title') == 'Name',
+                   f'a Delete Playlist timeout toasts Try Again and stays on Info ({toasts(m)[base_t:]})')
+            page_tick(m)
+            expect(not cfg.get('delete_reqs'), 'a timed-out Delete Playlist is never resent')
+        else:
+            tap_info_row(m, 4)
+            expect(step(m) == 1, 'the Delete Playlist request runs before the kill switch')
+            base_t = len(toasts(m))
+            m.present.add('/mnt/mmc/m1plus-off')
+            page_tick(m)
+            expect('Try Again' in toasts(m)[base_t:] and len(cfg.get('delete_reqs', [])) == 1
+                   and m.wtext.get(m.widgets['nemusic_title']) == 'Edit Playlist Info',
+                   f'an in-flight Delete Playlist interrupted by the kill switch toasts Try Again ({toasts(m)[base_t:]})')
+            m.present.discard('/mnt/mmc/m1plus-off')
+            page_tick(m)
+            expect(len(cfg.get('delete_reqs', [])) == 1, 'an interrupted Delete Playlist is never resent')
+        no_local(m, f'Info delete {mode}')
 
     # closing and auth reset clear Info page state; forbidden local calls never occur
     cfg = {}
@@ -13219,10 +13440,9 @@ def playlist_info_tests(ctx):
     m.call(PSYMS['ne_api_import'], a0=g, count=2_000_000)
     m.call(PSYMS['ne_api_step'], count=200_000_000)
     page_tick(m); page_tick(m)
-    expect(m.wtext.get(m.widgets['nemusic_title']) != 'Edit Playlist Info'
-           and not [c for c in m.calls if c[0] in FORBIDDEN]
-           and not any('database.db' in p for p in m.fs),
-           'an auth reset leaves the Info page and no local playlist/DB call happened')
+    expect(m.wtext.get(m.widgets['nemusic_title']) != 'Edit Playlist Info',
+           'an auth reset leaves the Info page')
+    no_local(m, 'Info auth reset')
 
 
 def playlist_manage_tests(ctx):
