@@ -854,8 +854,7 @@ static int ne_track_entry(const char *ev, unsigned el, char *id, unsigned *at) {
     return 1;
 }
 
-__attribute__((used, retain)) int ne_parse_playlist_info(const char *j, unsigned n, const char *uid,
-                                                         ne_playlist_info_t *out) {
+int ne_parse_playlist_info(const char *j, unsigned n, const char *uid, ne_playlist_info_t *out) {
     if (!out) return 0;
     memset(out, 0, sizeof *out);
     if (!j) return 0;
@@ -961,7 +960,7 @@ __attribute__((used, retain)) int ne_parse_playlist_info(const char *j, unsigned
     return 1;
 }
 
-__attribute__((used, retain)) void ne_playlist_info_free(ne_playlist_info_t *p) {
+void ne_playlist_info_free(ne_playlist_info_t *p) {
     if (!p) return;
     free(p->ids);
     free(p->added_at);
@@ -969,7 +968,7 @@ __attribute__((used, retain)) void ne_playlist_info_free(ne_playlist_info_t *p) 
     memset(p, 0, sizeof *p);
 }
 
-__attribute__((used, retain)) int ne_parse_playlist_create(const char *j, unsigned n, char *id, unsigned cap) {
+int ne_parse_playlist_create(const char *j, unsigned n, char *id, unsigned cap) {
     if (id && cap) id[0] = 0;
     if (!j || !id || !cap) return 0;
     if (ne_strict_id(j, n, "id", id, cap)) return 1;

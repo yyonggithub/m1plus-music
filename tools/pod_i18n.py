@@ -2538,12 +2538,8 @@ TEXT.update([
 DPAGE_KEYS = ('Updated today', 'Updated yesterday', 'Updated just now', 'Updated %s', 'Play', 'Songs you love and some to rediscover, made fresh every day.')   # the Daily Mix page's keys
 DAILY_KEYS =('Made for You', 'Daily Mix', 'Regenerate Daily Mix', '%s and more', '%s, %s')     # the card's keys (tools/pod_dailymix.py TEXT)
 
-# Keys a built asset or payload text does not use yet (test/pod/i18n.py exempts them from the orphan check). None: the 10-Band editor's strings are all used (phase 2).
-PENDING_KEYS = ('Manage Playlists', 'Edit Playlist Info', 'Edit Info', 'Description', 'Privacy', 'Public', 'Private',
-                'Add a description', 'Separate tags with ;', 'Collect', 'Uncollect', 'Collected', 'Uncollected',
-                'Delete Playlist', 'Delete Playlist?', 'Uncollect Playlist?', 'Uncollect %d playlists?', 'Delete %d playlists?',
-                'Playlists Deleted', 'Uncollected Playlists', 'Change Song Sort', 'Manual Sort', 'Added Newest First',
-                'Added Oldest First', 'By Song Title', 'By Album', 'By Artist', 'Keep Unavailable Songs Last', 'Playlist is too large')
+# Keys a built asset or payload text does not use yet (test/pod/i18n.py exempts them from the orphan check). None pending.
+PENDING_KEYS = ()
 
 # Settings > Display > Screen Rotation and Buttons & Power > Car Mode (patch/display.c, patch/keyspower.c). Short labels of ours for the switch rows (173 px): stock's system_scrotate is "Rotación de la
 # pantalla" in Spanish (190 px) and sset_carmode reads "In-Vehicle mode", "En-Vehiculo Modo" in Spanish and "Режим бортового функционирования" in Russian.
@@ -2741,6 +2737,8 @@ TEXT.update([
     _t('Delete %d playlists?', '删除 %d 个歌单？', '刪除 %d 個歌單？', '%d 件のプレイリストを削除しますか？', '플레이리스트 %d개를 삭제할까요?',
        'Supprimer %d playlists ?', '%d Playlists löschen?', '¿Eliminar %d listas?', 'Eliminare %d playlist?', 'ลบ %d เพลย์ลิสต์ไหม',
        'Usunąć playlisty: %d?', 'Удалить плейлисты: %d?', 'Видалити плейлисти: %d?'),
+    _t('Playlist Deleted', '歌单已删除', '歌單已刪除', 'プレイリストを削除しました', '플레이리스트 삭제됨', 'Playlist supprimée', 'Playlist gelöscht',
+       'Lista eliminada', 'Playlist eliminata', 'ลบเพลย์ลิสต์แล้ว', 'Usunięto playlistę', 'Плейлист удалён', 'Плейлист видалено'),
     _t('Playlists Deleted', '歌单已删除', '歌單已刪除', 'プレイリストを削除しました', '플레이리스트 삭제됨', 'Playlists supprimées', 'Playlists gelöscht',
        'Listas eliminadas', 'Playlist eliminate', 'ลบเพลย์ลิสต์แล้ว', 'Usunięto playlisty', 'Плейлисты удалены', 'Плейлисти видалено'),
     _t('Uncollected Playlists', '已取消收藏歌单', '已取消收藏歌單', 'プレイリストの保存を解除しました', '플레이리스트 저장 해제됨',

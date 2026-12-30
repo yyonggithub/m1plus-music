@@ -2189,7 +2189,7 @@ int ne_api_export_lyric(const char *id, unsigned gen) {
     return ne_enqueue(&j, 1);
 }
 
-__attribute__((used, retain)) int ne_api_playlist_create(const char *name, int privacy, unsigned gen) {
+int ne_api_playlist_create(const char *name, int privacy, unsigned gen) {
     if (privacy != 0 && privacy != 10) return NE_ERR;
     char clean[NE_PL_NAME_MAX + 1];
     if (!ne_pl_name_ok(name, clean, sizeof clean)) return NE_ERR;
@@ -2200,7 +2200,7 @@ __attribute__((used, retain)) int ne_api_playlist_create(const char *name, int p
     return ne_enqueue(&j, 1);
 }
 
-__attribute__((used, retain)) int ne_api_playlist_delete(const char *pid, unsigned gen) {
+int ne_api_playlist_delete(const char *pid, unsigned gen) {
     if (!ne_id_ok(pid, NE_ID)) return NE_ERR;
     ne_job_t j;
     ne_make_job(&j, NE_KIND_PLAYLIST_DELETE, gen);
@@ -2208,8 +2208,7 @@ __attribute__((used, retain)) int ne_api_playlist_delete(const char *pid, unsign
     return ne_enqueue(&j, 1);
 }
 
-__attribute__((used, retain)) int ne_api_playlist_meta(const char *pid, int op, const char *text, int privacy,
-                                                       unsigned gen) {
+int ne_api_playlist_meta(const char *pid, int op, const char *text, int privacy, unsigned gen) {
     if (!ne_id_ok(pid, NE_ID)) return NE_ERR;
     char clean[NE_TEXT_MAX];
     clean[0] = 0;
@@ -2239,7 +2238,7 @@ __attribute__((used, retain)) int ne_api_playlist_meta(const char *pid, int op, 
     return ne_enqueue(&j, 1);
 }
 
-__attribute__((used, retain)) int ne_api_playlist_sub(const char *pid, int collect, unsigned gen) {
+int ne_api_playlist_sub(const char *pid, int collect, unsigned gen) {
     if (!ne_id_ok(pid, NE_ID)) return NE_ERR;
     ne_job_t j;
     ne_make_job(&j, NE_KIND_PLAYLIST_SUB, gen);
@@ -2248,7 +2247,7 @@ __attribute__((used, retain)) int ne_api_playlist_sub(const char *pid, int colle
     return ne_enqueue(&j, 1);
 }
 
-__attribute__((used, retain)) int ne_api_playlist_order(const char *const *ids, int nids, unsigned gen) {
+int ne_api_playlist_order(const char *const *ids, int nids, unsigned gen) {
     char *order = (char *)0;
     if (!ne_build_order_json(ids, nids, &order)) return NE_ERR;
     ne_job_t j;
@@ -2259,8 +2258,7 @@ __attribute__((used, retain)) int ne_api_playlist_order(const char *const *ids, 
     return r;
 }
 
-__attribute__((used, retain)) int ne_api_playlist_tracks_order(const char *pid, const char *const *ids, int nids,
-                                                               unsigned gen) {
+int ne_api_playlist_tracks_order(const char *pid, const char *const *ids, int nids, unsigned gen) {
     if (!ne_id_ok(pid, NE_ID)) return NE_ERR;
     char *order = (char *)0;
     if (!ne_build_order_json(ids, nids, &order)) return NE_ERR;
@@ -2273,7 +2271,7 @@ __attribute__((used, retain)) int ne_api_playlist_tracks_order(const char *pid, 
     return r;
 }
 
-__attribute__((used, retain)) int ne_api_playlist_detail(const char *pid, const char *uid, unsigned gen) {
+int ne_api_playlist_detail(const char *pid, const char *uid, unsigned gen) {
     if (!ne_id_ok(pid, NE_ID)) return NE_ERR;
     if (uid && !ne_id_ok(uid, NE_ID)) return NE_ERR;
     ne_job_t j;
