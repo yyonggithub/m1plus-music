@@ -12764,6 +12764,18 @@ def playlist_manage_tests(ctx):
     expect('Road Trip' in paint_text(m) and 'Liked' in paint_text(m),
            f'the refreshed Created Playlists shows the new playlist ({paint_text(m)})')
 
+    # Back closes the New Playlist privacy card without posting
+    cfg = {}
+    m = open_list(cfg, 'Created Playlists')
+    trap_kb(m); page_click(m, 'btn_listplus'); page_click(m, 'vs_item8'); kb = last_kb(m)
+    m.call(kb[4], a0=m.cstr('Cancel Me'), count=80_000_000)
+    expect(vis(m, 'vs_card') == (1, 1) and m.wtext.get(m.widgets['vs_label0']) == 'Public',
+           'the privacy card is open before Back')
+    page_click(m, 'btn_return')
+    expect(vis(m, 'vs_card') == (0, 0) and 'Created A' in paint_text(m) and not cfg.get('create_reqs')
+           and m.wtext.get(m.widgets['label_title']) == 'Created Playlists',
+           'Back cancels the New Playlist privacy card without posting')
+
     # create failure toasts Try Again and stays on the list
     cfg = {'create_fail': True}
     m = open_list(cfg, 'Created Playlists')
@@ -12853,6 +12865,52 @@ def playlist_manage_tests(ctx):
     expect('Added to Playlist' in toasts(m) and m.wtext.get(m.widgets['nemusic_title']) == 'Daily Recommendations'
            and len(cfg.get('edit_reqs', [])) == 2 and cfg['edit_reqs'][1].get('pid') == '555',
            f'tapping the new playlist adds the picker songs and closes the picker ({toasts(m)})')
+
+    # a pending picker create and a pending auto-add both ignore tapping an existing playlist row
+    cfg = {'daily': [song(1, 'One'), song(2, 'Two')]}
+    m = open_daily(cfg)
+    page_click(m, 'btn_more'); page_click(m, 'vs_item6'); page_click(m, 'btn_selall'); page_click(m, 'ne_pladd')
+    step(m)
+    trap_kb(m); page_tap(m, text_y(m, 'New Playlist')); kb = last_kb(m)
+    m.call(kb[4], a0=m.cstr('Pending Pick'), count=80_000_000)
+    page_click(m, 'vs_item0')
+    page_tap(m, text_y(m, 'Created A'))
+    expect(m.wtext.get(m.widgets['label_title']) == 'Add to Playlist' and not cfg.get('edit_reqs')
+           and len(cfg.get('create_reqs', [])) == 0,
+           'a pending picker create ignores tapping an existing playlist row and stays on the picker')
+    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the picker create request runs after the ignored tap')
+    expect(len(cfg.get('create_reqs', [])) == 1, 'only one picker create request is queued')
+    page_tick(m)
+    expect(m.wtext.get(m.widgets['label_title']) == 'Add to Playlist' and 'Pending Pick' in paint_text(m)
+           and not cfg.get('edit_reqs'),
+           'create success inserts the new playlist and starts the picker auto-add while the picker stays open')
+    page_tap(m, text_y(m, 'Created A'))
+    expect(m.wtext.get(m.widgets['label_title']) == 'Add to Playlist' and 'Pending Pick' in paint_text(m)
+           and not cfg.get('edit_reqs'),
+           'a pending picker auto-add ignores tapping an existing playlist row')
+    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the picker auto-add batch runs')
+    page_tick(m)
+    expect(cfg.get('edit_reqs', [{}])[0].get('pid') == '555' and 'Added to Playlist' in toasts(m)
+           and m.wtext.get(m.widgets['nemusic_title']) == 'Daily Recommendations'
+           and len(cfg.get('create_reqs', [])) == 1,
+           'the pending create and auto-add complete normally for the new playlist')
+
+    # list-plus and Manage entry are refused while a create write is pending
+    cfg = {}
+    m = open_list(cfg, 'Created Playlists')
+    trap_kb(m); page_click(m, 'btn_listplus'); page_click(m, 'vs_item8'); kb = last_kb(m)
+    m.call(kb[4], a0=m.cstr('Busy List'), count=80_000_000)
+    page_click(m, 'vs_item0')
+    expect(vis(m, 'btn_listplus') == (0, 0), 'list-plus hides while a create write is pending')
+    page_click(m, 'btn_listplus')
+    expect(vis(m, 'vs_card') == (0, 0), 'tapping list-plus while a create write is pending opens no card')
+    page_click(m, 'vs_item9')
+    expect(vis(m, 'ne_manage_bar') == (0, 0) and m.wtext.get(m.widgets['label_title']) == 'Created Playlists',
+           'Manage entry is refused while a create write is pending')
+    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the pending create still runs')
+    page_tick(m)
+    expect(len(cfg.get('create_reqs', [])) == 1 and not cfg.get('delete_reqs'),
+           'the pending create completes normally without Manage or a delete')
 
     # 4. Created Manage mode: chrome, marks in list and grid, Favorites unmarkable, Select All/Deselect All, Back restores
     cfg = {}
@@ -13029,7 +13087,11 @@ def playlist_manage_tests(ctx):
            and m.wtext.get(m.widgets['label_title']) == 'Select Items',
            'Subscribed Manage shows the dim Uncollect pill and hides list-plus/...')
     marks, _ = mark_blits(m)
-    expect(len(marks) == 2, f'both subscribed rows are markable and have no drag handles ({len(marks)})')
+    texts, styles, _, _ = page_paint(m)
+    tx = 56 + SEL_COL
+    rows_t = [r for (_, r), st in zip(texts, styles) if st == 'label_row_title']
+    expect(len(marks) == 2 and len(rows_t) == 2 and all(r[0] == tx and r[2] == O['LIST_CHEV_X'] - 10 - tx for r in rows_t),
+           f'both subscribed rows are markable and draw no drag handles; text keeps its full width ({len(marks)}, {rows_t})')
     page_tap(m, text_y(m, 'Sub A'))
     m.confirm_yes = True
     page_click(m, 'ne_manage_act')
@@ -13164,6 +13226,87 @@ def playlist_manage_tests(ctx):
     expect('Try Again' in toasts(m) and not cfg.get('create_reqs')
            and m.call(PSYMS['ne_api_step'], count=200_000_000) == 0,
            f'a pending create times out with Try Again and sends no request ({toasts(m)})')
+
+    # kill switch interruption during an in-flight create drops the result with Try Again and never retries
+    cfg = {}
+    m = open_list(cfg, 'Created Playlists')
+    trap_kb(m); page_click(m, 'btn_listplus'); page_click(m, 'vs_item8'); kb = last_kb(m)
+    m.call(kb[4], a0=m.cstr('Interrupted'), count=80_000_000)
+    page_click(m, 'vs_item0')
+    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the create request runs before the kill switch')
+    m.present.add('/mnt/mmc/m1plus-off')
+    page_tick(m)
+    expect('Try Again' in toasts(m) and len(cfg.get('create_reqs', [])) == 1 and not cfg.get('detail_reqs')
+           and m.wtext.get(m.widgets['label_title']) == 'Created Playlists',
+           f'an in-flight create interrupted by the kill switch toasts Try Again and drops the result ({toasts(m)})')
+    m.present.discard('/mnt/mmc/m1plus-off')
+    page_tick(m)
+    expect(len(cfg.get('create_reqs', [])) == 1 and not cfg.get('detail_reqs'),
+           'the dropped create result is not retried after the kill switch clears')
+
+    # kill switch interruption during an in-flight Manage delete keeps Manage and Try Again
+    cfg = {}
+    m = open_list(cfg, 'Created Playlists')
+    set_view(m, 5); enter_manage(m); page_tap(m, text_y(m, 'Created A'))
+    m.confirm_yes = True
+    page_click(m, 'ne_manage_act')
+    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the delete request runs before the kill switch')
+    m.present.add('/mnt/mmc/m1plus-off')
+    page_tick(m)
+    expect('Try Again' in toasts(m) and len(cfg.get('delete_reqs', [])) == 1 and vis(m, 'ne_manage_bar') == (1, 1)
+           and m.wtext.get(m.widgets['label_title']) == '1 Selected',
+           f'an in-flight Manage delete interrupted by the kill switch keeps the failed mark ({toasts(m)})')
+    m.present.discard('/mnt/mmc/m1plus-off')
+
+    # Manage timeout fails the batch with Try Again, keeps the failed mark and sends no retry
+    cfg = {}
+    m = open_list(cfg, 'Subscribed Playlists')
+    set_view(m, 5); enter_manage(m, created=False); page_tap(m, text_y(m, 'Sub A'))
+    m.confirm_yes = True
+    page_click(m, 'ne_manage_act')
+    m.clock += 15001
+    page_tick(m)
+    expect('Try Again' in toasts(m) and not cfg.get('unsub_reqs') and vis(m, 'ne_manage_bar') == (1, 1)
+           and m.wtext.get(m.widgets['label_title']) == '1 Selected',
+           f'a Manage write timeout toasts Try Again and keeps the failed mark ({toasts(m)})')
+    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the Manage list refresh runs after the timeout')
+    page_tick(m)
+    expect(not cfg.get('unsub_reqs') and m.wtext.get(m.widgets['label_title']) == '1 Selected',
+           'a timed-out Manage write is not retried and keeps its mark after refresh')
+
+    # delete success followed by refresh failure keeps the accepted removal and never resends delete
+    cfg = {}
+    m = open_list(cfg, 'Created Playlists')
+    set_view(m, 5); enter_manage(m); page_tap(m, text_y(m, 'Created A'))
+    m.confirm_yes = True
+    page_click(m, 'ne_manage_act')
+    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the delete request runs')
+    page_tick(m)
+    cfg['list_fail'] = True
+    expect('Playlist Deleted' in toasts(m) and m.call(PSYMS['ne_api_step'], count=200_000_000) == 1,
+           'delete succeeds and starts the list refresh')
+    page_tick(m)
+    texts = paint_text(m)
+    expect(len(cfg.get('delete_reqs', [])) == 1 and 'Created A' not in texts and 'Created B' in texts
+           and vis(m, 'ne_manage_bar') == (0, 0),
+           f'a failed refresh after delete keeps the accepted removal and never resends delete ({texts})')
+
+    # unsubscribe success followed by refresh failure keeps the accepted removal and never resends unsubscribe
+    cfg = {}
+    m = open_list(cfg, 'Subscribed Playlists')
+    set_view(m, 5); enter_manage(m, created=False); page_tap(m, text_y(m, 'Sub A'))
+    m.confirm_yes = True
+    page_click(m, 'ne_manage_act')
+    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the unsubscribe request runs')
+    page_tick(m)
+    cfg['list_fail'] = True
+    expect('Uncollected' in toasts(m) and m.call(PSYMS['ne_api_step'], count=200_000_000) == 1,
+           'unsubscribe succeeds and starts the list refresh')
+    page_tick(m)
+    texts = paint_text(m)
+    expect(len(cfg.get('unsub_reqs', [])) == 1 and 'Sub A' not in texts and 'Sub B' in texts
+           and vis(m, 'ne_manage_bar') == (0, 0),
+           f'a failed refresh after unsubscribe keeps the accepted removal and never resends unsubscribe ({texts})')
 
     # closing the page drops a queued create result as stale
     cfg = {}

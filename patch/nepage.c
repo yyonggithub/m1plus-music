@@ -169,7 +169,6 @@ static struct {
     int select;
     int manage; /* playlist Manage mode: 1 Created Playlists, 2 Subscribed Playlists */
     int card_mode; /* NP_CARD_*: 0 closed, 1 view-sort, 2 list-plus actions, 3 Public/Private */
-    int card_privacy; /* NP_CARD_PRIVACY: 0 Public, 10 Private */
     char create_name[64]; /* New Playlist name between the keyboard and the privacy card */
     int write_kind, write_op, write_pick, write_privacy;
     unsigned write_gen, write_deadline;
@@ -876,7 +875,7 @@ static int np_listplus_on(void) {
     if (!np.win || np.depth < 0 || np.depth >= NP_FRAMES) return 0;
     np_frame_t *f = &np.stack[np.depth];
     return np.logged && (f->kind == NP_MY_CREATED || f->kind == NP_MY_SUBSCRIBED) && !f->pick && !np.select &&
-           !np.manage;
+           !np.manage && !np_write_busy();
 }
 
 /* The navbar capsule: list-plus on Created/Subscribed playlists, "..." its middle piece and the title room ending at it. */
@@ -956,7 +955,7 @@ static void np_card_privacy_config(void) {
     if (np.vs.label[1]) widget_set_tr_text(np.vs.label[1], TR("Private"));
     vs_counts(&np.vs, 0);
     vs_dated(&np.vs, 0);
-    vs_plain(&np.vs, np.card_privacy == 10 ? 1 : 0);
+    vs_plain(&np.vs, 0);
     vs_offer(&np.vs, (1u << 0) | (1u << 1));
 }
 
@@ -1012,9 +1011,7 @@ static void np_show_sort_controls(void) {
         np_nav_sync();
         return;
     }
-    if (np.card_mode == NP_CARD_CLOSED || np.card_mode == NP_CARD_VIEW || np.card_mode == NP_CARD_ACTIONS ||
-        np.card_mode == NP_CARD_PRIVACY)
-        np_card_config(kind, group);
+    np_card_config(kind, group);
     np_nav_sync();
 }
 
@@ -1691,7 +1688,7 @@ static void np_manage_rows_loaded(void) {
 
 static void np_manage_enter(int kind_created) {
     int kind = np.depth >= 0 && np.depth < NP_FRAMES ? np.stack[np.depth].kind : NP_ROOT;
-    if (!np.win || np.depth < 0 || np.depth >= NP_FRAMES || np.select || np.manage || np.edit_active) return;
+    if (!np.win || np.depth < 0 || np.depth >= NP_FRAMES || np.select || np.manage || np_write_busy()) return;
     if (kind != (kind_created ? NP_MY_CREATED : NP_MY_SUBSCRIBED) || np_is_pick() || !np.logged) return;
     rowmenu_close(&np.rm);
     rowmenu_close(&np.popup);
@@ -1967,7 +1964,6 @@ static void np_create_name_done(const char *text) {
     char clean[64];
     if (!np_create_name_ok(text, clean, sizeof clean)) return;
     np_copy(np.create_name, sizeof np.create_name, clean);
-    np.card_privacy = 0;
     int kind = np.depth >= 0 && np.depth < NP_FRAMES ? np.stack[np.depth].kind : NP_ROOT;
     int group = np_list_group(kind);
     np.card_mode = NP_CARD_PRIVACY;
@@ -1996,9 +1992,10 @@ static void np_create_privacy(int privacy) {
     np.write_pick = pick;
     np.write_privacy = privacy;
     np_copy(np.write_text, sizeof np.write_text, np.create_name);
+    np_nav_sync();
 }
 
-static void np_insert_created_row(const char *pid, const char *name, int for_pick, int front) {
+static void np_insert_created_row(const char *pid, const char *name, int front) {
     if (!pid || !pid[0]) return;
     int n = np.rows.n;
     ne_row_t *nv = (ne_row_t *)calloc((unsigned)(n + 1), sizeof *nv);
@@ -2021,19 +2018,18 @@ static void np_insert_created_row(const char *pid, const char *name, int for_pic
     r->track_count = 0;
     np.rows.v = nv;
     np.rows.n = n + 1;
-    (void)for_pick;
     np_order_sync(0);
 }
 
 static void np_list_insert_created(const char *pid, const char *name) {
     if (np.depth < 0 || np.depth >= NP_FRAMES) return;
     if (np.stack[np.depth].kind != NP_MY_CREATED || np_is_pick()) return;
-    np_insert_created_row(pid, name, 0, 0);
+    np_insert_created_row(pid, name, 0);
 }
 
 static void np_pick_insert_created(const char *pid, const char *name) {
     if (!np_is_pick()) return;
-    np_insert_created_row(pid, name, 1, 1);
+    np_insert_created_row(pid, name, 1);
     np_update_layout();
     np_update_status();
     np_title_update();
@@ -2077,6 +2073,7 @@ static void np_write_tick(unsigned now) {
             } else {
                 pod_toast(TR(np_write_key(code == NE_OK ? NE_ERR : code)));
             }
+            np_nav_sync();
             np_update_layout();
             np_update_status();
             np_title_update();
@@ -2089,6 +2086,7 @@ static void np_write_tick(unsigned now) {
             np_write_done();
             np.create_name[0] = 0;
             pod_toast(TR("Try Again"));
+            np_nav_sync();
             np.dirty = 1;
         }
         return;
@@ -3232,7 +3230,8 @@ static void np_pick_close(void) {
 }
 
 static void np_pick_target(const ne_row_t *row) {
-    if (!row || row->kind != NE_ROW_PLAYLIST || !row->id[0] || !np.pick_ids || np.pick_n <= 0) return;
+    if (!row || row->kind != NE_ROW_PLAYLIST || !row->id[0] || !np.pick_ids || np.pick_n <= 0 || np_write_busy())
+        return;
     char pid[NE_ID];
     np_copy(pid, sizeof pid, row->id);
     char (*ids)[NE_ID] = np.pick_ids;
@@ -3823,6 +3822,7 @@ static int np_activate_row(int r) {
     if (np_move_kind() || np.select || np.manage || r < 0 || r >= np_display_n() || np.depth < 0) return 0;
     int kind = np.stack[np.depth].kind;
     if (np.stack[np.depth].pick) {
+        if (np_write_busy()) return 0;
         if (r == 0) {
             np_create_start();
             return 1;
@@ -5369,7 +5369,7 @@ static int np_on_select(void *ctx, void *e) {
 }
 
 static void np_open_list_actions(void) {
-    if (!np.win || !np.vs.card || np.select || np.manage || np_is_pick()) return;
+    if (!np.win || !np.vs.card || np.select || np.manage || np_is_pick() || np_write_busy()) return;
     int kind = np.depth >= 0 && np.depth < NP_FRAMES ? np.stack[np.depth].kind : NP_ROOT;
     if (kind != NP_MY_CREATED && kind != NP_MY_SUBSCRIBED) return;
     rowmenu_close(&np.rm);
@@ -5382,7 +5382,7 @@ static void np_open_list_actions(void) {
 static int np_on_listplus(void *ctx, void *e) {
     (void)ctx;
     (void)e;
-    if (!np.win || np.select || np.manage || !np_listplus_on()) return RET_OK;
+    if (!np.win || np.select || np.manage || np_write_busy() || !np_listplus_on()) return RET_OK;
     if (np.card_mode == NP_CARD_ACTIONS)
         np_card_close();
     else

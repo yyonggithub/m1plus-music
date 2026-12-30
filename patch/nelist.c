@@ -769,6 +769,9 @@ static int list_header_scope(const char *buf, unsigned n, int scope) {
 int ne_list_remove_scope(int scope) {
     int removed = 0;
     if (scope <= 0) return 0;
+    list_ent_t *v = (list_ent_t *)calloc(NE_LIST_SCAN, sizeof *v);
+    if (!v) return 0;
+    int count = 0;
     nl_lock();
     if (m1_card_mounted()) {
         void *d = opendir(NE_LIST_DIR);
@@ -776,22 +779,33 @@ int ne_list_remove_scope(int scope) {
             char *e;
             while ((e = readdir(d)) != (char *)0) {
                 const char *nm = e + NE_LIST_DNAME;
-                if (!nm[0] || ls_same(nm, ".") || ls_same(nm, "..") || !ls_ends(nm, ls_len(nm), ".lst")) continue;
+                unsigned l = ls_len(nm);
+                if (!l || ls_same(nm, ".") || ls_same(nm, "..") || !ls_ends(nm, l, ".lst")) continue;
+                if (count >= NE_LIST_SCAN || l >= NE_LIST_NAME) continue;
                 char full[NE_LIST_PATH];
                 if (!list_join(nm, full, sizeof full)) continue;
                 unsigned n = 0;
                 char *buf = m1_read_file(full, 512, &n);
                 if (!buf) continue;
-                if (list_header_scope(buf, n, scope) && unlink(full) == 0) {
-                    ++removed;
-                    nl_cap.valid = 0;
+                if (list_header_scope(buf, n, scope)) {
+                    ls_copy(v[count].name, sizeof v[count].name, nm, l);
+                    ++count;
                 }
                 free(buf);
             }
             closedir(d);
+            for (int i = 0; i < count; ++i) {
+                char full[NE_LIST_PATH];
+                if (!list_join(v[i].name, full, sizeof full)) continue;
+                if (unlink(full) == 0) {
+                    ++removed;
+                    nl_cap.valid = 0;
+                }
+            }
         }
     }
     nl_unlock();
+    free(v);
     return removed;
 }
 
