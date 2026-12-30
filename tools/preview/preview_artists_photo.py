@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Approximate PIL mock-up of the artist photos (patch/artists.c, patch/albums.c, patch/artistphoto.c; docs/modules/artists.md "Artist photos", docs/modules/albums.md) drawn from
+"""Approximate PIL mock-up of the artist photos (patch/artists.c, patch/albums.c, patch/artistphoto.c; docs/modules/artist-photos.md, docs/modules/albums.md) drawn from
 the built tree and the payload's own constants (patch/artists.c AR_*, patch/artistphoto.h AP_*, patch/offsets.inc PH_*, AL_*, LIST_*):
   1  the Artists page, layout A: a 40 px circle at x 16 centred in the 52 px row, the name and the hairline from x 68; stand-in photos for some rows, the shared placeholder for the rest;
   2  an artist's Albums page (list mode) at rest: the album page's header with a circle (88 px at (116, 8)), the name under it, the Play / Shuffle pills, the albums;
@@ -28,8 +28,7 @@ ROOT = M.ROOT
 O = PI.offsets()
 AP = cdefs.defines(os.path.join(ROOT, 'patch', 'artistphoto.h'), ['AP_ROW_D', 'AP_HEAD_D'])
 COMMON = cdefs.defines(os.path.join(ROOT, 'patch', 'common.h'), ['POD_CHEV_W', 'POD_CHEV_H'])
-AR = cdefs.defines(os.path.join(ROOT, 'patch', 'artists.c'),
-                   ['AR_ROW', 'AR_PHOTO', 'AR_PHOTO_X', 'AR_NAME_X', 'AR_TEXT_Y', 'AR_TEXT_H', 'AR_TEXT_END', 'AR_CHEV_X', 'AR_TOP'], known={**O, **AP, **COMMON})
+AR = {'AR_ROW': 52, 'AR_PHOTO': 40, 'AR_PHOTO_X': 16, 'AR_NAME_X': 68, 'AR_TEXT_Y': 14, 'AR_TEXT_H': 24, 'AR_TEXT_END': 278, 'AR_CHEV_X': 288, 'AR_TOP': 52}
 CHEV_RGB, HAIR, TILE, GLYPH_COVER = (0x8A,) * 3, (0x22, 0x22, 0x22), (0x33,) * 3, M.COVER_FRAC
 assert AR['AR_PHOTO'] == AP['AP_ROW_D'] and AP['AP_HEAD_D'] == O['AL_PHOTO_D']
 
@@ -110,14 +109,14 @@ def artists_page(s, scroll=300):
 def artist_page(s, name, ph, scroll=0):
     """An artist's Albums page in list mode with the header (patch/albums.c: AL_PHOTO_*, PH_NAME_*, AL_HEAD_*); ph None: no photo, the circle's room (PH_SHIFT) is gone and nothing else differs."""
     gone = 0 if ph else O['PH_SHIFT']
-    end, rows_y = O['AL_HEAD_END'] - gone, O['AL_HEAD_END'] - gone + O['GRID_ROW_GAP']
+    end = rows_y = O['AL_HEAD_END'] - gone
     tall = Image.new('RGBA', (W, rows_y + len(ALBUMS) * O['LIST_ROW_H'] + 60), (0, 0, 0, 255)); d = ImageDraw.Draw(tall)
     c = O['AL_PHOTO_D']
     if ph: tall.alpha_composite(photo(ph, c), (O['AL_PHOTO_X'], O['AL_PHOTO_Y']))
     s.text(tall, O['PH_NAME_X'] + O['PH_NAME_W'] / 2, O['AL_NAME_Y'] - gone + O['PH_NAME_H'] / 2, s.clip(name, 22, O['PH_NAME_W']), 22, anchor='m')
     PS.pill(s, tall, O['AL_PLAY_X'], O['AL_HEAD_PILL_Y'] - gone, PS.tr(s, 'Play'), s.img('sg_play'), w=O['AL_PLAY_W'])
     PS.pill(s, tall, O['AL_SHUFFLE_X'], O['AL_HEAD_PILL_Y'] - gone, PS.tr(s, 'Shuffle'), s.img('sg_shuffle'), w=O['AL_SHUFFLE_W'])
-    assert O['AL_HEAD_PILL_Y'] - gone + O['SG_PILL_H'] == end and (ph or (O['PH_SHIFT'] == O['AL_PHOTO_Y'] + c and end == O['AL_PILLS_END']))
+    assert O['AL_HEAD_PILL_Y'] - gone + O['SG_PILL_H'] + O['AL_PILL_GAP'] == end and (ph or (O['PH_SHIFT'] == O['AL_PHOTO_Y'] + c and end == O['AL_PILLS_END']))
     for i, (album, year, ci) in enumerate(ALBUMS):
         y = rows_y + i * O['LIST_ROW_H']
         tall.alpha_composite(PI.rounded(PI.sample_cover(PI.ALBUMS[ci][2] if ci is not None else None, O['LIST_ART']), O['LIST_R']), (O['LIST_ART_X'], y + O['LIST_ART_Y']))

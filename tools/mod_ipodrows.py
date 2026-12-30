@@ -2,7 +2,7 @@
 """iPod-style library rows, the asset half (V2.1gB, docs/architecture.md). The code half is the payload
 feature 'rows' (patch/rows.c, the pinned demo edits in patch/rows.json, tools/pod.py).
 
-After q2-pod's restyle of the stock list pages (patch/ipod.json, tools/ipod.py): every library row is PITCH = 64 px, its body BODY = 60 px (the
+Every library row is PITCH = 64 px, its body BODY = 60 px (the
 Folders page already is, and its offset maths divides by 64 with a shift, so 64 it is everywhere),
 titles 21 px in 24 px boxes, the grey second line 18 px. demo's row constructors make the rows
 (patched in demo); what an asset decides is the pitch the lists step by, and the jump list's row
@@ -108,7 +108,7 @@ def edit_jumplist(root):
 
 
 def edit_albuminfo(root):
-    """The plain stock album page (the fallback of our own, patch/albumpage.c): only its navbar sits as allmusic_page's does, the shared
+    """The plain stock album page (the fallback of our own, patch/lvalbum.c): only its navbar sits as allmusic_page's does, the shared
     builder's NAV_H high buttons centred in the 50 px bar (see edit_allmusic). Nothing else is touched."""
     center_navbar(root, 'albuminfo_page')
 

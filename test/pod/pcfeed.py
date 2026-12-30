@@ -1,4 +1,4 @@
-"""Podcast feeds, the reader (patch/pcfeed.c, docs/modules/podcasts.md "Feeds"): the RSS push parser, the dates and durations, the file names and the writers of .episodes / .show.
+"""Podcast feeds, the reader (patch/pcfeed.c, docs/modules/podcasts.md): the RSS push parser, the dates and durations, the file names and the writers of .episodes / .show.
 The compiled payload runs under Unicorn. The oracle is Python's own XML parser (xml.etree) on real feeds: the three feeds of the project, cut to three items (committed in
 test/data/feeds) and, when work/feeds has them, whole (4 MB, 441-600 items), each fed to the C parser in chunks of several sizes; the model (pc_parse_eps / pc_parse_show) reads back what
 the writers wrote."""
@@ -7,7 +7,7 @@ import xml.etree.ElementTree as ET
 from harness import *   # noqa: F401,F403  (test/patch.py initialises the harness before loading a module)
 
 DATA = os.path.join(ROOT, 'test', 'data', 'feeds')
-BIG = os.path.join(ROOT, 'work', 'feeds')   # optional, not committed: the three whole feeds (docs/modules/podcasts.md "Feeds" says how to fetch them)
+BIG = os.path.join(ROOT, 'work', 'feeds')   # optional, not committed: the three whole feeds (docs/modules/podcasts.md says how to fetch them)
 KEEP, TITLE, GUID, URL = 20, 96, 128, 640
 ITUNES = '{http://www.itunes.com/dtds/podcast-1.0.dtd}'
 
@@ -207,6 +207,8 @@ def run(ctx):
             p = F.parse(raw, chunk)
             text, fresh = F.render(p)
             got = lines_of(text)
+            expect(all((g.get('i') == '1') == name.startswith('allin-') for g in got),
+                   f'{name}: only All-In has item images distinct from the channel image (chunk {chunk})')
             ok = (F.title(p), F.image(p), F.call('pf_is_feed', p), F.call('pf_items', p), F.call('pf_seen', p)) == (title, image, 1, len(kept), seen)
             ok = ok and [(g['g'], int(g['p']), int(g['d']), int(g['l']), g['t'], g['u']) for g in got] == [(x[0], x[1], x[2], x[3], x[5], x[6]) for x in kept]
             expect(ok and fresh == len(kept), f'{name} in chunks of {chunk or "all"}: channel title, picture, {len(kept)} items with guid, date, duration, size, title and url as the xml.etree oracle has them')

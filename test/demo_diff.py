@@ -14,8 +14,7 @@ import json, os, struct, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.append(os.path.join(ROOT, 'tools'))
-import mod_nowplaying as mn
-import autotime, coex, plorder, savepower, themeoff, timezones
+import autotime, coex, plorder, plrows, savepower, themeoff, timezones
 import mod_lockscreen as ml
 import pod   # the Shuffle hooks and display sites (tools/pod.py SETMODE, LOADPL, MODE_SITES)
 HOOK = (0x535780, 8)
@@ -25,6 +24,7 @@ BIGCOVER = (0x52b624, 8)    # bigcover_page_init: the timed cover page hook (pat
 LOCKSCREEN = (0x541944, 8)  # screensaver_page_init: the lock screen's mini player layout hook (patch/lockscreen.c)
 CHECK_CPUMEM = (pod.CHECK_CPUMEM, 8)  # check_cpumem: drop_caches=3 thread hook (patch/power.c, docs/modules/payload.md hook 41)
 PLAYMORE = (0x47a2d4, 8)    # dialog_playmore_dialog_init: the More menu hook (patch/playmore.c)
+CONFIRMINFO = (pod.CONFIRMINFO_INIT, 8)  # dialog_confirminfo_dialog_init: the Liquid Glass confirm hook (patch/lvconfirm.c, hook 57)
 PULLDOWN = (0x476514, 8)    # dialog_dropdown_dialog_init: the pull-down tile hook (patch/pulldown.c)
 BACKTOPLAYER = (0x4cd82c, 8)   # on_backtoplayer_onclick: Radio Now Playing from stock pages (patch/radionp.c rn_backtoplayer)
 START_PLAYER = (0x5d791c, 8)   # mclStartPlayer: the hand-over hook (patch/radio.c rd_start_player, docs/modules/radio.md)
@@ -50,13 +50,14 @@ LRCOPEN_SITE = (pod.LRCOPEN_SITE, 4)  # the stock local .lrc reader's `jalr fope
 LRCACCESS_SITE = (pod.LRCACCESS_SITE, 4)  # the same reader's `jalr access` of "<track>.LRC", now jal ly_lrc_access (patch/lyrics.c, docs/modules/payload.md hook 49)
 LIBUPDATE_BATCH_SITE = pod.LIBUPDATE_BATCH_SITE  # toolsInsertDbTable's batch COMMIT call, now jal lu_batch_exec (hook 34)
 LIBUPDATE_COMMIT_SITES = pod.LIBUPDATE_COMMIT_SITES  # both scan functions' jalr toolsDatabaseCommit, now jal lu_commit (hook 34)
+LIBUPDATE_PATH_SITE = pod.LIBUPDATE_PATH_SITE  # the scan dialog refresh's jalr widget_set_text_utf8 on label_scanfolder, now jal lu_scan_path (hook 34)
 LIBUPDATE_SITE = (pod.LIBUPDATE_SITE, 4)  # the scan dialog timer's finish refresh: its bal 0x47bc14, now jal lu_scan_finish (patch/libupdate.c, docs/modules/payload.md hook 34)
 WIFIHUB_SITE = (pod.WIFIHUB_SITE, 4)  # the Wi-Fi row of the All System Settings hub: the jalr navigator_to, now jal wifi_hub_open (patch/wifipage.c, docs/modules/payload.md hook 21)
 PULLDOWN_OPEN = tuple(pod.PULLDOWN_OPEN_SITES) + (pod.PULLDOWN_DIALOG_SITE,)  # on_wm_tsmove_fun: the two `bal navigator_to` that open the page a pull-down tile chose, now jal pd_open_settings (patch/pulldown.c, docs/modules/payload.md hook 22)
 BATTERY_SITE = (0x546cf8, 4)  # show_sysbar_face: the jalr get_battery_capacity, now jal bp_capacity (patch/battery.c, docs/modules/payload.md hook 8)
 LINEOUT_SITES = tuple(a for a, _ in pod.LINEOUT_SITES)   # show_sysbar_face and dropdown_showface: the jalr widget_set_text_utf8 of label_volume, now jal lo_set_text (patch/lineout.c, docs/modules/payload.md hook 16)
 LIGHT = (0x65e1cc, 0x659838, 0x65e19c)   # Light Mode's hooks (patch/palette.c, docs/modules/payload.md hooks 10 - 12): style_get_color and image_manager_add (PIC prologues: `j` and a nop) and the style_get_gradient leaf (the same two words)
-SHUFFLE_HOOKS = (pod.SETMODE, pod.LOADPL, pod.FILETIME, pod.LCL, pod.DEVVOL)   # (DEVVOL: set_devicevolume, patch/btsync.c, hook 46; FILETIME: toolsGetFileCreateTime, patch/filetime.c, hook 19) mclSetPlayMode, mclLoadPlayList: the PIC prologue's first two words, now `j` into the payload and a nop (patch/shuffle.c, docs/modules/payload.md hooks 13, 14)
+SHUFFLE_HOOKS = (pod.SETMODE, pod.LOADPL, pod.FILETIME, pod.LCL, pod.DEVVOL, pod.QSAVE_MEM, pod.QSAVE_SAVE, pod.QSAVE_REBOOT, pod.BTPLAYINFO, pod.BTPLAYSTATUS)   # (BTPLAY*: AVRCP metadata, patch/btavrcp.c, hooks 54..55; QSAVE_*: persisted play queue, patch/qsave.c, hooks 51..53; DEVVOL: set_devicevolume, patch/btsync.c, hook 47; FILETIME: toolsGetFileCreateTime, patch/filetime.c, hook 19) mclSetPlayMode, mclLoadPlayList: the PIC prologue's first two words, now `j` into the payload and a nop (patch/shuffle.c, docs/modules/payload.md hooks 13, 14)
 MODE_SITES = tuple(a for a, _ in pod.MODE_SITES)   # the 19 `jalr mclGetPlayMode` call sites, now `jal sh_display_mode`
 SCROLL_SLOT =(0x97e9c0, 4) # g_scroll_view_vtable.on_event_before_children: 0 in stock, the payload's m1plus_scroll_event (patch/scroll.c)
 COVER = 264                 # the cover size demo writes (tools/mod_lockscreen.py, Now Playing's art)
@@ -111,6 +112,7 @@ def main():
     allow(va_to_off(s, LOCKSCREEN[0]), LOCKSCREEN[1], 'lock screen init hook')
     allow(va_to_off(s, CHECK_CPUMEM[0]), CHECK_CPUMEM[1], 'check_cpumem hook')
     allow(va_to_off(s, PLAYMORE[0]), PLAYMORE[1], 'more dialog init hook')
+    allow(va_to_off(s, CONFIRMINFO[0]), CONFIRMINFO[1], 'confirm dialog init hook')
     allow(va_to_off(s, PULLDOWN[0]), PULLDOWN[1], 'pull-down init hook')
     allow(va_to_off(s, START_PLAYER[0]), START_PLAYER[1], 'start player hook')
     allow(va_to_off(s, START_PLAYQUEUE[0]), START_PLAYQUEUE[1], 'start playqueue hook')
@@ -128,6 +130,8 @@ def main():
     allow(va_to_off(s, BTHUB_SITE[0]), BTHUB_SITE[1], 'Bluetooth hub row hook')
     allow(va_to_off(s, LIBUPDATE_SITE[0]), LIBUPDATE_SITE[1], 'scan dialog finish hook')
     for a in LIBUPDATE_COMMIT_SITES + (LIBUPDATE_BATCH_SITE,): allow(va_to_off(s, a), 4, 'scan commit hook')
+    for a in (pod.SORTTAGS_SITE, pod.SORTTAGS_CLOSE_SITE): allow(va_to_off(s, a), 4, 'sort tag hook')
+    allow(va_to_off(s, LIBUPDATE_PATH_SITE), 4, 'scan dialog folder line hook')
     allow(va_to_off(s, VOLUME_SITE[0]), VOLUME_SITE[1], 'Volume page hook (the status bar tap)')
     allow(va_to_off(s, VOLKEY_SITE[0]), VOLKEY_SITE[1], 'Key HUD hook (the volume keys)')
     for a in pod.VOLKEY_NOPS: allow(va_to_off(s, a), 4, 'Key HUD hook: a nopped load of a0')
@@ -152,6 +156,7 @@ def main():
     allow(va_to_off(s, pod.LOCKROW), 8, 'Display page Lock Screen row hook')
     allow(va_to_off(s, pod.NEXTALBUM_SITE), 8, 'mclNextSong end branch hook (Continue with Next Album)')
     allow(va_to_off(s, pod.KEYS_SITE), 8, 'event1 key table load hook (Swap Prev / Next)')
+    allow(va_to_off(s, pod.PLID_SITE), 8, 'createPlayListItem id hook')
     allow(va_to_off(s, pod.TP_OFF_SITE), 4, 'disable_fb tp_power hook (Double Tap to Wake)')
     allow(va_to_off(s, pod.TP_ON_SITE), 4, 'enable_fb tp_power hook (Double Tap to Wake)')
     allow(va_to_off(s, pod.TS_DISPATCH_SITE), 4, 'tslib_run dispatch hook (Double Tap to Wake)')
@@ -161,6 +166,7 @@ def main():
     for q in MODE_SITES: allow(va_to_off(s, q), 4, 'play mode display site')
     allow(va_to_off(s, pod.CLEAR_SITE), 4, 'dmr_serverstart deque_clear site')
     for a, old, new, _ in autotime.EDITS: allow(va_to_off(s, a), len(old), 'auto time literals')
+    for a, old, *_ in plrows.EDITS: allow(va_to_off(s, a), len(old), 'playlist row statements')
     for a, *_ in plorder.EDITS: allow(va_to_off(s, a), 4, 'playlist songs unsorted')
     for a, *_ in themeoff.EDITS: allow(va_to_off(s, a), 4, 'theme1 off')
     for a, *_ in savepower.EDITS: allow(va_to_off(s, a), 4, 'Auto-Shutdown durations')
@@ -168,8 +174,6 @@ def main():
     for q in QUERY: allow(va_to_off(s, q), 8, 'library query hook')
     for q in LIGHT: allow(va_to_off(s, q), 8, 'Light Mode hook')
     allow(va_to_off(s, SCROLL_SLOT[0]), SCROLL_SLOT[1], 'scroll vtable slot')
-    markers = mn.marker_edits()
-    for va in markers: allow(va_to_off(s, va), 4, 'markers')
     rows = rows_words()
     for va in rows: allow(va_to_off(s, va), 4, 'rows')
     for va in COVER_IMM: allow(va_to_off(s, va), 4, 'cover')
@@ -219,6 +223,9 @@ def main():
     ok = ok and s[o:o + 8] != m[o:o + 8] and s[o + 8:o + 16] == m[va_to_off(m, h) + 8:va_to_off(m, h) + 16]
     h = PLAYMORE[0]; o = va_to_off(s, h)
     print(f'More dialog hook {h:#x}: {s[o:o + 8].hex()} -> {m[o:o + 8].hex()}', 'changed' if s[o:o + 8] != m[o:o + 8] else 'UNCHANGED')
+    ok = ok and s[o:o + 8] != m[o:o + 8] and s[o + 8:o + 16] == m[va_to_off(m, h) + 8:va_to_off(m, h) + 16]
+    h = CONFIRMINFO[0]; o = va_to_off(s, h)
+    print(f'Confirm dialog hook {h:#x}: {s[o:o + 8].hex()} -> {m[o:o + 8].hex()}', 'changed' if s[o:o + 8] != m[o:o + 8] else 'UNCHANGED')
     ok = ok and s[o:o + 8] != m[o:o + 8] and s[o + 8:o + 16] == m[va_to_off(m, h) + 8:va_to_off(m, h) + 16]
     h = START_PLAYER[0]; o = va_to_off(s, h)
     print(f'start player hook {h:#x}: {s[o:o + 8].hex()} -> {m[o:o + 8].hex()}', 'changed' if s[o:o + 8] != m[o:o + 8] else 'UNCHANGED')
@@ -310,11 +317,20 @@ def main():
     good = sw == 0x0411fec5 and mw >> 26 == 3 and 0xb00000 <= (mw & 0x3ffffff) << 2 < 0xb00000 + (len(m) - len(s))
     print(f'scan dialog finish hook {LIBUPDATE_SITE[0]:#x}: {sw:#010x} -> {mw:#010x}', 'ok' if good else 'WRONG')
     ok = ok and good
+    for a, old in ((pod.SORTTAGS_SITE, 0x0411faa2), (pod.SORTTAGS_CLOSE_SITE, 0x0320f809)):
+        o = va_to_off(s, a); sw = struct.unpack_from('<I', s, o)[0]; mw = struct.unpack_from('<I', m, o)[0]
+        good = sw == old and mw >> 26 == 3 and 0xb00000 <= (mw & 0x3ffffff) << 2 < 0xb00000 + (len(m) - len(s))
+        print(f'sort tag hook {a:#x}: {sw:#010x} -> {mw:#010x}', 'ok' if good else 'WRONG')
+        ok = ok and good
     for a in LIBUPDATE_COMMIT_SITES + (LIBUPDATE_BATCH_SITE,):
         o = va_to_off(s, a); sw = struct.unpack_from('<I', s, o)[0]; mw = struct.unpack_from('<I', m, o)[0]
         good = sw == 0x0320f809 and mw >> 26 == 3 and 0xb00000 <= (mw & 0x3ffffff) << 2 < 0xb00000 + (len(m) - len(s))
         print(f'scan commit hook {a:#x}: {sw:#010x} -> {mw:#010x}', 'ok' if good else 'WRONG')
         ok = ok and good
+    o = va_to_off(s, LIBUPDATE_PATH_SITE); sw = struct.unpack_from('<I', s, o)[0]; mw = struct.unpack_from('<I', m, o)[0]
+    good = sw == 0x0320f809 and mw >> 26 == 3 and 0xb00000 <= (mw & 0x3ffffff) << 2 < 0xb00000 + (len(m) - len(s))
+    print(f'scan dialog folder line hook {LIBUPDATE_PATH_SITE:#x}: {sw:#010x} -> {mw:#010x}', 'ok' if good else 'WRONG')
+    ok = ok and good
     o = va_to_off(s, IDLE_SITE[0]); sw = struct.unpack_from('<I', s, o)[0]; mw = struct.unpack_from('<I', m, o)[0]
     good = sw == 0x0320f809 and mw >> 26 == 3 and 0xb00000 <= (mw & 0x3ffffff) << 2 < 0xb00000 + (len(m) - len(s))
     print(f'idle view hook {IDLE_SITE[0]:#x}: {sw:#010x} -> {mw:#010x}', 'ok' if good else 'WRONG')
@@ -366,6 +382,11 @@ def main():
             and 0xb00000 <= (mw & 0x3ffffff) << 2 < 0xb00000 + (len(m) - len(s)))
     print(f'event1 key table load hook {pod.KEYS_SITE:#x}: {s[o:o + 8].hex()} -> {m[o:o + 8].hex()}', 'ok' if good else 'WRONG')
     ok = ok and good
+    o = va_to_off(s, pod.PLID_SITE); mw = struct.unpack_from('<I', m, o)[0]
+    good = (struct.unpack_from('<II', s, o) == (0x2a310064, 0x1220ffe2) and mw >> 26 == 2 and m[o + 4:o + 8] == bytes(4) and s[o + 8:o + 20] == m[o + 8:o + 20]
+            and 0xb00000 <= (mw & 0x3ffffff) << 2 < 0xb00000 + (len(m) - len(s)))
+    print(f'createPlayListItem id hook {pod.PLID_SITE:#x}: {s[o:o + 8].hex()} -> {m[o:o + 8].hex()}', 'ok' if good else 'WRONG')
+    ok = ok and good
     for q, old_w, label in ((pod.TP_OFF_SITE, 0x0411beaa, 'disable_fb tp_power hook'), (pod.TP_ON_SITE, 0x0411bf9d, 'enable_fb tp_power hook'), (pod.TS_DISPATCH_SITE, 0x0320f809, 'tslib_run dispatch hook')):
         o = va_to_off(s, q); sw = struct.unpack_from('<I', s, o)[0]; mw = struct.unpack_from('<I', m, o)[0]
         good = sw == old_w and mw >> 26 == 3 and 0xb00000 <= (mw & 0x3ffffff) << 2 < 0xb00000 + (len(m) - len(s))
@@ -397,7 +418,7 @@ def main():
     good = (sw, mw) == (0x24a5babc, 0x24a5baac) and s[lit:lit + 5] == m[lit:lit + 5] == b'V2.3\0' and m[neu:neu + 14] == b'about_version\0'   # the literal stays, the compare reads another string
     print(f'updater compare {UPDATE_SITE[0]:#x}: {sw:#010x} -> {mw:#010x}', 'ok' if good else 'WRONG')
     ok = ok and good
-    for a, old, new, what in coex.EDITS:   # docs/modules/overlays.md "Wi-Fi and Bluetooth together": beqz v0 -> b, same target
+    for a, old, new, what in coex.EDITS:   # docs/modules/bluetooth.md "Wi-Fi and Bluetooth together": beqz v0 -> b, same target
         o = va_to_off(s, a); sw = struct.unpack_from('<I', s, o)[0]; mw = struct.unpack_from('<I', m, o)[0]
         good = (sw, mw) == (old, new)
         print(f'Wi-Fi + Bluetooth {a:#x}: {sw:#010x} -> {mw:#010x}', 'ok' if good else 'WRONG')
@@ -421,6 +442,10 @@ def main():
         o = va_to_off(s, a); good = s[o:o + len(text)] == m[o:o + len(text)] == text
         print(f'auto time neighbour {a:#x}', 'ok' if good else 'WRONG')
         ok = ok and good
+    for a, old, new, what in plrows.EDITS:   # docs/modules/playlists.md: the stock statement in stock, the new one in the build, in the same slot
+        o = va_to_off(s, a); good = s[o:o + len(old)] == old and m[o:o + len(new)] == new
+        print(f'playlist rows {a:#x} ({what}): {old!r} -> {new!r}', 'ok' if good else 'WRONG')
+        ok = ok and good
     for a, old, new, what in plorder.EDITS:   # docs/modules/playlists.md: the stock word in stock, the new one in the build
         o = va_to_off(s, a); sw = struct.unpack_from('<I', s, o)[0]; mw = struct.unpack_from('<I', m, o)[0]
         good = (sw, mw) == (old, new)
@@ -440,11 +465,6 @@ def main():
     good = sw == 0 and 0xb00000 <= mw < 0xb00000 + (len(m) - len(s)) and mw % 4 == 0   # an empty slot, now a word inside the payload
     print(f'scroll_view before-children slot {SCROLL_SLOT[0]:#x}: {sw:#010x} -> {mw:#010x}', 'ok' if good else 'WRONG')
     ok = ok and good
-    for va, (old, new) in markers.items():   # the A-B markers: the stock word in stock, the new one in the build
-        o = va_to_off(s, va); sw = struct.unpack_from('<I', s, o)[0]; mw = struct.unpack_from('<I', m, o)[0]
-        good = (sw, mw) == (old, new)
-        print(f'marker {va:#x}: {sw:#010x} -> {mw:#010x}', 'ok' if good else 'WRONG')
-        ok = ok and good
     print('OK (1 passed, 0 failed)' if ok else 'FAIL (0 passed, 1 failed)')
     return 0 if ok else 1
 

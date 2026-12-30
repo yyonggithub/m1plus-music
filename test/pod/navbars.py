@@ -10,7 +10,7 @@ import awtk_strings, awtk_ui, mod_icons, mod_overlays, pod_i18n, pod_ui
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DIGESTS = os.path.join(os.path.dirname(HERE), 'navbars-stock.sha256')
-NEW_IMAGES = ('pod_vol_', 'pod_volhud_', 'pod_covring', 'pod_nav_', 'pod_sb_', 'nb_fade', 'ah_', 'pl_glass', 'pl_ic_', 'rm_', 'sg_', 'vs_', 'np_', 'dm_', 'dp_', 'pod_ic_', 'ipod_', 'tape_', 'vinyl_', 'vu_', 'qk_', 'pod_ci_', 'pod_cd_', 'pod_cdl_', 'pod_chev', 'pod_check', 'pod_sl_', 'pod_xf_', 'se_', 'fo_ic_', 'pod_es_', 'rn_', 'wf_', 'nd_st_', 'pq_glass', 'pc_', 'drop_grabber', 'drop_dot_on', 'drop_dot_off', 'drop_cc_', 'drop_sleep', 'drop_sleepopen', 'drop_settings', 'drop_equalizer', 'drop_power', 'drop_airplay', 'drop_airplayopen', 'drop_dlna', 'drop_dlnaopen', 'drop_transfer', 'drop_shot', 'wt_', 'p_folder', 'bk_', 'lk_', 'm1plus', 'mb_', 'pod_bar_', 'pod_cache_', 'pod_hero_', 'pod_sw')      # the images this work adds or changes (all ours; ah_*: the album page's buttons, tint and navbar; np_*: Now Playing's glyphs and discs; pl_*: the Playlists page's menu, docs/modules/playlists.md; sg_*: the Songs page's); dm_ / dp_: the Daily Mix card and page; pod_ic_*: the menu and settings row glyphs (tools/mod_icons.py POD_ROWS); ipod_*: the Pod page's click wheel; tape_*: the Tape page's pictures
+NEW_IMAGES = ('pod_vol_', 'pod_volhud_', 'pod_covring', 'pod_nav_', 'pod_sb_', 'nb_fade', 'ah_', 'pl_glass', 'pl_ic_', 'rm_', 'sg_', 'vs_', 'np_', 'dm_', 'dp_', 'pod_ic_', 'ipod_', 'tape_', 'vinyl_', 'vu_', 'qk_', 'pod_ci_', 'pod_cd_', 'pod_cdl_', 'pod_chev', 'pod_check', 'pod_sl_', 'pod_xf_', 'se_', 'fo_ic_', 'pod_es_', 'rn_', 'wf_', 'nd_st_', 'pq_glass', 'pc_sheet6', 'pc_sheet8', 'drop_grabber', 'drop_dot_on', 'drop_dot_off', 'drop_cc_', 'drop_sleep', 'drop_sleepopen', 'drop_settings', 'drop_equalizer', 'drop_power', 'drop_airplay', 'drop_airplayopen', 'drop_dlna', 'drop_dlnaopen', 'drop_transfer', 'drop_shot', 'drop_dark', 'drop_darkon', 'wt_', 'p_folder', 'bk_', 'lk_', 'm1plus', 'mb_', 'pod_bar_', 'pod_cache_', 'pod_hero_', 'pod_sw')      # the images this work adds or changes (all ours; ah_*: the album page's buttons, tint and navbar; np_*: Now Playing's glyphs and discs; pl_*: the Playlists page's menu, docs/modules/playlists.md; sg_*: the Songs page's); dm_ / dp_: the Daily Mix card and page; pod_ic_*: the menu and settings row glyphs (tools/mod_icons.py POD_ROWS); ipod_*: the Pod page's click wheel; tape_*: the Tape page's pictures
 OVERLAY_UI = ('confirminfo_dialog.bin', 'rippercompleted_dialog.bin', 'cardupdate_dialog.bin', 'formatcard_dialog.bin', 'dialog_autoshutdown.bin')   # the ui files tools/mod_overlays.py restyles (docs/modules/overlays.md; their window themes in styles/ stay stock)
 OUR_FILES = ('about_page.bin', 'albuminfo_page.bin', 'lyrics.ttf')  # lyrics.ttf: the lyrics' bold face (docs/modules/lyrics.md, a second font file next to default.ttf); the About page (the digest was taken when it carried the release tag; it is stock again, our own About page is m1plus_about) and the plain stock album page (its ui file: the navbar's y, as allmusic_page's)
 # the code-built stock navbars: (first, last + 1) of the builders' bytes in demo (the albuminfo navbar builder up to the song-sort button, music_create_tablerow .. the replay-gain set, Folders, Artists/Genres/Composers, stock Playlists)
@@ -51,17 +51,17 @@ def run(ctx):
     assets = os.path.join(WORK, 'rootfs', 'release', 'assets')
     xx = os.path.join(raw, 'images', 'xx')
 
-    # ------------------------------------------------------------------ stock pages are main's
+    # stock pages are main's
     want = dict(l.split()[::-1] for l in open(DIGESTS) if l.strip() and not l.startswith('#'))
     got = stock_digests(assets)
     expect(not os.path.exists(os.path.join(assets, 'theme1')), 'stock theme1 is not in the rootfs (tools/mod_space.py; it is safe only with the config_init clamp, tools/themeoff.py)')
     got['demo-builders'] = builder_digest(built_demo_bytes())
     expect(got == want, f'every stock ui / style / image / string / font file and the stock pages\' navbar builders in demo are byte-identical to main\'s build: {[k for k in got if got[k] != want.get(k)]} differ ({ {k: got[k] for k in got if got[k] != want.get(k)} }: the new digests, for test/navbars-stock.sha256 when the change is intended)')
 
-    # ------------------------------------------------------------------ our pages
+    # our pages
     stock_ui = os.path.join(raw, 'ui')
     pods = {os.path.basename(f)[:-4]: awtk_ui.parse(open(f, 'rb').read()) for f in glob.glob(os.path.join(stock_ui, 'm1plus_*.bin'))}
-    expect(len(pods) == len(pod_pages.PAGES), f'{len(pods)} M1+ Music pages (with the Songs and Daily Mix pages)')
+    expect(set(pods) == pod_ui.EMIT_ASSETS and len(pods) == len(pod_ui._emit_pages(pod_pages.PAGES)), f'{len(pods)} emitted M1+ Music pages ({sorted(pods)})')
     D = mod_icons.GLASS_H
     slot_w, play_x, play_w = O['NAV_VIEW_W'], pod_ui.NAV_PLAY_X, pod_ui.NAV_PLAY_W
     expect((O['NAV_CF_X'], O['NAV_VIEW_X'], slot_w, play_x, play_w) == (168, 214, 46, 260, 60) == (pod_ui.NAV_CF_X, pod_ui.NAV_VIEW_X, pod_ui.NAV_VIEW_W, 260, 60),
@@ -71,7 +71,7 @@ def run(ctx):
         if nav is None: continue
         k = {c.name: c for c in nav.children}
         back, play, lbl = k['btn_return'], k['btn_backtoplayer'], k['label_title']
-        group = sorted([k[n] for n in ('btn_coverflow', 'btn_more', 'btn_albumview', 'btn_artisttype', 'btn_settings', 'btn_restore', 'btn_search', 'btn_select', 'btn_globe', 'btn_plactions', 'btn_bprev', 'btn_bnext') if n in k and not (n == 'btn_coverflow' and name == 'm1plus_songs') and k[n].get('visible') != 'false'], key=lambda c: c.x) + [play]   # (a hidden button shares a slot with one that shows)
+        group = sorted([k[n] for n in ('btn_coverflow', 'btn_more', 'btn_albumview', 'btn_artisttype', 'btn_settings', 'btn_restore', 'btn_search', 'btn_sort', 'btn_select', 'btn_globe', 'btn_plactions', 'btn_bprev', 'btn_bnext') if n in k and not (n == 'btn_coverflow' and name == 'm1plus_songs') and k[n].get('visible') != 'false'], key=lambda c: c.x) + [play]   # (a hidden button shares a slot with one that shows)
         capsule = len(group) > 1
         ok = (back.x, back.y, back.w, back.h) == (7, 0, 44, 50) and back.get('style:normal:icon') == 'ah_nav_back' and back.get('style:pressed:icon') == 'ah_nav_back_down'
         if capsule:
@@ -97,27 +97,15 @@ def run(ctx):
         expect(len(fades) == (1 if listed else 0) and all((f.x, f.y, f.w, f.h) == (0, 50, 320, mod_icons.NB_FADE[2]) and f.get('sensitive') == 'false' and f.get('clickable') == 'false' and f.get('image') == 'nb_fade' for f in fades),
                f'{name}: {"one insensitive fade at (0, 50)" if listed else "no fade (no list under the bar)"}')
 
-    # only the Extras page has the Settings button: the left cap of [Settings | Now Playing] on the 214 slot, the title ending at 214
+    # only emitted pages are on disk: btn_settings and btn_restore belong to pages that moved to LVGL
     with_btn = sorted(name for name, root in pods.items() if any(c.name == 'btn_settings' for c in root.walk()))
-    nav = next(c for c in pods['m1plus_extras'].children if c.name == 'navigationbar_view')
-    cb = next(c for c in nav.children if c.name == 'btn_settings')
-    lb = next(c for c in nav.children if c.name == 'label_title')
-    expect(with_btn == ['m1plus_extras'] and (cb.x, cb.y, cb.w, cb.h) == (214, 0, 46, 50) and cb.get('style') == 'img_btn_style' and cb.get('enable') == 'true'
-           and cb.get('style:normal:icon') == cb.get('style:over:icon') == 'pod_nav_settings' and cb.get('style:pressed:icon') == 'pod_nav_settings_down'
-           and lb.x + lb.w == 214, 'only the Extras page has btn_settings: a 46 px button on the 214 slot with the pod_nav_settings pieces, the title ends at 214')
-    # the Main Menu, Settings > Extras, Control Center and Sections pages have the restore button on the same slot (own name: the Settings button's tap opens Settings), the title ends at 214 and ends in an ellipsis where it is long
+    expect(not with_btn, f'no emitted page carries btn_settings ({with_btn})')
     with_rb = sorted(name for name, root in pods.items() if any(c.name == 'btn_restore' for c in root.walk()))
-    ok = with_rb == ['m1plus_extrascfg', 'm1plus_mainmenu', 'm1plus_pulldown', 'm1plus_sections']
-    for name in with_rb:
-        nav = next(c for c in pods[name].children if c.name == 'navigationbar_view')
-        rb, lb = next(c for c in nav.children if c.name == 'btn_restore'), next(c for c in nav.children if c.name == 'label_title')
-        ok = ok and (rb.x, rb.y, rb.w, rb.h) == (214, 0, 46, 50) and rb.get('style') == 'img_btn_style' and rb.get('enable') == 'true' and not any(c.name == 'btn_settings' for c in nav.children) \
-            and rb.get('style:normal:icon') == rb.get('style:over:icon') == 'pod_nav_restore' and rb.get('style:pressed:icon') == 'pod_nav_restore_down' and lb.x + lb.w == 214 and lb.type == 'hscroll_label' and lb.get('style') is None and all(lb.get(f'style:{st}:text_color') == '#FFFFFF' and lb.get(f'style:{st}:font_size') == '20' for st in ('normal', 'disable', 'focused')) and lb.get('ellipses') == 'true'
-    expect(ok, f'the Main Menu, Settings > Extras, Control Center and Sections pages have btn_restore: a 46 px button on the 214 slot with the pod_nav_restore pieces, no btn_settings, the title ends at 214 ({with_rb})')
+    expect(not with_rb, f'no emitted page carries btn_restore ({with_rb})')
     vol = awtk_ui.parse(open(os.path.join(stock_ui, 'dialog', 'volume_dialog.bin'), 'rb').read())
     expect(all(vol.get(f'style:{st}:border_color') == '#00000000' for st in ('normal', 'disable', 'focused')) and (vol.x, vol.y, vol.w, vol.h) == (0, 0, 320, 42),
            'volume_dialog: the 42 px strip\'s border is transparent (it was black at y 41, through the full-page screen\'s Back disc)')
-    # ------------------------------------------------------------------ images
+    # images
     for n, pos in mod_icons.NAV_VIEW_POS.items():
         for suffix, pressed in (('', False), ('_down', True)):
             expect(same_pixels(os.path.join(xx, n + suffix + '.png'), mod_icons.capsule_piece(pos, mod_icons.NAV_VIEW[n], pressed)),
@@ -128,7 +116,7 @@ def run(ctx):
            and all(a[3] >= b[3] for a, b in zip(col, col[1:])) and col[0][3] >= 225 and col[-1][3] <= 2 and col[12][3] <= 8,
            f'nb_fade.png: black, alpha {col[0][3]} at the bar down to {col[-1][3]}, eased so a first row at rest stays clear (alpha {col[12][3]} at row 12)')
 
-    # ------------------------------------------------------------------ the fade never darkens content at rest (scroll offset 0)
+    # the fade never darkens content at rest (scroll offset 0)
     # Where each page's first content ink is under the bar (window y minus 50), from the built assets and the content geometry; the fade's alpha there must be
     # <= FADE_REST_MAX unless the fade starts hidden (then patch/albums.c and patch/playlists.c show it only while yoffset > 0: tests in albums.py / playlists.py).
     FADE_REST_MAX = 8
@@ -148,23 +136,5 @@ def run(ctx):
             tops += [w.y for w in first.walk() if w.type == 'image' and w.name.startswith('pod_switch')]   # the on / off switch
             ink = min(tops)
         rest[name] = (ink, 0 if hidden_fade else alpha_at(ink))
-    expect(len(rest) >= 9 and all(a <= FADE_REST_MAX for _, a in rest.values()),
-           f'at scroll offset 0 no page\'s content is under the fade (alpha <= {FADE_REST_MAX}): {rest}')
-
-    # ------------------------------------------------------------------ hit tests on the built pages (demo's own widget_find_target)
-    m = sibling('rows').RowMachine()
-    mark = m.next   # every hit test lays the whole page out again in scratch memory: each starts from here (nothing of a layout outlives its test)
-    for pg in ('m1plus_settings.bin', 'm1plus_artists.bin', 'm1plus_albums.bin', 'm1plus_playlists.bin', 'm1plus_songs.bin'):
-        a = asset_tree(os.path.join(stock_ui, pg))
-        lst = next(c for c in a.children if c.y == 50 and c.h >= 300)
-        sv = next((c for c in lst.children if c.name.endswith('scrollview')), lst)
-        sv.children = [Node(f'row{i}', 0, 52 * i, 310, 52) for i in range(8)]
-        def tgt(x, y, a=a):
-            m.next = mark
-            return stock_target(m, a, x, y)[-1]
-        play = node(a, 'btn_backtoplayer')
-        bad = [(x, y, tgt(x, y)) for x, y in ((8, 6), (29, 25), (49, 45)) if tgt(x, y) != 'btn_return']
-        bad += [(x, y, tgt(x, y)) for x, y in ((play.x + 10, 6), (play.x + 30, 25), (311, 45)) if tgt(x, y) != 'btn_backtoplayer']
-        expect(not bad, f'{pg}: the disc corners and centres of Back and Now Playing reach their buttons ({bad})')
-        expect(all(tgt(x, y) == 'row0' for x in (20, 160, 280 if pg in ('m1plus_songs.bin', 'm1plus_artists.bin', 'm1plus_albums.bin') else 300) for y in (50, 55, 62, 69)) and all(tgt(x, y) != pod_ui.NB_FADE_NAME for x in (0, 160, 319) for y in range(50, 70)),
-               f'{pg}: the first row takes touches through the whole fade, which never gets one')
+    expect(all(a <= FADE_REST_MAX for _, a in rest.values()),
+           f'at scroll offset 0 no emitted page\'s content is under the fade (alpha <= {FADE_REST_MAX}): {rest}')

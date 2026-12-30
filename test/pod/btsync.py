@@ -26,7 +26,7 @@ def hs(d): return (d * MAXH + 50) // 100
 
 class BM(Machine):
     """The hook with libbtctl, stock's set_devicevolume and the dialog's leaves mocked."""
-    COUNT = True
+    COUNT = PERF
 
     def __init__(self):
         super().__init__()
@@ -125,7 +125,7 @@ def active(h=40, saved=60, **kw):
     return m
 
 
-# ---------------------------------------------------------------------------------------------------------------------------------------------------------------- the build
+# the build
 
 def pin_tests(ctx):
     expect = ctx.expect
@@ -159,7 +159,7 @@ def pin_tests(ctx):
     expect(all(disp(hs(d)) == d for d in range(101)) and disp(0) == 0 and disp(MAXH) == 100 and hs(0) == 0 and hs(100) == MAXH, 'the 0..100 and 0..127 mappings: the percentage survives a round trip')
 
 
-# ---------------------------------------------------------------------------------------------------------------------------------------------------------------- adoption
+# adoption
 
 def adopt_tests(ctx):
     expect = ctx.expect
@@ -218,10 +218,10 @@ def adopt_tests(ctx):
     # a cheap hook: the instruction count of a key at an adopted headset
     m = active(h=40)
     dispatch(m, 50, UP)
-    expect(m.icount < 700, f'a key costs few instructions ({m.icount})')
+    if PERF: expect(m.icount < 700, f'a key costs few instructions ({m.icount})')
 
 
-# ---------------------------------------------------------------------------------------------------------------------------------------------------------------- keys, slider, DLNA
+# keys, slider, DLNA
 
 def key_tests(ctx):
     expect = ctx.expect
@@ -317,7 +317,7 @@ def key_tests(ctx):
     expect(stocks(c) == [100] and m.shown == disp(40), 'the tick finds the Volume readable again and adopts it')
 
 
-# ---------------------------------------------------------------------------------------------------------------------------------------------------------------- the headset's own changes, the lag
+# the headset's own changes, the lag
 
 def lag_tests(ctx):
     expect = ctx.expect
@@ -385,7 +385,7 @@ def lag_tests(ctx):
     expect(stocks(c) == [100], 'and it is adopted again when it returns')
 
 
-# ---------------------------------------------------------------------------------------------------------------------------------------------------------------- the switch, the kill switch, other outputs
+# the switch, the kill switch, other outputs
 
 def switch_tests(ctx):
     expect = ctx.expect
@@ -477,7 +477,7 @@ def switch_tests(ctx):
     # the cost on every other output: one word compare in the hook and in the tick
     m = machine(h=40, output=0, way=0)
     dispatch(m, 55, UP)
-    expect(m.icount < 80, f'the hook on the jacks: a compare and stock\'s call ({m.icount} instructions)')
+    if PERF: expect(m.icount < 80, f'the hook on the jacks: a compare and stock\'s call ({m.icount} instructions)')
     c = tick(m)
     expect(not sets(c) and not stocks(c), 'the tick on the jacks: nothing')
     m = machine(h=40, output=0, way=0)

@@ -1,6 +1,4 @@
 /* Song list operations shared by the Songs page and the album page (patch/songops.h has the design).
- *
- * Copyright (c) 2026 Xin. MIT licence (see LICENSE).
  */
 #include "offsets.inc"
 #include "stock.h"
@@ -12,6 +10,8 @@
 #include "songops.h"
 #include "libsrc.h"
 #include "picker.h"
+#include "lvhome.h"
+#include "lvhost.h"
 #include "fnv.h"
 
 static int so_marked(const unsigned char *sel, unsigned i) { return sel[i >> 3] >> (i & 7) & 1; }
@@ -50,7 +50,7 @@ static void so_ask(const char *text, int kind, int *answer) {
  * batch_delete_file on the shown list and the selection; the message. The stock handler leaves the list as it was (the page rebuilds on its next show): the pages read it again.
  * The class is the list's, as the stock handler passes g_class_type: batch_delete_file removes the songs from the library (the generic loop: the library, Hi-Res,
  * Recently Added, an album's tracks), from myfav, oftenplay, recentplay or the playlist (its jump tables @0x74fda0, @0x74fdc4; docs/modules/addresses.md), and the files when asked. */
-int so_delete(int cls, void *list, unsigned count, const unsigned char *sel, unsigned nsel, int valid) {
+int so_delete(int cls, void *list, unsigned count, const unsigned char *sel, unsigned nsel, int (*valid)(void)) {
     int r;
     if (!nsel) {
         pod_toast(TR("msg_delsongfailed"));
@@ -58,7 +58,7 @@ int so_delete(int cls, void *list, unsigned count, const unsigned char *sel, uns
     }
     so_ask(TR("msg_delsong"), CONFIRM_KIND_DELETE, &r);
     if (r != CONFIRM_DELETE_LIBRARY && r != CONFIRM_DELETE_FILE) return 0;
-    if (!valid || !so_selection(count, sel)) return -1;
+    if (!valid || !valid() || !so_selection(count, sel)) return -1;
     batch_delete_file(cls, list, *(void **)SEL_VEC, 0, r == CONFIRM_DELETE_FILE);
     pod_toast(TR("msg_delsongsuccess"));
     return 1;
@@ -68,7 +68,7 @@ int so_card(void) { return access("/tmp/mmc_add", F_OK) == 0; }
 
 const char *so_missing(void) { return TR(so_card() ? "File not found" : "Storage unavailable"); }
 
-/* A queue song whose file is gone (docs/modules/queue.md "A missing file while playing"). hciplayer touches /tmp/notfile when it cannot open the song and ends (the running byte
+/* A queue song whose file is gone (docs/modules/queue-missing.md). hciplayer touches /tmp/notfile when it cannot open the song and ends (the running byte
  * HCI_RUNNING 0); stock's home timer then opens the modal "File Not Found" and calls mclOrderStop, so the queue stops there. Taking the marker leaves the end to stock's idle pass:
  * mclAutoChange reads the running byte 0 as the song's end and calls mclNextSong(1), as at any song's end (the queue's end, Repeat, Shuffle and Continue with Next Album
  * included). Only for local play types (0 list, 1 folder: the stream types 2, 3, 0xf0, 0xf1 are not advanced that way), with the card in and the player not stopped.
@@ -149,12 +149,9 @@ unsigned so_gone_mark(void *list, unsigned count, unsigned char *sel, unsigned *
     return gone;
 }
 
-/* A playlist song's row id (REC_ID: getMusicByPlayList's `select * from playlist where id > 100 and cd_num=`); the ids up to PL_MAX are the playlists themselves and
- * are never written here. */
-static int so_row_id(void *rec) {
-    int id = I(rec, REC_ID);
-    return id > PL_MAX ? id : 0;
-}
+/* A playlist song's row id (REC_ID: getMusicByPlayList's `select * from playlist where cd_num=N and id<>cd_num`); 0 for a playlist's own row, which is
+ * never written here. */
+static int so_row_id(void *rec) { return PL_SONG_ROW(rec) ? I(rec, REC_ID) : 0; }
 
 int *so_marked_ids(void *list, unsigned count, const unsigned char *sel, unsigned n) {
     int *ids = calloc(n ? n : 1, sizeof *ids);
@@ -258,8 +255,8 @@ unsigned so_relink(void *list, unsigned count, const unsigned char *sel) {
     return done;
 }
 
-/* One playlist song row out of the table by its own id (`delete from playlist where id=N`); ids up to PL_MAX (the playlists) are never deleted here. */
-static int so_drop(int id) { return id > PL_MAX && toolsDeleteItemById("playlist", STOCK_DB_PATH, id) == 1; }
+/* One playlist song row out of the table by its own id (`delete from playlist where id=N`); the ids come from so_row_id or PL_SONG_ROW, and no song has one up to PL_STOCK_IDS. */
+static int so_drop(int id) { return id > PL_STOCK_IDS && toolsDeleteItemById("playlist", STOCK_DB_PATH, id) == 1; }
 
 static unsigned so_dropped(unsigned done) {
     if (done)
@@ -281,21 +278,21 @@ unsigned so_remove_ids(const int *ids, unsigned n) {
     return so_dropped(done);
 }
 
-/* A playlist's name: `update playlist set filename='..',name='..' where id=N and id<=100`. createPlayListItem writes the name into both columns of the playlist's header row
+/* A playlist's name: `update playlist set filename='..',name='..' where id=N and id=cd_num`. createPlayListItem writes the name into both columns of the playlist's header row
  * (the record's +8, filename, and +0x10, name: toolsInsertDbTable's value order; PLAYLIST_PINS); getAllPlayList reads them back as REC_NAME and REC_TITLE. */
 int so_rename_pl(int id, const char *name) {
     static const char head[] = "update playlist set filename=", mid[] = ",name=";
     unsigned q = 2 * strlen(name) + 2;
     char tail[48], *sql, *o;
     int ok;
-    if (id < 0 || id > PL_MAX || !*name) return 0; /* (stock's playlist ids start at 0) */
+    if (id < 0 || !*name) return 0; /* (stock's playlist ids start at 0) */
     sql = calloc(sizeof head + sizeof mid + 2 * q + sizeof tail, 1);
     if (!sql) return 0;
     memcpy(sql, head, sizeof head - 1);
     o = so_quoted(sql + sizeof head - 1, name);
     memcpy(o, mid, sizeof mid - 1);
     o = so_quoted(o + sizeof mid - 1, name);
-    snprintf(tail, sizeof tail, " where id=%d and id<=%d", id, PL_MAX);
+    snprintf(tail, sizeof tail, " where id=%d and id=cd_num", id);
     memcpy(o, tail, strlen(tail) + 1);
     ok = toolsUpdateDbTable(STOCK_DB_PATH, sql) == 1;
     free(sql);
@@ -306,10 +303,9 @@ int so_reorder_rows(int playlist, const int *ids, unsigned n, unsigned from, uns
     unsigned i, k;
     char *sql, *o;
     int ok;
-    if (!ids || n < 2 || from >= n || to >= n || from == to || playlist < 0 || playlist > PL_MAX || ids[0] <= PL_MAX)
-        return 0;
-    for (i = 1; i < n; ++i)
-        if (ids[i] <= ids[i - 1]) return 0;
+    if (!ids || n < 2 || from >= n || to >= n || from == to || playlist < 0 || ids[0] <= PL_STOCK_IDS) return 0;
+    for (i = 0; i < n; ++i) /* (the playlist's own row, whose id is its cd_num, is never renumbered) */
+        if (ids[i] == playlist || (i && ids[i] <= ids[i - 1])) return 0;
     /* Stock's scan insert keeps a transaction open on the shared handle (DB_TX rows since its BEGIN, committed every 100): no reorder then, so ours does not ride in the scan's
      * transaction. The word is only a preference: the worker may BEGIN right after it is read, which the one call below covers. */
     if (*(volatile int *)DB_TX > 0) return 0;
@@ -379,6 +375,8 @@ void pod_start_player(void *queue, int idx, int cls) {
         void *dq;
         int idx, cls, mode;
     } context;
+    if (lvhome_play(queue, idx, cls)) return;
+    if (lvh_play_queue(queue, idx, cls)) return;
     context.dq = queue, context.idx = idx, context.cls = cls, context.mode = PLAY_MODE;
     navigator_to_with_context("playing_page", &context);
 }
@@ -391,6 +389,8 @@ void pod_start_player(void *queue, int idx, int cls) {
  * a bound of POP_MAX turns that trust into a limit, after which the page is opened over what is left. */
 void pod_open_player(void *queue, int idx,
                      int cls) { /* (the album page's so_open_fn; also the Daily Mix card's play disc) */
+    if (lvhome_play(queue, idx, cls)) return;
+    if (lvh_play_queue(queue, idx, cls)) return;
     if (*(unsigned char *)SONGER_FLAG && navigator_window_is_exist("playing_page")) {
         void *wm = window_manager();
         int i;

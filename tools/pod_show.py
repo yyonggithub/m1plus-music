@@ -79,9 +79,10 @@ def latest_width(font, label, white):
 
 
 def cell(font, title, desc, sx=0):
-    """A cell's wrapped title and description (two lines each at most, PS_CELL_W less the select column sx)."""
+    """The title and summary share four lines, with at most two for the title."""
     room = O['PS_CELL_W'] - sx
-    return lines(font, title, 'label_ps_ctitle', room, 2), lines(font, desc, 'label_ps_cdesc', room, 2)
+    titles = lines(font, title, 'label_ps_ctitle', room, 2)
+    return titles, lines(font, desc, 'label_ps_cdesc', room, 4 - max(1, len(titles)))
 
 
 def content_height(h_hdr, n, select=False, more=False):
@@ -93,7 +94,6 @@ def font_path(work):
     return os.path.join(work, 'rootfs', 'release', 'assets', 'default', 'raw', 'fonts', 'default.ttf')
 
 
-# ---------------------------------------------------------------------------
 # The Shows page (round 2; patch/podcasts.c pg_home_layout, pg_paint_home): the blocks' tops and the cells' boxes, content y from the list's top.
 
 def shows_layout(n_shows, has_line, n_cont, discover=True):
@@ -176,7 +176,7 @@ def shelf_item(i, y_shelf):
 
 
 def hint_layout(top, widths, busy=False, more=False):
-    """An empty page's hint and the Discover / search status line (patch/podcasts.c pg_hint_at, pg_paint_hint; docs/modules/podcasts.md "The hint"): the wrapped lines (widths: each line's px, at most four)
+    """An empty page's hint and the Discover / search status line (patch/podcasts.c pg_hint_at, pg_paint_hint; docs/modules/podcasts.md): the wrapped lines (widths: each line's px, at most four)
     are centred as a block in the room under the header (content y top): down to the view's bottom (GRID_VIEW_H) when the header leaves more than the four lines' room (PG_HINT_H = 8 + 4 lines), else that
     room; with the See All row under the hint (more) always that room. Each line is centred across the page; a busy line (Loading…, Searching…) has the 14 px spinner and its gap before the first line,
     the two centred as one group. h: the content's height without the See All row, lines: [(x, y)], spin: (x, y) or None."""
@@ -197,48 +197,6 @@ def search_layout(n):
                 rows=[top + i * o['PC_ROW_H'] for i in range(n)], h=top + n * o['PC_ROW_H'] + o['PQ_BOTTOM'] if n else hint_layout(top, [0])['h'], hint_y=hint_layout(top, [0])['lines'][0][1])
 
 
-def capsule(x, y, w, h, r, c):
-    """The rectangles patch/common.c m1_capsule fills for a capsule w x h at (x, y), corner radius r (at most half the height), colour c (a color_t word): [(colour, x, y, w, h)]. Each corner row is inset by the circle's chord on the
-    row's middle, in 1/256 px; the pixel at the end is lit by what the circle leaves of it (the colour's alpha scaled by 255 - the fraction), the rows between the corners are one fill."""
-    import math
-    r = max(0, min(r, h // 2, w // 2))
-    out = []
-    for i in range(r):
-        dy = 2 * (r - i) - 1
-        u = math.isqrt((4 * r * r - dy * dy) << 16)
-        inset = r * 256 - u // 2
-        x0, f = inset >> 8, inset & 255
-        rows = (y + i, y + h - 1 - i)
-        if f:
-            edge = (c & 0x00ffffff) | (((c >> 24) * (255 - f) // 255) << 24)
-            for yy in rows: out += [(edge, x + x0, yy, 1, 1), (edge, x + w - 1 - x0, yy, 1, 1)]
-            x0 += 1
-        for yy in rows: out.append((c, x + x0, yy, w - 2 * x0, 1))
-    if h - 2 * r > 0: out.append((c, x, y + r, w, h - 2 * r))
-    return out
-
-
-def segmented(x, y, w, h, n, sel):
-    """The segmented control patch/common.c m1_segmented paints (docs/modules/ui-rules.md "Segmented control"): the track and the thumb as (x, y, w, h, radius), the hairlines between unselected segments (x, y, w, h), and each
-    segment's box (x, w). Colours are SEG_TRACK, SEG_THUMB and SEG_SEP of patch/offsets.inc."""
-    o, pad = O, O['SEG_PAD']
-    seg = (w - 2 * pad) // n
-    thumb = (x + pad + sel * seg, y + pad, (w - 2 * pad - sel * seg) if sel == n - 1 else seg, h - 2 * pad, (h - 2 * pad) // 2)
-    seps = [(x + pad + k * seg, y + h // 4, 1, h // 2) for k in range(1, n) if k - 1 != sel and k != sel]
-    return dict(track=(x, y, w, h, h // 2), thumb=thumb, seps=seps, segs=[(x + pad + k * seg, seg) for k in range(n)], label_h=o['SEG_LABEL_H'])
-
-
-def discover_layout(n):
-    """The Discover level of the Podcasts page (docs/modules/podcasts.md "Discover") with n chart rows: the grey line's top, the Shows | Episodes control's rectangle (segmented(): the track and the thumb of each selection), where the rows
-    start, each row's top, the content's height (with no rows: the status text's room, hint_layout), and the rank / cover / text columns (the list painter shifted DC_SHIFT right)."""
-    o = O
-    seg = (o['DC_SEG_X'], o['DC_SEG_Y'], o['DC_SEG_W'], o['DC_SEG_H'])
-    top = o['DC_TOP']
-    return dict(line_y=o['PDL_LINE_Y'], seg=seg, sel=[segmented(*seg, 2, k) for k in range(2)], top=top, rows=[top + i * o['PC_ROW_H'] for i in range(n)],
-                h=top + n * o['PC_ROW_H'] + o['DC_BOTTOM'] if n else hint_layout(top, [0])['h'], hint_y=hint_layout(top, [0])['lines'][0][1], rank_end=o['DC_RANK_END'],
-                art_x=o['LIST_ART_X'] + o['DC_SHIFT'], text_x=o['LIST_TEXT_X'] + o['DC_SHIFT'], text_end=o['LIST_TEXT_X'] + o['LIST_TEXT_W_CHEV'], chev_x=o['LIST_CHEV_X'])
-
-
 def subscribe_pill(font, text):
     """The preview's Subscribe / Subscribed pill: (width, x of the text inside it): the label's width plus the Latest Episode pill's paddings, at least PQ_SUB_MIN, the text centred."""
     o = O
@@ -247,16 +205,9 @@ def subscribe_pill(font, text):
     return w, (w - tw) // 2
 
 
-# ---------------------------------------------------------------------------
-# The episode page (patch/pcdetail.c, docs/modules/podcasts.md "Pages and controls"): the PD_* numbers of patch/pcdetail.h and the layout of pd_make in Python.
+# The episode page (docs/modules/podcasts.md "Pages and controls"): the PD_* numbers of patch/pcdetail.h and its layout in Python.
 
 PD = cdefs.defines(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'patch', 'pcdetail.h'))
-
-
-def detail_date(when, length, mb='%d MB', dur=0, mins='%dm'):
-    """The date line (pd_date): "Oct 28 · 48m · 48 MB", English words; the length (dur seconds, minutes rounded up as pc_len_text) and the size are left out when unknown, the date when there is none."""
-    size = mb % ((length + 1048575) >> 20) if length else ''
-    return ' · '.join(x for x in (when, mins % ((dur + 59) // 60) if dur else '', size) if x)
 
 
 def detail_layout(font, title, show, desc, hint='No description', has_pill=True):

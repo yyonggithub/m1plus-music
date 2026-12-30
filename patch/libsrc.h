@@ -1,8 +1,6 @@
 /* Library source: where the Albums, album, Artists, Songs and Playlists pages get their rows, plays them and finds their covers (patch/libsrc.c holds the stock source, patch/sbsrc.c the
  * Navidrome one; docs/modules/subsonic.md "The seam" has the design and the evidence).
  *
- * Copyright (c) 2026 Xin. MIT licence (see LICENSE).
- *
  * The pages read stock records: a deque of stSongInfo (REC_* in offsets.inc) that a stock query filled and cc_copy_list copied. A source hands them the same kind of deque, built from its
  * own data, so every painter, sort, hit test and select mode keeps working on records; what differs is only where a list comes from (the page's open and refresh), how a row plays,
  * where its cover and length come from and what its extras are. A page keeps one `const lib_src_t *src` (NULL = stock, the code that is there today) and calls these in the few places
@@ -53,7 +51,7 @@ enum {
     LS_ACT_FAVORITE,
     LS_ACT_CANCEL_DL,
     LS_ACT_UNFAVORITE, /* Undo Favorite: LS_ACT_FAVORITE sets the star, this clears it (the caller's wish, not a toggle of what the source thinks) */
-    LS_ACT_DOWNLOAD_ALL, /* Download Album: `rec` is not a record but the page's list (a deque of records, list order); every track not on the card and not already queued is queued, and the one toast is the source's */
+    LS_ACT_DOWNLOAD_ALL, /* Download Album / Download Playlist: `rec` is not a record but the page's list (a deque of records, list order); every track not on the card and not already queued is queued, and the one toast is the source's */
     LS_ACT_CANCEL_ALL_DL /* the Downloaded page's Clear: every waiting and running download leaves the queue (rec is not read) */
 }; /* (cancel: a waiting or running download) */
 
@@ -124,36 +122,24 @@ enum {
     LS_ST_OFFLINE
 }; /* lib_src_t.state; OFFLINE: nothing cached and no Wi-Fi to ask on (a FAILED that says why) */
 
-/* The loading spinner every source page shares (the Wi-Fi page's wf_spin0..7 frames, a 14 px image the asset builds hidden): ls_spin shows it and turns a frame every 250 ms from one shared timer
- * that ends once every spinner is hidden; ls_spin_end forgets it without touching the widget (a page's destroy). Four spinners at most turn at once (the pages stacked). */
-void ls_spin(void *img, int on);
-void ls_spin_end(void *img);
-int ls_spin_tick(const void *arg); /* (the timer's callback; arg is stock's timer_info_t, not a ctx, and is not read) */
 /* A page's empty-state hint (label_status: x 10, 30 px high) and its spinner (either may be NULL), centred in the room between window y `top` and the window's bottom: top is the navbar's bottom
  * (LS_ROOM_NAV, where the asset builds them: tools/pod_ui.py room_y) or the bottom of the header the page keeps over no rows (LS_ROOM_NAV + SG_TITLE_H for the large title). */
 #define LS_ROOM_NAV 50
-void ls_room(void *status, void *spin, int top);
 /* The pace at which a source page looks at src->gen (every source page: Albums, album, Artists, Playlists, Songs). A gen read is a sum of counters, so one pace costs nothing. */
 #define LS_GEN_MS 500
 
-/* The cover poll every source page shares. A source's cover (lib_src_t.cover, sba_rec_cover) that answers 0 ("asked, look again") is looked at again by ONE timer, every LS_COVER_MS, for as long as
- * some page has one pending and that page is the top window with the screen lit; a hidden page or a dark screen polls nothing. The page keeps an ls_cpoll_t and calls ls_cover_poll each time a
- * cover answers 0 (it is the "pending" flag; the tick clears it and the page's re-ask sets it again if the cover is still on its way). Per tick, for a pending page: `ask` (look at the pending covers
- * again: tiles back to 0, the header's file), then `spin` (turn the page's cover spinners and redraw; it returns how many tiles still load, 0 ends the spinning; the last redraw is the one that removes the
- * last spinner). The poll ends two quiet ticks after the last pending cover (a spinner still showing then is cleared through `giveup`). One give-up rule: after LS_COVER_POLLS asks (5 minutes) without the covers arriving the page's `giveup` runs (clear the spinners,
- * redraw, no more asking); a file that lands later is found when the tile is next loaded (scroll, gen re-read, reopen) or the page calls ls_cover_poll again, which starts a fresh count. */
+/* One retry budget per visible source page, driven by its LVGL work tick. */
 #define LS_COVER_MS 250
 #define LS_COVER_POLLS 1200
 typedef struct {
-    void *win; /* the page's window (the poll runs only while it is the top window) */
-    void (*ask)(void); /* look at the pending covers again (may call ls_cover_poll itself); optional */
-    int (*spin)(void); /* turn the cover spinners, redraw; returns the number of tiles still loading; optional */
-    void (*giveup)(void); /* stop: clear the spinners and redraw; optional */
-    int on, pend, idle, polls; /* (the helper's) */
+    unsigned due, polls;
+    int pending;
 } ls_cpoll_t;
-void ls_cover_poll(ls_cpoll_t *p, void *win, void (*ask)(void), int (*spin)(void), void (*giveup)(void));
-void ls_cover_end(ls_cpoll_t *p); /* forgets the page's poll (its destroy); the timer ends with the last one */
-int ls_cover_tick(const void *arg); /* the timer's callback (stock's timer_info_t, not read) */
+void ls_cover_reset(ls_cpoll_t *p); /* a different result set */
+int ls_cover_wait(ls_cpoll_t *p); /* a cover is pending, 0 if this batch has timed out */
+int ls_cover_due(ls_cpoll_t *p); /* between batches, 1 to retry the pending covers now */
+static inline int ls_cover_pending(const ls_cpoll_t *p) { return p->pending; }
+static inline int ls_cover_idle(const ls_cpoll_t *p) { return !p->pending && !p->polls; }
 
 /* 1 when two lists of records hold the same rows in the same order (REC_PATH, REC_TITLE and REC_ARTIST of each): a page whose source's gen moved keeps its tiles and scroll then and swaps the records. */
 int ls_same_list(void *old, unsigned oldn, void *fresh, unsigned n);
@@ -185,10 +171,10 @@ enum { LS_MK_DONE, LS_MK_DSD };
 #define LS_MK_GAP 6 /* between two marks, and between the marks and the text */
 /* The width of the marks a row shows (the disc when downloaded, the ring while downloading or queued, the DSD tag when DSD, LS_MK_GAP between); 0 for none. */
 int ls_marks_w(const ls_row_t *r);
-/* Paints the row's marks left to right from x, centred on the line y_mid of a view view_h high (0: no clipping by hand); win lends its image loader the first time. */
-void ls_marks_draw(void *canvas, void *win, const ls_row_t *r, int x, int y_mid, int view_h);
-/* The download ring's step of a row (0..PA_DL_N - 1: the arc is step / PA_DL_N of the circle; 0 for a queued track or an unknown progress), -1 when the row is not downloading. The ring is drawn by ls_marks_draw, before the DSD tag. */
+/* The download ring's step of a row (0..PA_DL_N - 1: the arc is step / PA_DL_N of the circle; 0 for a queued track or an unknown progress), -1 when the row is not downloading. The ring stands before the DSD tag. */
 int ls_ring_step(const ls_row_t *r);
+/* The same marks as R,G,B,A pixels, ls_marks_w(r) x PA_DSD_H, for a page drawn by LVGL; 0 without the pictures. */
+int ls_marks_px(void *win, const ls_row_t *r, unsigned *out);
 
 /* The stock library as a source (list = the stock queries and copies, play = so_play, cover and seconds = today's workers; patch/libsrc.c). Pages use NULL for it; this exists so a
  * source-neutral helper can be handed a pointer. */

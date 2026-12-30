@@ -1,6 +1,4 @@
-/* Cover art shrunk once, in a worker thread: the podcast covers (docs/modules/podcasts.md "Network and feeds") and the album covers of the cache (docs/modules/covercache.md "Cover resampling").
- *
- * Copyright (c) 2026 Xin. MIT licence (see LICENSE).
+/* Cover art shrunk once, in a worker thread: the podcast covers (docs/modules/podcasts-data.md "Network and feeds") and the album covers of the cache (docs/modules/covercache.md "Cover resampling").
  *
  * Podcast art is often 3000 x 3000 (1 MB or more); stock's loader holds the whole bitmap (27 MB and more), so the worker shrinks it itself, with demo's own libjpeg 7 for the output (and
  * for a JPEG input: the library stock's picture decoder 0x5dfcc4 and encoder 0x5e1008 call; the structures are written by offset, every offset and the two sizes pinned by tools/pod.py
@@ -134,18 +132,9 @@ static int pv_out_close(pv_out_t *o, const char *dst, int ok) {
     return ok;
 }
 
-/* The size of an album cover: stock's (cc_stock_fit); aspect: a picture whose longer side is exactly t keeps its shape too (stock stretches it to t x t). 0: kept as it is (smaller than t). */
-static int pv_fit(unsigned w, unsigned h, unsigned t, int aspect, unsigned *tw, unsigned *th) {
-    if (aspect && (w > h ? w : h) == t) {
-        *tw = w, *th = h;
-        return 1;
-    }
-    return cc_stock_fit(w, h, t, tw, th);
-}
-
 /* The JPEG at src into dst. cover = 0: a podcast cover (PV_SIZE, quality PV_QUALITY, a progressive picture held to PC_COVER_MAX_PX). cover = the size t of an album cover: stock's size and
  * quality 90, the decode scale the smallest picture that still has both target sides; a picture stock keeps as it is (smaller than t) is not touched: -1. Else 1 or 0. */
-static int pv_jpeg(const char *src, const char *dst, unsigned cover, int aspect, int square) {
+static int pv_jpeg(const char *src, const char *dst, unsigned cover, int square) {
     unsigned char dec[PV_DEC_SIZE] __attribute__((aligned(8)));
     pv_out_t o;
     void *volatile fin = (void *)0;
@@ -179,7 +168,7 @@ static int pv_jpeg(const char *src, const char *dst, unsigned cover, int aspect,
     } else if (cover) {
         unsigned sw, sh;
         cc_stock_dims(w, h, n, &sw, &sh);
-        if (!pv_fit(sw, sh, cover, aspect, &tw, &th)) {
+        if (!cc_stock_fit(sw, sh, cover, &tw, &th)) {
             keep = 1;
             goto done;
         }
@@ -213,14 +202,14 @@ done:
     return keep ? -1 : ok;
 }
 
-int pv_shrink(const char *src, const char *dst) { return pv_jpeg(src, dst, 0, 0, 0); }
+int pv_shrink(const char *src, const char *dst) { return pv_jpeg(src, dst, 0, 0); }
 
 static int pv_png_row(void *user, const unsigned char *rgb, unsigned w) {
     (void)w;
     return pv_out_row(user, rgb, 3);
 }
 
-static int pv_png(const char *src, const char *dst, unsigned cover, int aspect, int square) {
+static int pv_png(const char *src, const char *dst, unsigned cover, int square) {
     pv_out_t o;
     void *volatile fin = (void *)0;
     pp_t *volatile pp = (pp_t *)0;
@@ -243,7 +232,7 @@ static int pv_png(const char *src, const char *dst, unsigned cover, int aspect, 
     if (square)
         pv_square_set(&o, w, h, cover, &tw, &th);
     else if (cover) {
-        if (!pv_fit(w, h, cover, aspect, &tw, &th)) { /* stock keeps a picture smaller than the request */
+        if (!cc_stock_fit(w, h, cover, &tw, &th)) { /* stock keeps a picture smaller than the request */
             keep = 1;
             goto done;
         }
@@ -258,19 +247,16 @@ done:
     return ok ? 1 : -keep;
 }
 
-int pv_shrink_png(const char *src, const char *dst) { return pv_png(src, dst, 0, 0, 0); }
+int pv_shrink_png(const char *src, const char *dst) { return pv_png(src, dst, 0, 0); }
 
-static int pv_pick(const char *src, const char *dst, unsigned size, int aspect) {
+int pv_cover(const char *src, const char *dst, unsigned size) {
     unsigned w, h, sof;
     int kind = pc_pic_info(src, &w, &h, &sof);
-    return kind == 1 ? pv_jpeg(src, dst, size, aspect, 0) : kind == 2 ? pv_png(src, dst, size, aspect, 0) : 0;
+    return kind == 1 ? pv_jpeg(src, dst, size, 0) : kind == 2 ? pv_png(src, dst, size, 0) : 0;
 }
 
 int pv_square(const char *src, const char *dst, unsigned size) {
     unsigned w, h, sof;
     int kind = pc_pic_info(src, &w, &h, &sof);
-    return kind == 1 ? pv_jpeg(src, dst, size, 0, 1) : kind == 2 ? pv_png(src, dst, size, 0, 1) : 0;
+    return kind == 1 ? pv_jpeg(src, dst, size, 1) : kind == 2 ? pv_png(src, dst, size, 1) : 0;
 }
-
-int pv_cover(const char *src, const char *dst, unsigned size) { return pv_pick(src, dst, size, 0); }
-int pv_cover_aspect(const char *src, const char *dst, unsigned size) { return pv_pick(src, dst, size, 1); }

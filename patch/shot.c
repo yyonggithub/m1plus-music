@@ -1,7 +1,5 @@
 /* M1+ Music Screenshot: a developer's screen grab from the Extras page (docs/modules/screenshot.md).
  *
- * Copyright (c) 2026 Xin. MIT licence (see LICENSE).
- *
  * A tap on the Screenshot row (Settings > Developer) asks in the stock confirm dialog; Yes starts a payload-owned countdown (5 s or 10 s, chosen in the dialog, one stock timer, so the user can
  * leave the page and go where the picture should be), shows a camera in the status bar while it runs, and then
  * writes what is on the panel to /mnt/mmc/screenshots/shot-NNNN.bmp (24 bit, bottom-up). No stock function is
@@ -31,6 +29,7 @@
 #include "i18n.h"
 #include "shot.h"
 #include "lineout.h"
+#include "lvconfirm.h"
 
 #define BMP_HEADER 54
 
@@ -246,6 +245,7 @@ void shot_start(void) {
         return;
     }
     sh.tries = 0; /* step 2: the delay, the same dialog with its buttons relabelled */
+    lvconfirm_labels(TR("5 s"), TR("10 s"), 0);
     timer_add(shot_relabel, (void *)0, SHOT_RELABEL_MS); /* a refused timer only leaves the buttons Yes / No */
     code = pod_confirm_code(TR("Take a screenshot in:"));
     secs = code == SHOT_QUIT_LONG ? SHOT_SECONDS_LONG : code == SHOT_QUIT_SHORT ? SHOT_SECONDS : 0;

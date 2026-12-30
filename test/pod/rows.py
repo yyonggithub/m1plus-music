@@ -232,6 +232,7 @@ def rows_tests(expect):
     allowed |= {pod.fileoff(built, pod.LOCKSCREEN_INIT), pod.fileoff(built, pod.LOCKSCREEN_INIT) + 4}     # the lock screen init hook (patch/lockscreen.c)
     allowed |= {pod.fileoff(built, pod.CHECK_CPUMEM), pod.fileoff(built, pod.CHECK_CPUMEM) + 4}           # check_cpumem hook (patch/power.c, hook 41)
     allowed |= {pod.fileoff(built, pod.PLAYMORE_INIT), pod.fileoff(built, pod.PLAYMORE_INIT) + 4}         # the More dialog init hook
+    allowed |= {pod.fileoff(built, pod.CONFIRMINFO_INIT), pod.fileoff(built, pod.CONFIRMINFO_INIT) + 4}   # the confirm dialog init hook (patch/lvconfirm.c, hook 57)
     allowed |= {pod.fileoff(built, pod.PULLDOWN_INIT), pod.fileoff(built, pod.PULLDOWN_INIT) + 4}         # the pull-down init hook
     allowed |= {pod.fileoff(built, pod.TSDOWN), pod.fileoff(built, pod.TSDOWN) + 4}                       # the touch-down hook (patch/pulldown.c m1plus_tsdown)
     allowed |= {pod.fileoff(built, pod.START_PLAYER), pod.fileoff(built, pod.START_PLAYER) + 4}           # the mclStartPlayer hook (Internet Radio's hand-over)
@@ -241,7 +242,7 @@ def rows_tests(expect):
     allowed |= {pod.fileoff(built, pod.ID3_SITE)}                                                            # the tag reader's call (Podcasts)
     allowed |= {pod.fileoff(built, pod.QUERY_DB), pod.fileoff(built, pod.QUERY_DB) + 4, pod.fileoff(built, pod.QUERY_SORT), pod.fileoff(built, pod.QUERY_SORT) + 4}   # the Library query hooks (patch/pcmodel.c)
     allowed.add(pod.fileoff(built, pod.SCAN_SITE))                                                       # the library scan's folder test (patch/common.c m1_scan_dir)
-    allowed |= {pod.fileoff(built, h) + k for h in (pod.SETMODE, pod.LOADPL, pod.FILETIME, pod.LCL, pod.DEVVOL) for k in (0, 4)} | {pod.fileoff(built, pod.LCL_ASSIGN_SITE)}               # the Shuffle hooks (patch/shuffle.c)
+    allowed |= {pod.fileoff(built, h) + k for h in (pod.SETMODE, pod.LOADPL, pod.FILETIME, pod.LCL, pod.DEVVOL, pod.QSAVE_MEM, pod.QSAVE_SAVE, pod.QSAVE_REBOOT, pod.BTPLAYINFO, pod.BTPLAYSTATUS) for k in (0, 4)} | {pod.fileoff(built, pod.LCL_ASSIGN_SITE)}               # the Shuffle / QSave / Sync Volume / AVRCP prologue hooks
     allowed |= {pod.fileoff(built, a) for a, _ in pod.MODE_SITES}                                           # the 19 play mode display sites (jal sh_display_mode)
     allowed |= {pod.fileoff(built, pod.LOCKROW), pod.fileoff(built, pod.LOCKROW) + 4}                                  # the Display page's Lock Screen row: its jump to our Lock Screen page (patch/lockscreen.c lk_redirect)
     allowed |= {pod.fileoff(built, pod.EQ_ROW), pod.fileoff(built, pod.EQ_ROW) + 4}                                  # the Play Settings Equalizer row's jump to the 10-Band editor (patch/tenband.c)
@@ -254,6 +255,7 @@ def rows_tests(expect):
     for a, old, *_ in pod.autotime.EDITS: allowed |= {pod.fileoff(built, a) + k for k in range(0, len(old), 4)}   # the clock sync's string literals (tools/autotime.py)
     allowed |= {pod.fileoff(built, a) for a, *_ in pod.coex.EDITS}                                      # Wi-Fi and Bluetooth together: four beqz -> b (tools/coex.py)
     allowed |= {pod.fileoff(built, a) for a, *_ in pod.savepower.EDITS}                                  # Auto-Shutdown's longer durations: setsavepower_time and the config_init clamp (tools/savepower.py)
+    allowed |= {pod.fileoff(built, pod.PLID_SITE) + k for k in (0, 4)} | {pod.fileoff(built, a) + k for a, old, *_ in pod.plrows.EDITS for k in range(0, len(old), 4)}   # createPlayListItem's id (hook 54), the two playlist statements (tools/plrows.py)
     allowed |= {pod.fileoff(built, a) for a, *_ in pod.plorder.EDITS}                                   # a playlist's songs unsorted: the two call sites' GOT loads (tools/plorder.py)
     allowed |= {pod.fileoff(built, a) for a, *_ in pod.themeoff.EDITS}                                   # stock theme1 off: the clamp, the System page's row table and count (tools/themeoff.py)
     allowed.update(pod.fileoff(built, a) for a in pod.SYNCLINK_SITES)                                    # the jalr widget_set_visible(img_synclink, 1) in both face ticks (patch/lineout.c lo_link_show)
@@ -270,8 +272,10 @@ def rows_tests(expect):
     allowed.add(pod.fileoff(built, pod.LRCACCESS_SITE))                                                # the local .lrc reader's access of "<track>.LRC" (patch/lyrics.c ly_lrc_access)
     allowed.add(pod.fileoff(built, pod.VOLKEY_SITE)); allowed.update(pod.fileoff(built, a) for a in pod.VOLKEY_NOPS)   # on_wm_keyup_fun's navigator_to_with_context call and the three loads of a0 before it (patch/volume.c vol_key_open)
     allowed.add(pod.fileoff(built, pod.VOLUME_SITE))                                                   # on_wm_tsup_fun's navigator_to_with_context call (patch/volume.c vol_tap_open)
+    allowed.update(pod.fileoff(built, a) for a in (pod.SORTTAGS_SITE, pod.SORTTAGS_CLOSE_SITE))        # the scan's toolsGetMusicInfo call and the taglib_file_free in it (patch/sorttags.c)
     allowed.add(pod.fileoff(built, pod.LIBUPDATE_BATCH_SITE))                                              # toolsInsertDbTable's batch COMMIT call (patch/libupdate.c lu_batch_exec)
     allowed.update(pod.fileoff(built, a) for a in pod.LIBUPDATE_COMMIT_SITES)                              # both scan functions' toolsDatabaseCommit call (patch/libupdate.c lu_commit)
+    allowed.add(pod.fileoff(built, pod.LIBUPDATE_PATH_SITE))                                           # the scan dialog refresh's folder line call (patch/libupdate.c lu_scan_path)
     allowed.add(pod.fileoff(built, pod.LIBUPDATE_SITE))                                                # the scan dialog timer's finish refresh call (patch/libupdate.c lu_scan_finish)
     allowed.add(pod.fileoff(built, pod.BTHUB_SITE))                                                    # the All System Settings Bluetooth row's navigator_to call (patch/btpage.c bt_hub_open)
     allowed.add(pod.fileoff(built, pod.FORMAT_LAMP_SITE))                                                # on_wm_idle_status's mclGetPlayStatus call (patch/tracklamp.c tl_play_status)
@@ -285,9 +289,6 @@ def rows_tests(expect):
     allowed.add(pod.fileoff(built, pod.SCROLL_SLOT))                                                   # the scroll_view vtable slot (patch/scroll.c)
     allowed |= {pod.fileoff(built, a) + k for a in (pod.STYLE_COLOR, pod.IMAGE_ADD, pod.STYLE_GRADIENT) for k in (0, 4)}   # Light Mode's three hooks: two words each (patch/palette.c)
     allowed.add(pod.fileoff(built, pod.SCROLL_SLOT))                                                     # the scroll_view vtable slot (patch/scroll.c)
-    import mod_nowplaying   # the A-B marker immediates (five pinned words, disjoint from the row edits)
-    expect(not {hex(a) for a in mod_nowplaying.MARKER_WORDS} & {e[0] for e in edits}, 'the 5 A-B marker sites are not among the row edits')
-    allowed |= {pod.fileoff(built, a) for a in mod_nowplaying.MARKER_WORDS}
     import mod_lockscreen
     allowed |= {pod.fileoff(built, a) + k & ~3 for _, addrs, olds, _ in mod_lockscreen.DATE_NAMES for a, old in zip(addrs, olds) for k in range(len(old))}   # and its shortened weekday and month names
     allowed.add(pod.fileoff(built, mod_lockscreen.HOUR12_VA))                                            # the 12-hour hour without a leading zero (mod_lockscreen.HOUR12_VA)

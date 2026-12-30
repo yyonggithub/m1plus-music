@@ -1,7 +1,5 @@
 /* The Navidrome library source (patch/sbsrc.h, patch/libsrc.h; docs/modules/subsonic.md "The seam" and "Data and cache"): stock-shaped records from the cache files of patch/sbapi.c, the stock
- * queue a play builds (the PR's: stream addresses, a downloaded file as its local path, DSD only from the card, 64 tracks), the row extras and the row-menu actions.
- *
- * Copyright (c) 2026 Xin. MIT licence (see LICENSE). The queue records are the pull request's by Gaurav Mishra (its page, patch/subsonic.c, MIT, since removed; sb_play_click).
+ * queue a play builds (stream addresses, a downloaded file as its local path, DSD only from the card, 64 tracks), the row extras and the row-menu actions.
  *
  * Nothing here is a hook or a thread, and the one timer (the keep-awake tick) runs on the UI thread: every member runs from the page that holds the source, on the UI thread. A list read returns what the cache holds now and kicks the request
  * that would complete it (patch/sbapi.c answers with a moved sba_gen, which the page's timer sees through gen()); a request is not repeated every time the page reads again (nl_may_ask).
@@ -38,10 +36,21 @@
 #define NL_RING 16
 #define NL_RETRY_MS 10000u
 #define NL_FULL_MS 1500u /* a request the full queue refused is made again after this */
+#define NL_DL_STEP 16u /* tracks queued on the tap, and on each UI tick after it, so large playlists stay responsive */
+#define NL_DL_MS 20u /* pause between batch ticks */
+#define NL_DL_SET (2 * SBA_DLMAX) /* slots of the set of a batch's ids: never more than half full */
+
+/* The tracks of a Download Album / Playlist not queued yet (list NULL: no batch). */
+typedef struct {
+    void *list; /* their records (owned deque) */
+    unsigned at, queued, timer; /* cursor in list, tracks queued so far, the tick */
+    int left_out; /* why some tracks are not in list (SBA_MEM, SBA_QFULL; 0 none): the batch ends with its message */
+} nl_batch_t;
 
 static struct {
     unsigned songs_at, ring_n, awake_until; /* awake_until: the keep-awake timer's grace after a queue */
     unsigned awake; /* its timer handle (0 none) */
+    nl_batch_t batch;
     char msg[48]; /* sbs_message's "Server error 503" */
     unsigned due,
         epoch; /* due: when a request that did not make its list appear may be made again (0 none); epoch: moves then, so the pages read again (nd_gen) */
@@ -57,9 +66,7 @@ static struct {
     } ring[NL_RING];
 } nl __attribute__((section(".scratch")));
 
-/* ---------------------------------------------------------------------------
- * Small helpers
- */
+/* Small helpers */
 static unsigned nl_fnv(const char *a, const char *b) { return m1_fnv(m1_fnv(FNV_SEED, a), b) | 1u; }
 
 static void nl_copy(char *out, unsigned cap, const char *s) {
@@ -156,9 +163,7 @@ static void nl_ask(int kind, const char *tag, const char *id, int have) {
     if (rc != SBA_OK && !have) nl_refused(tag, id, rc);
 }
 
-/* ---------------------------------------------------------------------------
- * Records
- */
+/* Records */
 typedef struct {
     const char *id, *title, *artist, *album, *meta;
     int rid, type;
@@ -260,9 +265,7 @@ static const char *nd_rec_id(const lib_src_t *s, void *rec) {
     return path[0] == 'n' && path[1] == 'd' && path[2] == ':' && path[3] == '/' && path[4] == '/' ? path + 5 : "";
 }
 
-/* ---------------------------------------------------------------------------
- * Lists
- */
+/* Lists */
 static void *nl_tracks(const sba_track_t *v, int n) {
     void *q = nl_new();
     int i;
@@ -494,9 +497,7 @@ static void *nd_list(const lib_src_t *s, int which, void *scope) {
     return (void *)0;
 }
 
-/* ---------------------------------------------------------------------------
- * A record back to a track
- */
+/* A record back to a track */
 static void nl_from_rec(void *rec, sba_track_t *t) {
     const char *m = nl_meta(rec);
     memset(t, 0, sizeof *t);
@@ -523,34 +524,51 @@ static int nl_from_queue(void *rec, sba_track_t *t) {
     return 1;
 }
 
-int sbs_track(void *rec, sba_track_t *out) {
+/* An album's cached rows, kept from one nl_track to the next: a run of tracks of one album reads its file once. */
+typedef struct {
+    char id[SBA_ID];
+    sba_tracks_t rows;
+} nl_rows_t;
+
+static int nl_track(void *rec, sba_track_t *out, nl_rows_t *al) {
     sba_tracks_t l;
     int i, found = 0, queued;
-    l.n = 0, l.v = (sba_track_t *)0;
     if (!rec || I(rec, REC_TYPE) != 8) return 0;
     queued = !nd_rec_id((const lib_src_t *)0, rec)[0];
     if (queued ? !nl_from_queue(rec, out) : (nl_from_rec(rec, out), !out->id[0])) return 0;
-    if (out->album_id[0] &&
-        sba_album_tracks(out->album_id, &l) > 0) { /* the cached row has the sizes and the current favourite flag */
-        for (i = 0; i < l.n; ++i)
-            if (!strcmp(l.v[i].id, out->id)) {
-                memcpy(out, &l.v[i], sizeof *out);
+    if (out->album_id[0]) { /* the cached row has the sizes and the current favourite flag */
+        if (strcmp(al->id, out->album_id)) {
+            sba_free_tracks(&al->rows);
+            nl_copy(al->id, sizeof al->id, out->album_id);
+            sba_album_tracks(al->id, &al->rows);
+        }
+        for (i = 0; i < al->rows.n; ++i)
+            if (!strcmp(al->rows.v[i].id, out->id)) {
+                memcpy(out, &al->rows.v[i], sizeof *out);
                 found = 1;
                 break;
             }
     }
-    sba_free_tracks(&l);
-    if (queued && !found &&
-        sba_starred_tracks(&l) > 0) { /* no album row (a track listed without an album): the Favorites list says */
+    if (queued && !found) { /* no album row (a track listed without an album): the Favorites list says */
+        sba_starred_tracks(&l);
         for (i = 0; i < l.n; ++i)
             if (!strcmp(l.v[i].id, out->id)) {
                 out->starred = 1;
                 break;
             }
+        sba_free_tracks(&l);
     }
-    sba_free_tracks(&l);
     if ((i = sba_star_pending(out->id)) >= 0) out->starred = (unsigned char)i; /* a star the worker has not finished */
     return 1;
+}
+
+int sbs_track(void *rec, sba_track_t *out) {
+    nl_rows_t al;
+    int r;
+    memset(&al, 0, sizeof al);
+    r = nl_track(rec, out, &al);
+    sba_free_tracks(&al.rows);
+    return r;
 }
 
 const char *sbs_cover_url(char *out, unsigned key) {
@@ -682,13 +700,11 @@ int sbs_playing(const char *id) {
     return id && id[0] && rec && !strcmp(sba_rec_track(I(rec, REC_ID)), id);
 }
 
-/* ---------------------------------------------------------------------------
- * Keep awake while a server stream plays or a download runs (the PR's stream timer, on the paved path of Radio and the Podcast downloads: stock's reset_poweroptions_timer(1, 1, 0), tools/pod.py).
+/* Keep awake while a server stream plays or a download runs (a stream timer, on the paved path of Radio and the Podcast downloads: stock's reset_poweroptions_timer(1, 1, 0), tools/pod.py).
  * One 1 s timer, armed when a play or Play Next / After queues a track and when a download is queued; it runs on the UI thread whichever page is open. It calls while the player is playing
  * (status 2) a Navidrome record whose path is a stream address, and while the download worker runs (sba_dl_busy; the Podcast downloads' pg_awake_tick does the same): paused, stopped, a
  * downloaded file or another source's track never call by themselves. It ends when neither holds -- the player stopped or plays something else and no download runs -- after a grace
- * for the queue to load.
- */
+ * for the queue to load. */
 #define NL_AWAKE_MS 1000
 #define NL_AWAKE_GRACE_MS 5000u
 #define NL_SCROBBLE_MS \
@@ -739,9 +755,7 @@ void sbs_dl_resume(void) {
     if (sba_dl_resume() > 0) nl_awake_arm(); /* the tick holds the device awake while the files come */
 }
 
-/* ---------------------------------------------------------------------------
- * Cover, length, row extras, actions, generation
- */
+/* Cover, length, row extras, actions, generation */
 static int nd_cover(const lib_src_t *s, void *rec, unsigned key, char *path, unsigned cap) {
     const char *m = nl_meta(rec);
     char cover[SBA_ID], album[SBA_ID];
@@ -841,27 +855,16 @@ static int nl_why(int code) {
     return code;
 }
 
-/* Download Album: every track of the page's list that is not on the card and not waiting or running is queued, in list order, with the one toast. A guard that refuses the first one (no Wi-Fi, no card, card full ...) shows its
- * message and queues nothing; a full queue keeps the tracks that fit and says so. Returns 0 when something was queued or all were there already, else the SBA_* that stopped it. */
-static int nl_download_all(void *list) {
-    unsigned i, n, queued = 0;
-    sba_track_t t;
-    int code = SBA_OK, st;
+/* The one toast for Download Album / Download Playlist when a batch ends. */
+static void nl_dl_toast(int code, unsigned queued) {
     char msg[96];
-    if (!list) return -1;
-    for (i = 0, n = deque_size(list); i < n && code == SBA_OK; ++i) {
-        if (!sbs_track(deque_at(list, i), &t)) continue;
-        st = sba_dl_state(t.id, (int *)0, (unsigned *)0, (unsigned *)0);
-        if (st == SBA_DL_DONE || st == SBA_DL_WAIT || st == SBA_DL_ACTIVE) continue;
-        if ((code = sba_dl_add(&t)) == SBA_OK) ++queued;
-    }
     if (queued) nl_awake_arm(); /* the tick holds the device awake while the files come */
     if (code == SBA_QFULL && queued) { /* the ones that fit are on their way: say how many */
         m1_fmt(msg, sizeof msg, TR("Downloading %d, queue full"), (int)queued);
         pod_toast(msg);
     } else if (code == SBA_QFULL)
         pod_toast(TR("Download queue is full"));
-    else if (code != SBA_OK && !queued)
+    else if (code != SBA_OK)
         pod_toast(sbs_message(code, 0));
     else if (queued == 1)
         pod_toast(TR("Downloading 1 song"));
@@ -870,6 +873,170 @@ static int nl_download_all(void *list) {
         pod_toast(msg);
     } else
         pod_toast(TR("Already downloaded"));
+}
+
+static void nl_batch_clear(void) {
+    if (nl.batch.list) deque_destroy(nl.batch.list);
+    memset(&nl.batch, 0, sizeof nl.batch);
+}
+
+void sbs_dl_cancel_all(void) {
+    m1_timer_stop(&nl.batch.timer);
+    nl_batch_clear();
+    sba_dl_cancel_all();
+}
+
+/* 1 when `rec` needs no card lookup or queueing (not a track, or already on the card, waiting or running). */
+static int nl_dl_skip(void *rec) {
+    const char *id;
+    int st;
+    if (!rec || I(rec, REC_TYPE) != 8) return 1;
+    id = nd_rec_id((const lib_src_t *)0, rec);
+    if (!id[0]) return 1;
+    st = sba_dl_state(id, (int *)0, (unsigned *)0, (unsigned *)0);
+    return st == SBA_DL_DONE || st == SBA_DL_WAIT || st == SBA_DL_ACTIVE;
+}
+
+/* A track cancelled or deleted on its own: the running batch may still hold it and must not queue it again. */
+static void nl_batch_drop(const char *id) {
+    unsigned i, n = nl.batch.list ? deque_size(nl.batch.list) : 0;
+    for (i = nl.batch.at; i < n; ++i) {
+        void *rec = deque_at(nl.batch.list, i);
+        if (rec && !strcmp(nd_rec_id((const lib_src_t *)0, rec), id)) I(rec, REC_TYPE) = 0; /* (nl_dl_skip) */
+    }
+}
+
+/* Queue up to `limit` unqueued tracks from `list` starting at `*at`, skipping already-downloaded/queued tracks in
+ * memory first. Stops early on any refusal and advances `*at` past any immediately following skipped tracks. */
+static int nl_dl_run(void *list, unsigned *at, unsigned *queued, unsigned limit) {
+    unsigned n = deque_size(list), done = 0;
+    nl_rows_t al;
+    sba_track_t t;
+    int code = SBA_OK;
+    memset(&al, 0, sizeof al);
+    while (*at < n && code == SBA_OK) {
+        void *rec = deque_at(list, *at);
+        if (nl_dl_skip(rec)) {
+            ++(*at);
+            continue;
+        }
+        if (done >= limit) break;
+        ++(*at);
+        ++done;
+        if (!nl_track(rec, &t, &al)) continue;
+        if ((code = sba_dl_add(&t)) == SBA_OK) ++(*queued);
+    }
+    sba_free_tracks(&al.rows);
+    return code;
+}
+
+static int nl_dl_tick(const void *timer) {
+    nl_batch_t *b = &nl.batch;
+    unsigned queued;
+    int code;
+    (void)timer;
+    if (!b->list) return RET_OK;
+    code = nl_dl_run(b->list, &b->at, &b->queued, NL_DL_STEP);
+    if (code == SBA_OK && b->at < deque_size(b->list)) return RET_REPEAT;
+    if (code == SBA_OK) code = b->left_out;
+    queued = b->queued;
+    nl_batch_clear(); /* (RET_OK removes the timer) */
+    nl_dl_toast(code, queued);
+    return RET_OK;
+}
+
+/* Free the records the batch is done with (queued, skipped, cancelled): those still to come move to the front, in their order, and the rest is popped. No allocation and no copy; without the pinned
+ * libcstl nothing is freed before the batch ends. */
+static void nl_batch_compact(nl_batch_t *b) {
+    void (*pop)(void *) = cstl_pop_back();
+    unsigned i, kept = 0, n = deque_size(b->list);
+    if (!pop) return;
+    for (i = b->at; i < n; ++i) {
+        char t[REC_SIZE], *r = deque_at(b->list, i), *to;
+        if (I(r, REC_TYPE) != 8) continue; /* (nl_batch_drop) */
+        if (i != kept) {
+            to = deque_at(b->list, kept);
+            memcpy(t, to, REC_SIZE), memcpy(to, r, REC_SIZE), memcpy(r, t, REC_SIZE);
+        }
+        ++kept;
+    }
+    for (; n > kept; --n) pop(b->list);
+    b->at = 0;
+}
+
+/* rec's place in `set`, the ids of the records in `list`: an index plus one, or 0 when list does not have the track. */
+static unsigned short *nl_set_at(unsigned short *set, void *list, void *rec) {
+    const char *id = nd_rec_id((const lib_src_t *)0, rec);
+    unsigned i;
+    for (i = (unsigned)I(rec, REC_ID) % NL_DL_SET; set[i]; i = (i + 1) % NL_DL_SET) {
+        void *r = deque_at(list, set[i] - 1u);
+        if (I(r, REC_ID) == I(rec, REC_ID) && !strcmp(nd_rec_id((const lib_src_t *)0, r), id)) break;
+    }
+    return &set[i];
+}
+
+/* Copy the tracks of `src[from..]` that are neither in the batch nor done or queued into it, each once. The batch holds no more records than the download queue has places, so a tap's work and memory
+ * have a bound. */
+static void nl_batch_add(nl_batch_t *b, void *src, unsigned from) {
+    unsigned short *set = calloc(NL_DL_SET, sizeof *set), *at;
+    unsigned i, n = deque_size(src), size;
+    if (!set) {
+        b->left_out = SBA_MEM;
+        return;
+    }
+    nl_batch_compact(b);
+    size = deque_size(b->list);
+    for (i = b->at; i < size; ++i) {
+        void *rec = deque_at(b->list, i);
+        if (I(rec, REC_TYPE) == 8) *nl_set_at(set, b->list, rec) = (unsigned short)(i + 1);
+    }
+    for (i = from; i < n; ++i) {
+        void *rec = deque_at(src, i);
+        if (!rec || *(at = nl_set_at(set, b->list, rec)) || nl_dl_skip(rec)) continue;
+        if (size >= SBA_DLMAX) {
+            b->left_out = SBA_QFULL;
+            break;
+        }
+        _deque_push_back(b->list, rec);
+        if (deque_size(b->list) == size) {
+            b->left_out = SBA_MEM;
+            break;
+        }
+        *at = (unsigned short)++size;
+    }
+    free(set);
+}
+
+/* Download Album / Download Playlist: every track of the page's list that is not on the card and not waiting or
+ * running is queued, in list order, with the one toast. Already-downloaded and queued tracks are skipped in memory
+ * before reading any album index; large lists defer remaining tracks across UI ticks so the UI stays responsive. If a
+ * deferred batch is already running, the tracks it does not hold yet are appended to it so neither list is dropped and the final toast
+ * reports the combined count. A guard that refuses a track (no Wi-Fi, no card, card full ...) stops and shows its
+ * message, and so does memory that runs out; a full queue keeps the tracks that fit and says so. Returns 0 when something was queued, deferred, or all
+ * were there already, else the SBA_* that stopped it. */
+static int nl_download_all(void *list) {
+    unsigned at = 0, queued = 0, n;
+    int code;
+    if (!list) return -1;
+    if (nl.batch.list) {
+        nl_batch_add(&nl.batch, list, 0);
+        return SBA_OK;
+    }
+    n = deque_size(list);
+    code = nl_dl_run(list, &at, &queued, NL_DL_STEP);
+    if (code == SBA_OK && at < n) {
+        nl_batch_t b = {nl_new(), 0, queued, 0, 0};
+        if (b.list) nl_batch_add(&b, list, at);
+        if (b.list && deque_size(b.list)) b.timer = timer_add(nl_dl_tick, (void *)0, NL_DL_MS);
+        if (b.timer) {
+            nl.batch = b;
+            if (queued) nl_awake_arm();
+            return SBA_OK;
+        }
+        if (b.list) deque_destroy(b.list);
+        code = SBA_MEM; /* (a track is left at `at`, and nothing to queue it later) */
+    }
+    nl_dl_toast(code, queued);
     return code;
 }
 
@@ -878,20 +1045,24 @@ static int nd_act(const lib_src_t *s, void *rec, int what) {
     (void)s;
     if (what == LS_ACT_DOWNLOAD_ALL) return nl_download_all(rec);
     if (what == LS_ACT_CANCEL_ALL_DL) {
-        sba_dl_cancel_all();
+        sbs_dl_cancel_all();
         return 0;
     }
     if (what == LS_ACT_CANCEL_DL) {
         const char *id = nd_rec_id(s, rec);
         if (!id[0]) return -1;
-        return nl_why(sba_dl_cancel(id)) == SBA_OK
-                   ? 0
-                   : -1; /* (a cancel the card does not take is told later, as a failed download is: nd_gen, "Storage unavailable") */
+        if (nl_why(sba_dl_cancel(id)) != SBA_OK)
+            return -1; /* (a cancel the card does not take is told later, as a failed download is: nd_gen, "Storage unavailable") */
+        nl_batch_drop(id);
+        return 0;
     }
     if (what == LS_ACT_DELETE_DL) {
         const char *id = nd_rec_id(s, rec);
         if (!id[0]) return -1;
-        if (sba_dl_delete(id) == 0) return 0;
+        if (sba_dl_delete(id) == 0) {
+            nl_batch_drop(id);
+            return 0;
+        }
         pod_toast(TR("Storage unavailable"));
         return -1;
     }
@@ -999,9 +1170,7 @@ static int nd_complete(const lib_src_t *s, int which) {
     return cached || sba_state(SBA_K_SONGS, "", (int *)0) != SBA_ST_LOAD;
 }
 
-/* ---------------------------------------------------------------------------
- * Play
- */
+/* Play */
 static void nl_queue_free(void *q, sba_track_t *t, char (*local)[NL_PATH], int *ids) {
     if (q) deque_destroy(q);
     free(t);
@@ -1009,7 +1178,7 @@ static void nl_queue_free(void *q, sba_track_t *t, char (*local)[NL_PATH], int *
     free(ids);
 }
 
-/* One stock queue record: the PR's fields (sb_play_click) -- the file name, the address (or the local file), the texts and the numbers; the strings are copied by the push. */
+/* One stock queue record: the file name, the address (or the local file), the texts and the numbers; the strings are copied by the push. */
 static int nl_push_queue(void *q, const sba_track_t *t, int rid, const char *name, const char *where) {
     unsigned rec[REC_SIZE / 4], n = deque_size(q);
     memset(rec, 0, sizeof rec);
@@ -1031,7 +1200,7 @@ static int nl_push_queue(void *q, const sba_track_t *t, int rid, const char *nam
     return deque_size(q) > n;
 }
 
-/* The queue record of one track: its local file when `local` is not empty, else the stream address (the file name is the PR's "<title>.<suffix>" so the stock player picks the decoder). 0 when the address could not be made. */
+/* The queue record of one track: its local file when `local` is not empty, else the stream address (the file name is "<title>.<suffix>" so the stock player picks the decoder). 0 when the address could not be made. */
 static int nl_push_item(void *q, const sba_track_t *t, int rid, const char *local) {
     char name[SBA_TEXT + 16], url[SBA_URL];
     const char *where = local, *file;

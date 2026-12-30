@@ -23,7 +23,7 @@ Usage: mod_wpa.py SRC_WORKDIR OUT_WORKDIR     (OUT == SRC edits in place)
        mod_wpa.py --fetch                      download and verify the pinned inputs
        mod_wpa.py --build                      build and verify the binary only (prints its path)
 """
-import argparse, io, lzma, os, shutil, subprocess, sys, tarfile
+import argparse, functools, io, lzma, os, shutil, subprocess, sys, tarfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import paths
 from modlib import clone_workdir, write_keep_mode, sha256
@@ -141,7 +141,7 @@ def check(ok, msg):
     if not ok: fail(msg)
 
 
-# ---- fetch ---------------------------------------------------------------------------------------------------------
+# fetch
 def dl_path(name):
     """A fetched file: this checkout's work/cache/wpa/dl, else the main checkout's (read-only)."""
     for base in (CACHE, os.path.join(paths.MAIN, 'work', 'cache', 'wpa')):
@@ -190,7 +190,7 @@ def extract(tar_bytes, dest, only=None):
         t.extractall(dest, members=members, filter='data')
 
 
-# ---- build ---------------------------------------------------------------------------------------------------------
+# build
 def stock_root():
     stock = paths.find_stock()
     check(stock, 'no unpacked stock tree (run make doctor / a build once)')
@@ -262,7 +262,7 @@ def run(cmd, **kw):
     return r.stdout
 
 
-# ---- verification --------------------------------------------------------------------------------------------------
+# verification
 def elf_info(path):
     """e_type, e_flags, interpreter, NEEDED, imported (name, soname-or-None, version-or-None) and the PT_GNU_STACK flags."""
     from elftools.elf.elffile import ELFFile
@@ -291,6 +291,7 @@ def elf_info(path):
                 'defined': defined, 'stack': stack}
 
 
+@functools.cache
 def exports(path):
     """{name: set(version or None)} of the symbols a shared object defines."""
     from elftools.elf.elffile import ELFFile
@@ -341,7 +342,7 @@ def verify(path, stock):
     return new
 
 
-# ---- packaging -----------------------------------------------------------------------------------------------------
+# packaging
 def added_rels(stock_rootfs=None):
     return ['usr/lib/m1plus', REL_BIN]
 

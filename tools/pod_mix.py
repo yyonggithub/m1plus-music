@@ -36,7 +36,7 @@ PALETTE = ((70, 110, 190), (190, 90, 120), (60, 140, 150), (150, 120, 70))     #
 MIX_MAGIC, MIX_MAGIC_V2, ART_MAGIC = b'M1X3\n', b'M1X2\n', b'M1XA'   # (M1X2: the old mix file without the made time, still read)
 
 
-# ---- hashes and the generator (patch/covercache.c cc_fnv, patch/dailymix.c) ------------------------------------------------------------------
+# hashes and the generator (patch/covercache.c cc_fnv, patch/dailymix.c)
 def b(s): return s if isinstance(s, bytes) else s.encode('utf-8')
 
 
@@ -97,7 +97,7 @@ def expo(seed, path_hash):
     return 8192 - (256 * e + (((u << (31 - e)) & M) >> 23 & 255))
 
 
-# ---- the mix ---------------------------------------------------------------------------------------------------------------------------------
+# the mix
 def weights(s, artist_total, now):
     """The song's weight in the four slots, 0 = not in it (each under 65536).
       favourites   played or a favourite: plays (capped at PLAYS_CAP) + W_BASE, FAV_X times for a favourite; a song among the last 100 played
@@ -179,14 +179,20 @@ def top_albums(songs, picks):
     return [a for a, _ in ranked([songs[i]['album'] for i in picks], fold_hash)][:ALBUMS]
 
 
+def is_colourful(rgb):
+    mx, mn = max(rgb), min(rgb)
+    l2 = mx + mn
+    return (mx - mn) * 10 > min(l2, 510 - l2)
+
+
 def fill_tones(found, seed):
-    """The tones the art gets: those of the covers found (up to 3); fewer than two are completed from the fixed palette, starting at seed % 4."""
-    found = list(found)
-    if len(found) >= 2: return found
-    return found + [PALETTE[(seed % 4 + k) % 4] for k in range(3 - len(found))]
+    """The tones the art gets: up to 3 colourful cover tones (grey/low-sat skipped); fewer than two are completed from the fixed palette, starting at seed % 4."""
+    vivid = [t for t in found if is_colourful(t)][:ALBUMS]
+    if len(vivid) >= 2: return vivid
+    return vivid + [PALETTE[(seed % 4 + k) % 4] for k in range(3 - len(vivid))]
 
 
-# ---- the two files ---------------------------------------------------------------------------------------------------------------------------
+# the two files
 def _clean(s):
     return b(s) and all(c >= 0x20 and c != 0x7f for c in b(s)) and len(b(s)) < NAME
 

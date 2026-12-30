@@ -1,4 +1,4 @@
-/* M1+ Music payload layout. Follows the layout of q2-pod's patch/link.ld.
+/* M1+ Music payload layout.
  * Everything lives in one file-backed PT_LOAD at 0xb00000 (tools/pod.py append_payload): code,
  * read-only data, initialised data and the zero-filled .scratch state. The segment's memory size
  * equals its file size, because .scratch is PROGBITS in the file; tools/pod.py rejects a non-empty
@@ -11,7 +11,8 @@ SECTIONS {
   /* Writable state (Cover Flow's page and renderer): explicitly sectioned, so the compiler emits
    * it as zero-filled PROGBITS inside the file image rather than .bss. The segment stays
    * file-backed with memsz == filesz, so the loader maps it from demo like the code. */
-  .scratch : { *(.scratch*) }
+  /* LVGL's own state (tools/lvgl.py) goes the same way: a .bss placed here is written out as zeros. */
+  .scratch : { *(.scratch*) *liblvgl.a:*(.bss* .sbss* COMMON) }
   .bss : { *(.bss*) *(.sbss*) *(COMMON) }
   /DISCARD/ : { *(.comment) *(.note*) *(.pdr) *(.mdebug*) *(.MIPS.abiflags) *(.reginfo) *(.gnu.attributes) }
 }

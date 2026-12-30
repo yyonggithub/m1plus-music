@@ -1,22 +1,9 @@
 /* M1+ Music's own on-screen QWERTY keyboard (patch/keyboard.c, docs/modules/keyboard.md): the API, and the geometry that tools/pod_keyboard.py repeats.
  * test/pod/keyboard.py parses the #defines in this file, so the asset, the payload and the preview cannot drift apart.
- *
- * Copyright (c) 2026 Xin. MIT licence (see LICENSE).
  */
 #pragma once
 
-/* Open the keyboard page over whatever is in front: a navbar (Back = cancel), a search field with the placeholder, and the pad.
- *   title        the navbar's title, UTF-8 and already translated; NULL keeps the page's own ("Keyboard")
- *   placeholder  the grey text of the empty field (UTF-8, already translated); NULL or "" for none
- *   initial      the field's text to start with (UTF-8, at most KB_MAX bytes, cut on a character boundary); NULL for none
- *   on_done      Search with a non-empty text: called with the text (spaces at both ends removed) right after the page was told to close
- *   on_cancel    Back (the navbar's or the hardware key) without Search; NULL for none
- *   flags        KB_DONE: the action key (on_done) reads "Done" instead of "Search"
- *                KB_LONG: the text may be KB_MAX_LONG bytes, not KB_MAX
- *                KB_PASSWORD: a password field (KB_PASS_MAX bytes, shown as dots, as keyboard_attach's)
- * Returns 0 once the page is up, -1 when it could not open (another keyboard is still there: one at a time, also from inside a callback, since the page is
- * destroyed only after the callback ran; or the asset is not ours). The callbacks run on the UI thread, from the event that closed the page (on_cancel for the hardware
- * Back key from the page's destroy event); the page is gone or closing, so a callback must not use it. */
+/* The text of lvkb_prompt_open's field, spaces at both ends removed; called on the UI thread with the page closing. */
 typedef void (*kb_done_fn)(const char *text);
 typedef void (*kb_cancel_fn)(void);
 #define KB_DONE 2 /* the action key reads "Done" (a name, not a search) */
@@ -25,7 +12,7 @@ typedef void (*kb_cancel_fn)(void);
     16 /* keyboard_attach: spaces are typed as pressed (leading, doubled, trailing; an SSID has them); everything else as a plain field */
 #define KB_PASSWORD \
     8 /* keyboard_attach: a password field: English layer only (no language key, no pinyin whatever the setting), a lowercase page that no empty field turns to capitals, spaces anywhere
-                       * (leading, doubled), the text as typed (untrimmed), shown as one dot a character until keyboard_set_mask(0), no clear button,
+                       * (leading, doubled), the text as typed (untrimmed), shown as one dot a character, no clear button,
                        * up to KB_PASS_MAX bytes */
 typedef void (*kb_change_fn)(const char *text);
 typedef void (*kb_go_fn)(void);
@@ -33,42 +20,30 @@ typedef void (*kb_cat_fn)(int cat);
 /* Show the four NetEase search category chips under the field on the keyboard page (selected 0 Artists, 1 Albums, 2 Songs,
  * 3 Playlists); a chip tap updates the selection and calls on_cat. -1 when no keyboard page is up or its asset has no chips. */
 int keyboard_set_categories(int selected, kb_cat_fn on_cat);
+/* Open the keyboard page over whatever is in front: a navbar (Back = cancel), a search field with the placeholder, and the pad.
+ * flags: KB_DONE (the action key reads "Done"), KB_LONG (KB_MAX_LONG bytes), KB_PASSWORD. Returns 0 once up, -1 when another keyboard is there or the asset is not ours. */
+int keyboard_open(const char *title, const char *placeholder, const char *initial, kb_done_fn on_done,
+                  kb_cancel_fn on_cancel, unsigned flags);
 /* The same pad embedded in another page (patch/search.c): the page's window holds the widgets kb_pad, kb_strip, kb_stem, kb_pop and a field (kb_text, kb_hint, kb_caret, kb_clear) of the
  * names of the keyboard page's; on_change gets the field's text whenever it may have changed, on_go the action key. flags: KB_PASSWORD (0 for none). -1 when a keyboard exists already or the
  * widgets are not there. */
 int keyboard_attach(void *win, const char *placeholder, int text_x, int text_w, int caret_y, unsigned flags,
                     kb_change_fn on_change, kb_go_fn on_go);
-int keyboard_refocus(
-    const char *placeholder, int text_w, unsigned flags, const char *text, kb_change_fn on_change,
-    kb_go_fn
-        on_go); /* another field of the page takes the pad: new flags, text room, placeholder, text and callbacks (the widgets are the page's to move); on_change gets the text; -1 without a keyboard */
-void keyboard_set_mask(
-    int on); /* the field shows one dot per character (on) or the text; the caret follows what is shown */
-void keyboard_set_clear(
-    const char *
-        leave); /* after keyboard_attach / keyboard_refocus: the clear button leaves this text (a string that outlives the field; "" nothing) and shows while the field's differs from it; NULL: no button (a KB_PASSWORD field starts so, any other with "") */
-void keyboard_set_go(
-    const char *key,
-    int enabled); /* the action key reads the translated string `key` (NULL keeps its label) and is dimmed and inert while not enabled (on_go does not fire) */
 void keyboard_set_max(
     unsigned
         bytes); /* after keyboard_attach: the embedded field takes this many bytes instead of KB_MAX (at most KB_MAX_LONG) */
 void keyboard_go(
     void); /* the action key as if pressed (a page's own Search button): what is pending is committed, then on_go; nothing while the key is dimmed */
 void keyboard_detach(void); /* the page's destroy event */
-int keyboard_park(
-    void); /* a page over the embedded keyboard's page that may open the keyboard page: the embedded keyboard set aside (0), keyboard_open works; -1 none embedded */
-void keyboard_unpark(void); /* that page has gone: the keyboard set aside is back (once no keyboard page is up) */
 void keyboard_show(int on); /* show or hide the embedded pad (hidden: no touch, no caret) */
 int keyboard_shown(void);
-int pinyin_hold(void); /* the Pinyin engine open for a page's life (0 ready); the search page's initials index */
-void pinyin_release(void); /* after keyboard_detach: closes what pinyin_hold opened */
+int pinyin_hold(void); /* Pair each successful hold (0) with one release. */
+void pinyin_release(void); /* The last holder closes only a decoder we opened. */
 const char *keyboard_text(void); /* the field's committed text (UTF-8) */
 void keyboard_set_text(const char *s); /* the field's text replaced (a recent search tapped); on_change gets it */
-int keyboard_busy(
-    void); /* a keyboard page is up or not destroyed yet (keyboard_open would return -1 for that reason, not for a failure to open) */
-int keyboard_open(const char *title, const char *placeholder, const char *initial, kb_done_fn on_done,
-                  kb_cancel_fn on_cancel, unsigned flags);
+int keyboard_busy(void); /* a keyboard is attached */
+int lvkb_prompt_open(const char *title, const char *hint, const char *initial, const char *done_word, int max_len,
+                     kb_done_fn done);
 
 #define KB_W 320
 #define KB_H 180 /* the pad's height; its top is at 450 - KB_H in the window */
@@ -93,6 +68,7 @@ int keyboard_open(const char *title, const char *placeholder, const char *initia
 #define KB_STEM_UP 12 /* the stem rises to this far under the balloon's bottom edge */
 #define KB_ACC_MS \
     500 /* a char key held this long shows its accent strip; space held this long makes the pad a trackpad */
+#define KB_CAPS_MS 400 /* two taps on shift this close lock capitals */
 #define KB_TRK_STEP \
     8 /* ... on which the caret floats a px for a px of the finger's way; this many px past an end where text is cut bring one more character in */
 #define KB_ACC_CELL 28 /* the strip: a variant's width, its height, its padding, the gap over the key */

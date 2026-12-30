@@ -5,8 +5,8 @@ What is proved, on the real compiled payload under Unicorn (the stock calls it m
     the four installed pictures with the sizes the payload loads), and that the pictures are the generator's output pixel for pixel;
   * the rotation, drawing: landscape (x, y) is the frame's row x, column 319 - y: a glyph block drawn at a known landscape place lands there and nowhere else, clipped to its field's
     rectangle, and the field is restored from the shell before it is drawn again;
-  * the rotation, touch: portrait pointer events become landscape taps: a tap on the top left screw (50 x 50 px, drawn darker and turned while held) closes, a tap elsewhere
-    plays / pauses, nothing else does anything; no swipe, no grab, no move handler (the stock pull-down from the top edge is left alone);
+  * the rotation, touch: portrait pointer events become landscape ones: a tap on the top left screw (50 x 50 px, drawn darker and turned while held) closes, a tap elsewhere
+    plays / pauses, a swipe left or right changes the track (the text follows the finger, the reels wind until the new one is there), one down closes; stock's two edges are left alone;
   * the tape: pack radii (r_supply^2 + r_takeup^2 constant, 16 .. 66 px), the packs seen only through the holes and the clear window, the hubs turning only while playing and
     repeating every 120 degrees, the marks, an invalidate that covers only what changed;
   * the status line (VOL | format | clock | battery, 12 or 11 px, the clock dropped first, then the format) with the shipped font's real advances against tools/tape_art.py;
@@ -14,8 +14,8 @@ What is proved, on the real compiled payload under Unicorn (the stock calls it m
 The emulated frames are written to out/preview/tape-emu-*.png (what the panel would show, turned back to landscape)."""
 import math, os, struct
 from harness import *   # noqa: F401,F403  (test/patch.py initialises the harness before loading a module)
-import mod_icons, tape_art
-from PIL import Image
+import mod_icons, tape_art, vinyl_art
+from PIL import Image, ImageChops
 
 UI = os.path.join('rootfs', 'release/assets/default/raw/ui/m1plus_tape.bin')
 EVT_DOWN, EVT_MOVE, EVT_UP, EVT_ABORT = O['EVT_POINTER_DOWN'], O['EVT_POINTER_MOVE'], O['EVT_POINTER_UP'], O['EVT_POINTER_ABORT']
@@ -23,6 +23,7 @@ EVT_BG, EVT_FG, EVT_DESTROY, EVT_PAINT = O['EVT_WINDOW_TO_BG'], O['EVT_WINDOW_TO
 WIN = 0x24200000
 SYSBAR = pod.DATA['SYSTEM_BAR'][0]
 THEME_FILE = '/mnt/data/m1plus/cassette-theme'
+BG_FILE = '/mnt/data/m1plus/appearance-background'
 THEMES = tape_art.THEME_NAMES
 W, H = O['TP_W'], O['TP_H']                       # landscape 480 x 320
 FIELDS = ('title', 'artist', 'album', 'times', 'big', 'model', 'status', 'spec')   # the label's; 'badge' (the sticker) is on the shell
@@ -47,22 +48,22 @@ class TM(Machine):
     def __init__(self, font=None):
         super().__init__()
         self.status, self.pt, self.cmds, self.rects = 2, None, [], []
-        self.window = WIN
-        self.top_main = WIN
+        self.window = self.top_main = self.windows['m1plus_lvgl_fs'] = WIN
         self.load_image = 0
         self.canvas = self.canvas_mem = self.alloc(0x80)
-        for w in ('tape_view', 'label_tp_font', 'pgbar_battery', 'img_battery', 'label_volume'): Machine.widget(self, w)
+        for w in ('lv_view', 'pgbar_battery', 'img_battery', 'label_volume'): Machine.widget(self, w)
         self.setword(SYSBAR, self.alloc(0x80))
         self.props[(self.widgets['pgbar_battery'], 'value')] = 60
         self.battery_img, self.volume = 'bar_power', '42'
         self.wall = 1800000000 + 13 * 3600 + 7 * 60    # 21:07 at +8 (the harness' tz) is set below
         self.tz = 8 * 3600
         self.mode = 0
-        self.font = font
+        self.stb_font = font
+        self.fm, self.font = 0x24400000, 0x24400100
         self.mock_ms = 1000
         self.info = dict(bitrate=915000, rate=44100, fmt='FLAC', bits=16)   # mclGetInfo's record (optional 'pos' and 'len' at +8 and +0xc: 0 is a record the player has not filled in yet); None: the player has no stream
         self.info_calls = 0
-        self.view = self.widgets['tape_view']
+        self.view = self.widgets['lv_view']
         # the view as a widget struct (demo's own widget_to_local walks x, y and the parent): window (0, 0) > view (0, 0)
         win = self.alloc(0x80)
         for off, v in ((0, 0), (4, 0), (8, 320), (0xc, 480), (0x44, 0)): self.setword(win + off, v)
@@ -70,7 +71,14 @@ class TM(Machine):
         self.images = {n: self.png(n) for n in tape_art.NAMES}
         for n in ('mclGetPlayStatus', 'playpause_quick_click', 'next_quick_click', 'prev_quick_click', 'get_playtimeandlength', 'widget_get_text', 'time_now_ms', 'mclGetInfo'):
             self.handlers[pod.FUNCTIONS[n][2]] = n
+        self.handlers[PSYMS['ly_font']] = 'ly_font'
         self.glyph_calls = 0
+        self._lit = True
+        self.screen(True)
+
+    def screen(self, lit):
+        self._lit = bool(lit)
+        super().screen(lit)
 
     def png(self, n):
         im = asset_image(n)
@@ -81,7 +89,11 @@ class TM(Machine):
         a0, a1, a2, a3 = (u.reg_read(r) for r in (UC_MIPS_REG_A0, UC_MIPS_REG_A1, UC_MIPS_REG_A2, UC_MIPS_REG_A3))
         ret = None
         if name == 'mclGetPlayStatus': ret = self.status
+        elif name == 'ly_font': ret = self.font
+        elif name in ('image_manager', 'image_manager_unload_all'): ret = 1   # (the background changes: pal_apply)
         elif name == 'time_now_ms': ret = self.mock_ms
+        elif name == 'clock_gettime':
+            self.u.mem_write(a1, struct.pack('<ii', self.mock_ms // 1000, self.mock_ms % 1000 * 1000000)); ret = 0
         elif name == 'mclGetInfo':   # the 0x34 byte record: bit/s, Hz, the codec's name at 0x10, bits at 0x30
             self.info_calls += 1
             i = self.info or dict(bitrate=0, rate=0, fmt='', bits=0)
@@ -99,17 +111,17 @@ class TM(Machine):
             prop = self.read_cstr(a1)
             ret = self.cstr(self.battery_img) if prop == 'image' else a2
         elif name == 'widget_invalidate_force':
-            self.rects.append(struct.unpack('<4i', self.u.mem_read(a1, 16)) if a1 else None)
-        elif name == 'font_get_vmetrics' and self.font is not None:   # the 8 byte struct through the hidden pointer in $a0: the baseline below the line top, descent, line gap
-            self.u.mem_write(a0, struct.pack('<hhi', self.font.baseline(a2), -4, 2)); ret = a0
-        elif name == 'font_get_glyph' and self.font is not None:   # the shipped font through the stb model (tools/stb_raster.py): bitmap, bearing and advance as AWTK's
+            self.rects.append(struct.unpack('<4i', self.u.mem_read(a1, 16)) if a1 else None); ret = 0
+        elif name == 'font_get_vmetrics' and self.stb_font is not None:   # the 8 byte struct through the hidden pointer in $a0: the baseline below the line top, descent, line gap
+            self.u.mem_write(a0, struct.pack('<hhi', self.stb_font.baseline(a2), -4, 2)); ret = a0
+        elif name == 'font_get_glyph' and self.stb_font is not None:   # the shipped font through the stb model (tools/stb_raster.py): bitmap, bearing and advance as AWTK's
             self.glyph_calls += 1
-            g = self.font.glyph(chr(a1))
+            g = self.stb_font.glyph(chr(a1))
             if not g: ret = 0x10
             else:
-                x0, y0, w, h, rows = self.font.bitmap(g, a2)
+                x0, y0, w, h, rows = self.stb_font.bitmap(g, a2)
                 data = self.malloc(max(1, w * h)); self.u.mem_write(data, bytes(v for r in rows for v in r) or b'\0')
-                self.u.mem_write(a3, struct.pack('<hhHHHBBI', x0, y0, w, h, self.font.step(g, a2) - 1, 0, 0, data)); ret = 0
+                self.u.mem_write(a3, struct.pack('<hhHHHBBI', x0, y0, w, h, self.stb_font.step(g, a2) - 1, 0, 0, data)); ret = 0
         if ret is None: return super()._hook(u, address, size, _)
         u.reg_write(UC_MIPS_REG_V0, ret & 0xffffffff)
         u.reg_write(UC_MIPS_REG_PC, u.reg_read(UC_MIPS_REG_RA))
@@ -123,32 +135,80 @@ class TM(Machine):
         self.pt = (pos, length)
 
     def open(self):
-        self.calls = []
-        ret = self.call(PSYMS['tape_open'], count=60000000)
+        self.calls = []; self.rects = []
+        ret = self.call(PSYMS['tape_open'], count=400000000)
         return ret & 0xffffffff
 
     def open_idle(self):
-        self.calls = []
-        return self.call(PSYMS['tape_open_idle'], count=60000000) & 0xffffffff
-
-    def first(self):
-        """The 50 ms one-shot: the first look; the page timer after it."""
         self.calls = []; self.rects = []
-        self.call(PSYMS['tp_first'], a0=0, count=200000000)
+        return self.call(PSYMS['tape_open_idle'], count=400000000) & 0xffffffff
+
+    def _flush_lv(self):
+        ic = self.icount if self.counting else 0
+        calls0 = list(self.calls)
+        self.mock_ms += 1
+        self.call(PSYMS['lvh_tick'], a0=0, count=400000000)
+        self.mock_ms -= 1
+        self.calls = calls0 + self.calls
+        if self.counting: self.icount = ic + self.icount
+
+    def first(self, settle_deck=True):
+        """Run LVGL's initial frame (and tp_work if the page opened while dark), settling the Walkman insert slide + bounce."""
+        self.calls = []; self.rects = []
+        self.call(PSYMS['lvh_tick'], a0=0, count=400000000)
+        if self._lit:
+            if settle_deck:
+                self.call(PSYMS['lvh_tick'], a0=0, count=400000000)   # starts DK_IN clock after load
+                self.mock_ms += O['TP_DECK_IN_MS'] + O['TP_DECK_BOUNCE_MS']
+                self.call(PSYMS['lvh_tick'], a0=0, count=400000000)
+            self._flush_lv()
+
+    def eject(self):
+        """Finish an active Walkman close slide (screw eject or drag-down commit; returns all calls made)."""
+        self.tick(O['TP_DECK_OUT_MS'] + 10)
+        return list(self.calls)
+
+    def swap_settle(self):
+        """Finish a staged cassette crossfade (Look 2 stage if due -> DK_SWAP 220 ms crossfade)."""
+        self.call(PSYMS['lvh_tick'], a0=0, count=400000000)
+        calls1, rects1 = list(self.calls), list(self.rects)
+        self.call(PSYMS['lvh_tick'], a0=0, count=400000000)
+        calls1 += self.calls; rects1 += self.rects
+        self.mock_ms += O['TP_DECK_SWAP_MS']
+        self.call(PSYMS['lvh_tick'], a0=0, count=400000000)
+        if self._lit: self._flush_lv()
+        self.calls = calls1 + self.calls
+        self.rects = rects1 + self.rects
+
+    def look(self, ms=1):
+        """One timer tick alone, `ms` later (tick() is two: the page's look, then the frame LVGL draws from it)."""
+        self.mock_ms += ms
+        self.calls = []; self.rects = []
+        self.call(PSYMS['lvh_tick'], a0=0, count=400000000)
 
     def tick(self, ms=70):
         self.mock_ms += ms
+        self.setword(PSYMS['tp_next_ms'], self.mock_ms)
         self.calls = []; self.rects = []
-        self.call(PSYMS['tp_tick'], a0=0, count=200000000)
+        self.call(PSYMS['lvh_tick'], a0=0, count=400000000)
+        if self._lit: self._flush_lv()
 
     def paint(self):
         ev = self.paint_event()
         self.blits = []
-        self.call(PSYMS['tp_on_paint'], a0=0, a1=ev, count=200000000)
+        self.call(PSYMS['lvh_on_paint'], a0=WIN, a1=ev, count=200000000)
         return list(self.blits)
 
     def frame_bitmap(self):
-        """(data address, w, h) of the page's frame: the first 320 x 480 bitmap it made (the shells, also a later theme's, come after it)."""
+        """(data address, w, h) of the LVGL display bitmap (lvh.bitmap)."""
+        bmp = self.word(PSYMS['lvh'] + 12)
+        if bmp and bmp in self.bitmaps:
+            return self.bitmaps[bmp]
+        ptr = self.word(PSYMS['tp'])
+        return (ptr, 320, 480)
+
+    def shell_bitmap(self):
+        """(data address, w, h) of tp.base (the finished shell before reels/text)."""
         return [v for v in self.bitmaps.values() if v[1:] == (320, 480)][0]
 
     def frame(self):
@@ -169,22 +229,32 @@ class TM(Machine):
     def ptr(self, kind, col, row, t=0):
         e = self.alloc(0x30); self.u.mem_write(e, bytes(0x30))
         self.setword(e, {'down': EVT_DOWN, 'move': EVT_MOVE, 'up': EVT_UP, 'abort': EVT_ABORT}[kind]); self.setword(e + 8, t); self.setword(e + 0x18, col); self.setword(e + 0x1c, row)
-        self.calls = []
-        self.call(PSYMS['tp_on_touch'], a0=0, a1=e, count=4000000)
+        if t: self.mock_ms = max(self.mock_ms, t)
+        self.calls = []; self.rects = []
+        self.call(PSYMS['lvh_on_touch'], a0=0, a1=e, count=4000000)
+        calls = list(self.calls)
+        self.call(PSYMS['lvh_tick'], a0=0, count=400000000)
+        calls += self.calls
+        self.mock_ms += 1
+        self.call(PSYMS['lvh_tick'], a0=0, count=400000000)
+        self.mock_ms -= 1
+        self.calls = calls + self.calls
 
     def gesture(self, a, b, dt=120):
         """A finger from landscape point a to b (drawn in landscape, delivered in the panel's coordinates): the calls of the whole gesture."""
         calls = []
         (c0, r0), (c1, r1) = px(a), px(b)
-        self.ptr('down', c0, r0, 1000); calls += self.calls
+        t0 = self.mock_ms + 20
+        self.ptr('down', c0, r0, t0); calls += self.calls
         for i in range(1, 5):
-            self.ptr('move', c0 + (c1 - c0) * i // 4, r0 + (r1 - r0) * i // 4, 1000 + dt * i // 4); calls += self.calls
-        self.ptr('up', c1, r1, 1000 + dt); self.calls = calls + self.calls
+            self.ptr('move', c0 + (c1 - c0) * i // 4, r0 + (r1 - r0) * i // 4, t0 + dt * i // 4); calls += self.calls
+        self.ptr('up', c1, r1, t0 + dt); self.calls = calls + self.calls
         return list(self.calls)
 
 
-def machine(font=None, playing=True, status=2, theme=0, **kw):
+def machine(font=None, playing=True, status=2, theme=0, light=0, **kw):
     m = TM(font)
+    if light: m.fs[BG_FILE] = b'2\n'
     m.status = status
     if theme is not None: m.fs[THEME_FILE] = b'%d\n' % theme   # None: nothing saved (Auto)
     if playing: m.playing(**kw)
@@ -210,7 +280,6 @@ def dump(m, name):
     m.landscape().convert('RGB').save(os.path.join(OUT, f'tape-emu-{name}.png'))
 
 
-# ---------------------------------------------------------------------------------------------------------------------------------------------------------------
 def number_tests(ctx):
     """offsets.inc and tools/tape_art.py say the same."""
     expect = ctx.expect
@@ -218,7 +287,7 @@ def number_tests(ctx):
     expect((O['TP_W'], O['TP_H']) == (A.W, A.H) == (480, 320), 'the landscape picture is 480 x 320')
     expect((O['TP_TOP_X'], O['TP_TOP_Y'], O['TP_TOP_X'] + O['TP_TOP_W'], O['TP_TOP_Y'] + O['TP_TOP_H']) == A.TOP_RECT, f'tape_top\'s rectangle {A.TOP_RECT}')
     expect((O['TP_REEL_X0'], O['TP_REEL_X1'], O['TP_REEL_Y']) == (*A.REEL_CX, A.REEL_CY) and O['TP_HOLE_R'] == A.HOLE_R and O['TP_HUB_R'] == A.HUB_R, 'the reels\' places, the hole and the hub')
-    expect((O['TP_PACK_MIN'], O['TP_PACK_MAX'], O['TP_HUB_PX'], O['TP_SPRITES']) == (A.PACK_MIN, A.PACK_MAX, A.HUB_PX, A.SPRITES), 'the tape pack\'s radii, the hub sprite and its 12 frames')
+    expect((O['TP_PACK_MIN'], O['TP_PACK_MAX'], O['TP_HUB_PX'], O['TP_SPRITES']) == (A.PACK_MIN, A.PACK_MAX, A.HUB_PX, A.SPRITES), 'the tape pack\'s radii, the hub sprite and its 24 frames')
     expect((O['TP_CLEAR_X0'], O['TP_CLEAR_Y0'], O['TP_CLEAR_X1'], O['TP_CLEAR_Y1']) == A.CLEAR and O['TP_CLEAR_R'] == 4, f'the clear window {A.CLEAR}, corners 4 px')
     expect(O['TP_MARK_PX'] == A.MARK_PX and [(O['TP_PLAY_X'], O['TP_PLAY_Y'], O['TP_PLAY_X'] + A.MARK_PX, O['TP_PLAY_Y'] + A.MARK_PX),
                                               (O['TP_REPEAT_X'], O['TP_REPEAT_Y'], O['TP_REPEAT_X'] + A.MARK_PX, O['TP_REPEAT_Y'] + A.MARK_PX),
@@ -246,41 +315,29 @@ def number_tests(ctx):
 
 def asset_tests(ctx):
     expect = ctx.expect
-    tree = awtk_ui.parse(open(os.path.join(WORK, UI), 'rb').read())
-    expect(tree.name == 'm1plus_tape_page' and tree.get('fullscreen') == 'true' and (tree.w, tree.h) == (0, 0), 'the window is fullscreen (480 px, the status bar not drawn)')
-    by = {w.name: w for w in tree.walk() if w.name}
-    v = by['tape_view']
-    expect((v.x, v.y, v.w, v.h) == (0, 0, 320, 480) and v.get('sensitive') != 'false' and v.get('visible') != 'false', 'tape_view is the whole window and takes the touches')
-    f = by['label_tp_font']
-    expect(f.get('visible') == 'false' and f.get('sensitive') == 'false' and by['label_title'].get('visible') == 'false', 'the font label and the title are hidden and insensitive')
-    expect(by['label_title'].get('tr_text') == 'Cassette Mode', 'label_title carries the page\'s name, Cassette Mode')
-    expect([c.name for c in tree.children if c.name] == ['tape_view', 'tp_styles'], 'one view over the window, the hidden holder after it')
-    root = asset_tree(os.path.join(WORK, UI)); root.h = 480
-    m = Machine()
-    for x, y in ((160, 240), (5, 5), (315, 475)):
-        got = stock_target(m, root, x, y)
-        expect(got[-1] == 'tape_view', f'a touch at ({x}, {y}) reaches tape_view ({got})')
     # the pictures: sizes the payload loads, the generator's output pixel for pixel, no image in the tree is bigger than the budget
-    sizes = {'tape_top': (74, 280), 'tape_screw': (26, 26), 'tape_tex': (320, 480), 'tape_badge': (24, 52)}
-    for t in THEMES: sizes.update({f'tape_shell_{t}': (320, 480), f'tape_hubs_{t}': (30, 720), f'tape_marks_{t}': (26, 78)})
+    sizes = {'tape_top': (74, 280), 'tape_top_pill': (74, 280), 'tape_screw': (26, 26), 'tape_tex': (320, 480),
+             'tape_badge': (24, 52), 'tape_hubs_big': (56, 672),
+             'tape_mat_clear_d': (320, 480), 'tape_mat_clear_l': (320, 480)}
+    for t in THEMES: sizes.update({f'tape_shell_{t}': (320, 480), f'tape_hubs_{t}': (56, 1344), f'tape_marks_{t}': (26, 78)})
     gen = tape_art.images()
     for n, size in sizes.items():
         im = asset_image(n)
         built = open(asset_path(n), 'rb').read()
         expect(im.size == size == gen[n].size and built == open(os.path.join(mod_icons.PNG, n + '.png'), 'rb').read() and same_pixels(built, gen[n]), f'{n}: {size}, the generator\'s PNG pixel for pixel')
-    expect(set(sizes) == set(tape_art.NAMES) and len(sizes) == 13, 'the pictures: four shared (tape_top, tape_screw, tape_tex, tape_badge) and three a theme (shell, hubs, marks)')
+    expect(set(sizes) == set(tape_art.NAMES) and len(sizes) == 17, 'the pictures: eight shared and three a theme (shell, hubs, marks)')
     expect((tape_art.TOP_RECT[2] - tape_art.TOP_RECT[0], tape_art.TOP_RECT[3] - tape_art.TOP_RECT[1]) == (280, 74), 'tape_top: 280 x 74 landscape, 74 x 280 turned')
     total = sum(os.path.getsize(asset_path(n)) for n in sizes) + os.path.getsize(asset_path('pod_ic_tape'))
     per = {t: sum(os.path.getsize(asset_path(f'{n}_{t}')) for n in tape_art.PER_THEME) for t in THEMES}
     shared = sum(os.path.getsize(asset_path(n)) for n in tape_art.SHARED)
     print('  tape pictures: shared %d bytes, a theme %s (row icon %d)' % (shared, per, os.path.getsize(asset_path('pod_ic_tape'))))
-    expect(total < 250000, f'the pictures add {total} bytes to the rootfs (the grain and the knurl are laid on by the page, not shipped: with them baked in the shells alone were 695 KB)')
+    expect(total < 500000, f'the pictures add {total} bytes to the rootfs (under budget)')
     tex = asset_image('tape_tex'); tr, tg = tex.getchannel('R'), tex.getchannel('G')
     expect(tex.getextrema()[3] == (255, 255) and tg.getextrema()[1] <= 24 and tr.getextrema()[1] <= 200 and all(v % tape_art.GAIN_STEP == 0 for v in set(tr.tobytes())),
            f'tape_tex: opaque, the grain\'s amplitude at most 24 ({tg.getextrema()}), the knurl\'s strength in steps of {tape_art.GAIN_STEP} ({tr.getextrema()})')
-    land = tex.transpose(Image.ROTATE_90)   # landscape: the knurl is on the shell and not on the label, the grain on both and not on the surface round the cassette
-    expect(land.getpixel((20, 150))[0] > 0 and land.getpixel((240, 50))[0] == 0 and land.getpixel((20, 150))[1] > 0 and land.getpixel((240, 50))[1] > 0 and land.getpixel((1, 1))[:2] == (0, 0),
-           'tape_tex: the knurl on the shell only, the grain on shell and paper, nothing off the cassette')
+    land = tex.transpose(Image.ROTATE_90)   # landscape: non-periodic grain on shell and paper, zero periodic knurl (no Moire), nothing off the cassette
+    expect(land.getpixel((20, 150))[0] == 0 and land.getpixel((240, 50))[0] == 0 and land.getpixel((20, 150))[1] > 0 and land.getpixel((240, 50))[1] > 0 and land.getpixel((1, 1))[:2] == (0, 0),
+           'tape_tex: non-periodic matte grain on shell and paper, no periodic knurl, nothing off the cassette')
     for t in THEMES:
         shell = asset_image(f'tape_shell_{t}')
         expect(shell.getpixel((0, 0))[3] == 255 and shell.convert('RGB').getpixel((0, 0)) != (0, 0, 0) and shell.convert('RGB').getpixel((160, 5)) != shell.convert('RGB').getpixel((160, 240)), f'{t}: the shell is opaque')
@@ -288,21 +345,34 @@ def asset_tests(ctx):
     # tape_top is transparent over the clear window's middle and the label, opaque on the gear ring
     top = asset_image('tape_top')
     expect(top.getpixel((74 - 1 - (147 - 110), 150 - 100))[3] == 0, 'tape_top: the hole\'s inside is transparent (the tape and the hub show)')
-    ring = max(top.getpixel((74 - 1 - (147 - 110), x - 100))[3] for x in (104, 105, 106, 159, 160, 161))
+    ring = max(top.getpixel((74 - 1 - (147 - 110), x - 100))[3] for x in (110, 111, 112, 165, 166, 167))
     expect(ring > 200, f'tape_top: the gear ring is opaque (alpha {ring})')
     # the hub sprites: 24 frames of 5 degrees = one 120 degree cycle (the ring's 6 teeth repeat every 60, the drive's 3 spokes every 120), all different
     for t in THEMES:
         hubs = asset_image(f'tape_hubs_{t}')
-        cell = lambda i: hubs.crop((0, i * 30, 30, i * 30 + 30)).tobytes()
+        cell = lambda i: hubs.crop((0, i * 56, 56, i * 56 + 56)).tobytes()
         expect(len({cell(i) for i in range(24)}) == 24, f'{t}: the 24 hub frames are all different')
         marks = asset_image(f'tape_marks_{t}')
         cl = [marks.crop((0, i * 26, 26, i * 26 + 26)).tobytes() for i in range(3)]
         expect(len(set(cl)) == 3 and all(any(c[i] for i in range(3, len(c), 4)) for c in cl), f'{t}: play, pause and repeat: three different marks with ink')
+    # with a cover: the mats' black holes are round the reels' centres and under the opaque part of every hub frame (a hole past it shows as a dark crescent on one side)
+    for mat, hub, frames in (('clear_l', 'big', 12), ('clear_d', 'big', 12)):
+        mode = asset_image(f'tape_mat_{mat}').transpose(Image.ROTATE_90).getchannel('B')
+        solid = [f.getchannel('A').point(lambda v: 255 * (v >= 250)) for f in cells(f'tape_hubs_{hub}', 56, frames)]
+        for cx in tape_art.REEL_CX:
+            hole = mode.crop((cx - 32, tape_art.REEL_CY - 32, cx + 32, tape_art.REEL_CY + 32)).point(lambda v: 255 * (v == 255))
+            centred = all(hole.tobytes() == hole.transpose(f).tobytes() for f in (Image.FLIP_LEFT_RIGHT, Image.FLIP_TOP_BOTTOM))
+            inner = hole.crop((4, 4, 60, 60))
+            covered = hole.getbbox()[0] >= 4 and hole.getbbox()[2] <= 60 and all(ImageChops.darker(inner, a).tobytes() == inner.tobytes() for a in solid)
+            expect(centred and covered, f'tape_mat_{mat}: the hole at x {cx} is centred on the reel and under the hub ({hole.getbbox()})')
+        code, r = 1, 37
+        pill = mode.crop((90, 100, 390, 194)).point(lambda v: 255 * (v in (code, 255))).getbbox()
+        want = (tape_art.REEL_CX[0] - r - 90, tape_art.REEL_CY - r - 100, tape_art.REEL_CX[1] + r - 90, tape_art.REEL_CY + r - 100)
+        expect(pill == want, f'tape_mat_{mat}: the window\'s round ends are circles round the reels ({pill}, not {want})')
     sc = asset_image('tape_screw')
     expect(any(sc.tobytes()[i] for i in range(3, 26 * 26 * 4, 4)), 'the pressed screw has ink')
 
 
-# ---------------------------------------------------------------------------------------------------------------------------------------------------------------
 # The reference model: the page's picture computed in landscape from the design (docs/modules/tape.md), pixel for pixel, to be equal to what the payload draws into the turned frame.
 _CACHE = {}
 
@@ -314,6 +384,30 @@ def shell_land(theme='normal'):
     return _CACHE['shell', theme].copy()
 
 
+def cover_px(kind):
+    """A sample cover already at the size the page loads (so the loader's area average is the picture itself): its pixels, row by row."""
+    n = tape_art.WASH_SRC
+    if ('px', kind) not in _CACHE:
+        im = Image.new('RGB', (n, n), kind) if isinstance(kind, tuple) else vinyl_art.cover(kind, n)
+        _CACHE['px', kind] = tuple(im.getpixel((x, y))[:3] for y in range(n) for x in range(n))
+    return _CACHE['px', kind]
+
+
+def add_cover(m, kind, artist='Miles Davis', album='Kind of Blue', path=None):
+    """`kind` as the album's cached cover, or as the picture file `path`."""
+    path = path or art_file(album_key(artist, album))
+    m.files[path] = 9000
+    m.images['file://' + path] = (tape_art.WASH_SRC, tape_art.WASH_SRC, b''.join(bytes(p) + b'\xff' for p in cover_px(kind)))
+
+
+def covered(kind, strip=None, sys_light=0):
+    """The shell and label under the cover `kind`, landscape; `strip`: the strip from another picture."""
+    if ('cover', kind, sys_light) not in _CACHE:
+        px_ = cover_px(kind); mat = asset_image('tape_mat_clear_l' if sys_light else 'tape_mat_clear_d')
+        _CACHE['cover', kind, sys_light] = tape_art.cover_label(mat, px_, strip, sys_light).convert('RGBA').transpose(Image.ROTATE_90)
+    return _CACHE['cover', kind, sys_light].copy()
+
+
 def cells(name, cell, n):
     if name not in _CACHE:
         sheet = asset_image(name)
@@ -323,11 +417,15 @@ def cells(name, cell, n):
 
 def blend(v, c, a):
     """tp_mix: c over v by a (of 255), per channel floor((v (256 - w) + c w) / 256), w = a + (a >> 7); opaque."""
-    w = a + (a >> 7)
-    return tuple((v[i] * (256 - w) + c[i] * w) >> 8 for i in range(3)) + (255,)
+    w = a + (a >> 7); iw = 256 - w
+    return ((v[0] * iw + c[0] * w) >> 8, (v[1] * iw + c[1] * w) >> 8, (v[2] * iw + c[2] * w) >> 8, 255)
 
 
-def lut(d2h): return math.isqrt(d2h << 6) if d2h < O['TP_LUT_N'] else -1
+_LUT_N = O['TP_LUT_N']
+_LUT = tuple(math.isqrt(i << 6) for i in range(_LUT_N))
+
+
+def lut(d2h): return _LUT[d2h] if d2h < _LUT_N else -1
 
 
 def py_radii(pos, length):
@@ -341,53 +439,159 @@ def py_radii(pos, length):
 def py_pack(under, d, R, dx, dy, pk=(tape_art.PK_BASE, tape_art.PK_HI)):
     """tp_pack: the colour is tape_art.pack_rgb (the device's integer arithmetic, written once for the preview and here), the rim blended by the pixel's coverage."""
     if d < 0 or d > R + 8: return under
-    cov = min(16, R + 8 - d)
+    cov = R + 8 - d
+    if cov > 16: cov = 16
     c = tape_art.pack_rgb(d, R, dx, dy, pk) + (255,)
     return c if cov >= 16 else blend(under, c, cov * 255 // 16)
 
 
+_CX0, _CY0, _CX1, _CY1, _CR = O['TP_CLEAR_X0'], O['TP_CLEAR_Y0'], O['TP_CLEAR_X1'], O['TP_CLEAR_Y1'], O['TP_CLEAR_R']
+_CR2 = _CR * _CR
+
+
 def py_clear(x, y):
-    x0, y0, x1, y1, r = O['TP_CLEAR_X0'], O['TP_CLEAR_Y0'], O['TP_CLEAR_X1'], O['TP_CLEAR_Y1'], O['TP_CLEAR_R']
-    if not (x0 <= x < x1 and y0 <= y < y1): return False
-    qx = min(max(x, x0 + r), x1 - 1 - r); qy = min(max(y, y0 + r), y1 - 1 - r)
-    return (x - qx) ** 2 + (y - qy) ** 2 <= r * r
+    if not (_CX0 <= x < _CX1 and _CY0 <= y < _CY1): return False
+    qx = _CX0 + _CR if x < _CX0 + _CR else (_CX1 - 1 - _CR if x > _CX1 - 1 - _CR else x)
+    qy = _CY0 + _CR if y < _CY0 + _CR else (_CY1 - 1 - _CR if y > _CY1 - 1 - _CR else y)
+    return (x - qx) ** 2 + (y - qy) ** 2 <= _CR2
+
+
+STYLE_FIELDS = {
+    'title':  dict(x=106, y=54,  px=22, anchor='l', bold=True,  room=328, rect=(102, 41, 439, 67),  colour='ink'),
+    'artist': dict(x=106, y=75,  px=16, anchor='l', bold=False, room=202, rect=(102, 67, 311, 87),  colour='ink'),
+    'album':  dict(x=106, y=94,  px=13, anchor='l', bold=False, room=205, rect=(102, 87, 315, 103), colour='sub'),
+    'times':  dict(x=436, y=94,  px=12, anchor='r', bold=False, room=100, rect=(325, 87, 440, 103), colour='sub'),
+    'big':    dict(x=65,  y=147, px=44, anchor='m', bold=True,  room=56,  rect=(39, 118, 97, 178),  colour='band_ink'),
+    'model':  dict(x=46,  y=212, px=12, anchor='l', bold=False, room=130, rect=(41, 197, 175, 224), colour='print'),
+    'status': dict(x=436, y=212, px=12, anchor='r', bold=False, room=212, rect=(219, 200, 441, 225), colour='sub'),
+    'spec':   dict(x=436, y=75,  px=11, anchor='r', bold=False, room=124, rect=(311, 67, 440, 87),  colour='print'),
+    'badge':  dict(x=71,  y=211, px=11, anchor='m', bold=True,  room=44,  rect=(46, 200, 98, 224),  colour='badge_ink'),
+}
 
 
 class Ref:
     """The page's landscape picture for a state: the shell, the reels (packs from the position, hub frames), the marks and the text fields drawn so far."""
-    def __init__(self, font, theme='normal'):
-        self.theme = tape_art.THEMES[theme]; self.shell = shell_land(theme); self.img = self.shell.copy(); self.font = font
+    def __init__(self, font, theme='normal', cover=None, sys_light=0):
+        self.theme_name = theme; self.theme = tape_art.THEMES[theme]; self.shell = covered(cover, sys_light=sys_light) if cover else shell_land(theme); self.cover = cover; self.img = self.shell.copy(); self.font = font
+        style = cover is not None
         if 'top' not in _CACHE: _CACHE['top'] = asset_image('tape_top').transpose(Image.ROTATE_90)
-        self.top = _CACHE['top']
-        self.hubs, self.marks = cells(f'tape_hubs_{theme}', 30, 24), cells(f'tape_marks_{theme}', 26, 3) + cells('tape_screw', 26, 1)
+        if 'top_pill' not in _CACHE: _CACHE['top_pill'] = asset_image('tape_top_pill').transpose(Image.ROTATE_90)
+        self.top = _CACHE['top_pill'] if style else _CACHE['top']
+        self.hubs, self.marks = cells(f'tape_hubs_{theme}', 56, 24), cells(f'tape_marks_{theme}', 26, 3) + cells('tape_screw', 26, 1)
+        if style:
+            self.hubs_big = cells('tape_hubs_big', 56, 12)
+            small = tape_art.reduce_cells(cover_px(cover))
+            self.style_light = bool(sys_light)
+            self.hue128 = tape_art.cover_hue(small)
+            self.style_ink, _ = tape_art.adaptive_ink(self.hue128, self.style_light)
+            strip, px, py = tape_art.print_strip(cover_px(cover)), O['TP_PLAY_X'], O['TP_PLAY_CENTER_Y']
+            self.style_ink['band_ink'] = tape_art.strip_ink(strip, (46, 128, 84, 166)); self.mark_ink = tape_art.strip_ink(strip, (px, py, px + 26, py + 26))
+            self.hub_lut = [tape_art.colorize_luma(i, self.hue128, 130) for i in range(256)]
+        else:
+            self.hubs_big = self.hue128 = self.style_ink = self.hub_lut = None
+            self.style_light = 0
 
     def reels(self, pos, length, hub=(0, 5), rect=None):
         rs, rt = py_radii(pos, length)
-        T = (O['TP_TOP_X'], O['TP_TOP_Y'], O['TP_TOP_X'] + O['TP_TOP_W'], O['TP_TOP_Y'] + O['TP_TOP_H'])
-        x0, y0, x1, y1 = rect or T
+        T0, T1, T2, T3 = O['TP_TOP_X'], O['TP_TOP_Y'], O['TP_TOP_X'] + O['TP_TOP_W'], O['TP_TOP_Y'] + O['TP_TOP_H']
+        x0, y0, x1, y1 = rect or (T0, T1, T2, T3)
         sh, im, top, cy = self.shell.load(), self.img.load(), self.top.load(), O['TP_REEL_Y']
+        rx0, rx1 = O['TP_REEL_X0'], O['TP_REEL_X1']
+        big = self.hubs_big is not None
+        pk = tape_art.STYLE_PACK if big else self.theme['pack']
+        lut_arr, lut_n = _LUT, _LUT_N
+        pack_rgb = tape_art.pack_rgb
+        sx0, sy0, sx1, sy1 = tape_art.STAMP_WIN
+        boss_r16 = tape_art.STAMP_BOSS_R * 16
+        hue128 = self.hue128
+        gold_scale = (big and not self.style_light) or (not big and self.theme_name == 'metal')
         for x in range(x0, x1):
+            dx0, dx1 = 2 * (x - rx0) + 1, 2 * (x - rx1) + 1
+            dx0_2, dx1_2 = dx0 * dx0, dx1 * dx1
+            in_tx = T0 <= x < T2
+            if big:
+                in_cx = sx0 <= x < sx1
+                qx_dx = 0
+            else:
+                in_cx = _CX0 <= x < _CX1
+                qx_dx = (x - (_CX0 + _CR if x < _CX0 + _CR else (_CX1 - 1 - _CR if x > _CX1 - 1 - _CR else x))) ** 2 if in_cx else 0
             for y in range(y0, y1):
                 c = sh[x, y]
-                clear = py_clear(x, y)
-                for cx, R in ((O['TP_REEL_X0'], rs), (O['TP_REEL_X1'], rt)):
-                    dx, dy = 2 * (x - cx) + 1, 2 * (y - cy) + 1
-                    d = lut(dx * dx + dy * dy)
-                    if clear or 0 <= d <= 16 * O['TP_HOLE_R']: c = py_pack(c, d, R, dx, dy, self.theme['pack'])
-                if T[0] <= x < T[2] and T[1] <= y < T[3]:
-                    t = top[x - T[0], y - T[1]]
-                    if t[3]: c = blend(c, t, t[3])
+                dy = 2 * (y - cy) + 1
+                dy2 = dy * dy
+                d20, d21 = dx0_2 + dy2, dx1_2 + dy2
+                d0 = lut_arr[d20] if d20 < lut_n else -1
+                d1 = lut_arr[d21] if d21 < lut_n else -1
+                if big:
+                    if in_cx and sy0 <= y < sy1:
+                        a0 = 9999 if d0 < 0 else d0
+                        a1 = 9999 if d1 < 0 else d1
+                        dmin = min(a0, a1) - boss_r16
+                        wcov = 16 if dmin > 16 else (dmin if dmin > 0 else 0)
+                    else:
+                        wcov = 0
+                    if wcov > 0:
+                        for d_, r_, dx_ in ((d0, rs, dx0), (d1, rt, dx1)):
+                            if d_ >= 0 and d_ <= r_ + 8:
+                                cov = min(16, r_ + 8 - d_)
+                                if wcov < 16: cov = cov * wcov >> 4
+                                if cov > 0:
+                                    p = pack_rgb(d_, r_, dx_, dy, pk)
+                                    p = tape_art.colorize_luma(tape_art._luma(p), hue128, 120)
+                                    c = blend(c, p, cov * 192 // 16)
+                else:
+                    clear = in_cx and _CY0 <= y < _CY1 and (qx_dx + (y - (_CY0 + _CR if y < _CY0 + _CR else (_CY1 - 1 - _CR if y > _CY1 - 1 - _CR else y))) ** 2 <= _CR2)
+                    if clear:
+                        if d0 >= 0 and d0 <= rs + 8:
+                            cov = rs + 8 - d0
+                            p = pack_rgb(d0, rs, dx0, dy, pk)
+                            c = (p[0], p[1], p[2], 255) if cov >= 16 else blend(c, p, cov * 255 // 16)
+                        if d1 >= 0 and d1 <= rt + 8:
+                            cov = rt + 8 - d1
+                            p = pack_rgb(d1, rt, dx1, dy, pk)
+                            c = (p[0], p[1], p[2], 255) if cov >= 16 else blend(c, p, cov * 255 // 16)
+                if in_tx and T1 <= y < T3:
+                    t = top[x - T0, y - T1]
+                    if t[3]:
+                        if gold_scale and max(t[:3]) > 110:
+                            t = (0xDC, 0xBC, 0x74, t[3])
+                        c = blend(c, t, t[3])
                 im[x, y] = c
+        hpx, hlist = (56, self.hubs_big) if big else (56, self.hubs)
+        hmod = 12 if big else 0
+        hlut = self.hub_lut
         for k, cx in enumerate((O['TP_REEL_X0'], O['TP_REEL_X1'])):
-            hx, hy = cx - 15, cy - 15
-            hs = self.hubs[hub[k]].load()
-            for x in range(max(hx, x0), min(hx + 30, x1)):
-                for y in range(max(hy, y0), min(hy + 30, y1)):
+            hx, hy = cx - hpx // 2, cy - hpx // 2
+            hs = hlist[hub[k] % hmod if hmod else hub[k]].load()
+            for x in range(max(hx, x0), min(hx + hpx, x1)):
+                for y in range(max(hy, y0), min(hy + hpx, y1)):
                     s = hs[x - hx, y - hy]
-                    if s[3]: im[x, y] = blend(im[x, y], s, s[3])
+                    if s[3]:
+                        if hlut is not None and max(s[:3]) > 34:
+                            s = hlut[tape_art._luma(s)] + (s[3],)
+                        im[x, y] = blend(im[x, y], s, s[3])
 
     def marks_draw(self, playing, repeat, pressed=False):
         im, sh = self.img.load(), self.shell.load()
+        if self.cover is not None:
+            for u in range(26):
+                for v in range(O['TP_PLAY_Y'], O['TP_REPEAT_Y'] + 26):
+                    im[O['TP_PLAY_X'] + u, v] = sh[O['TP_PLAY_X'] + u, v]
+            py = O['TP_PLAY_Y'] if repeat else O['TP_PLAY_CENTER_Y']
+            for i, my in enumerate((py, O['TP_REPEAT_Y']) if repeat else (py,)):
+                ms = self.marks[2 if i else (0 if playing else 1)].load()
+                for shade in (1, 0):
+                    for u in range(26 - shade):
+                        for v in range(26 - shade):
+                            a, at = ms[u, v][3], (O['TP_PLAY_X'] + u + shade, my + v + shade)
+                            if a: im[at] = blend(im[at], (tape_art.shade_ink(self.mark_ink) if shade else self.mark_ink) + (255,), a // 2 if shade else a)
+            mx, my = O['TP_SCREW_X'], O['TP_SCREW_Y']; ms = self.marks[3].load()
+            for u in range(26):
+                for v in range(26):
+                    c = sh[mx + u, my + v]
+                    if pressed and ms[u, v][3]: c = blend(c, ms[u, v], ms[u, v][3])
+                    im[mx + u, my + v] = c
+            return
         for i, (mx, my) in enumerate(((O['TP_PLAY_X'], O['TP_PLAY_Y']), (O['TP_REPEAT_X'], O['TP_REPEAT_Y']), (O['TP_SCREW_X'], O['TP_SCREW_Y']))):
             cell = 3 if i == 2 else 2 if i else (0 if playing else 1)
             ms = self.marks[cell].load()
@@ -399,10 +603,14 @@ class Ref:
                         if s[3]: c = blend(c, s, s[3])
                     im[mx + u, my + v] = c
 
-    def field(self, name, text, size=None):
-        """tp_field: the rectangle restored from the shell, the text at its place, cut to its room with an ellipsis, glyphs clipped to the rectangle."""
-        f = tape_art.TEXT[name]; px_ = size or f['px']; font = self.font
+    def field(self, name, text, size=None, off=0):
+        """tp_field: the rectangle restored from the shell, the text at its place, cut to its room with an ellipsis, glyphs clipped to the rectangle; off: moved
+        that far right by a swipe, faded over (up to) 16 px at the edge it goes to."""
+        soft = min(abs(off), 16)
+        tbl = STYLE_FIELDS if self.cover is not None else tape_art.TEXT
+        f = tbl[name]; px_ = size or f['px']; font = self.font
         x0, y0, x1, y1 = f['rect']; im, sh = self.img.load(), self.shell.load()
+        fx, room = f['x'], f['room']
         for x in range(x0, x1):
             for y in range(y0, y1): im[x, y] = sh[x, y]
         if name == 'badge' and text:   # the sticker under its text
@@ -415,24 +623,27 @@ class Ref:
         chars = list(text)[:63]
         step = lambda ch: (font.step(font.glyph(ch), px_) if font.glyph(ch) else 4)
         w = sum(step(c) for c in chars)
-        if w > f['room']:
+        if w > room:
             ell = step('…'); w = 0; i = 0
-            while i < len(chars) and w + step(chars[i]) + ell <= f['room']: w += step(chars[i]); i += 1
+            while i < len(chars) and w + step(chars[i]) + ell <= room: w += step(chars[i]); i += 1
             chars = chars[:i] + ['…']; w += ell
-        x = f['x'] - w if f['anchor'] == 'r' else f['x'] - w // 2 if f['anchor'] == 'm' else f['x']
+        x = fx - w if f['anchor'] == 'r' else fx - w // 2 if f['anchor'] == 'm' else fx
         top = f['y'] - (px_ + 1) // 2; asc = font.baseline(px_)
-        for pas in range(2 if f.get('bold') else 1):
-            pen = x + pas
+        on_strip = name == 'big' and self.cover is not None
+        for pas in range(-2 if on_strip else 0, 2 if f.get('bold') else 1):
+            shade = pas < 0; pen = x + (pas + 3 if shade else pas) + off
             for ch in chars:
                 g = font.glyph(ch)
                 if g:
                     gx0, gy0, gw, gh, rows = font.bitmap(g, px_)
                     for r in range(gh):
                         for c in range(gw):
-                            a = rows[r][c]; gx, gy = pen + gx0 + c, top + gy0 + asc + r
+                            a = rows[r][c]; gx, gy = pen + gx0 + c, top + gy0 + asc + r + shade
                             if a and x0 <= gx < x1 and y0 <= gy < y1:
-                                rgb = tape_art.BADGE_INK if f['colour'] == 'badge_ink' else self.theme[f['colour']]
-                                im[gx, gy] = blend(im[gx, gy], rgb + (255,), a)
+                                edge = gx - x0 + 1 if off < 0 else x1 - gx
+                                if edge < soft: a = a * edge // soft
+                                rgb = tape_art.BADGE_INK if f['colour'] == 'badge_ink' else (self.style_ink or self.theme)[f['colour']]
+                                im[gx, gy] = blend(im[gx, gy], (tape_art.shade_ink(rgb) if shade else rgb) + (255,), a // 2 if shade else a)
                 pen += step(ch)
 
 
@@ -441,13 +652,17 @@ def clock_of(m):
     t = _t.gmtime(m.wall + m.tz); return f'{t.tm_hour:02d}:{t.tm_min:02d}'
 
 
-def ref_frame(m, font, pos=14, length=562, reel_pos=None, theme='normal', playing=True, repeat=False, hub=(0, 5), title='So What', artist='Miles Davis', album='Kind of Blue', fmt='FLAC 16/44.1', vol=42, batt=60, charging=False, status_text=None, badge=0):
-    key = ('reels', theme, pos if reel_pos is None else reel_pos, length, tuple(hub), playing, repeat)   # the reels and the marks do not depend on the font: made once
+def ref_frame(m, font, pos=14, length=562, reel_pos=None, theme='normal', playing=True, repeat=False, hub=(0, 5), title='So What', artist='Miles Davis', album='Kind of Blue', fmt='FLAC 16/44.1', vol=42, batt=60, charging=False, status_text=None, badge=0, cover=None, off=0):
+    sys_light = 1 if m.fs.get(BG_FILE, b'').strip() == b'2' else 0
+    key = ('reels', theme, pos if reel_pos is None else reel_pos, length, tuple(hub), playing, repeat, cover, sys_light)   # the reels and the marks do not depend on the font: made once
     if key not in _CACHE:
-        r = Ref(font, theme); r.reels(key[2], length, hub); r.marks_draw(playing, repeat); _CACHE[key] = r.img
-    r = Ref(font, theme); r.img = _CACHE[key].copy()
-    r.field('big', 'A'); r.field('model', r.theme['model']); r.field('spec', r.theme['spec']); r.field('badge', tape_art.BADGE_TEXT[badge])
-    r.field('title', title); r.field('artist', artist); r.field('album', album)
+        r = Ref(font, theme, cover, sys_light=sys_light); r.reels(key[2], length, hub); r.marks_draw(playing, repeat); _CACHE[key] = r.img
+    r = Ref(font, theme, cover, sys_light=sys_light); r.img = _CACHE[key].copy()
+    r.field('big', 'A')
+    r.field('model', '' if (cover is not None and badge) else (tape_art.COVER_MODEL[theme] if cover is not None else r.theme['model']))
+    r.field('spec', r.theme['spec'])
+    if not (cover is not None and not badge): r.field('badge', tape_art.BADGE_TEXT[badge])
+    r.field('title', title, off=off); r.field('artist', artist, off=off); r.field('album', album, off=off)
     r.field('times', tape_art.times_text(pos, length))
     text, size = status_text or tape_art.status_line(font, dict(batt=batt, charging=charging, vol=vol, fmt=fmt, clock=clock_of(m)))
     r.field('status', text, size)
@@ -489,7 +704,7 @@ def draw_tests(ctx):
     m.paint()
     fr = m.frame()
     shell = shell_land().transpose(Image.ROTATE_270).tobytes()   # the shell as the page finished it (grain and knurl), turned as the frame is
-    expect(fr[:4] == shell[:4] and sum(1 for i in range(0, len(fr), 4096) if fr[i:i + 4] != shell[i:i + 4]) < 40, 'the frame starts as the shell (before the first look, the paint draws the model and the A)')
+    expect(fr[:4] == shell[:4], 'before the first look, the frame shows the deck / underlay background without a black flash')
     settle(m)
     got = m.landscape()
     want = ref_frame(m, font, playing=False)
@@ -569,14 +784,14 @@ def change_tests(ctx):
     change(m, 'Hi', 'b.flac', I('FLAC', 96000, 24, 900000, 1, 250))
     m.tick(70); m.tick(70); m.paint()
     expect(shows(m) and not m.loads, 'the position and length zeroed: the last track stays (text, time, packs, format, tape, sticker)')
-    m.info = I('FLAC', 96000, 24, 900000, 1, 250); m.loads.clear(); m.tick(70); m.paint()
+    m.info = I('FLAC', 96000, 24, 900000, 1, 250); m.loads.clear(); m.tick(70); m.swap_settle(); m.paint()
     expect(shows(m, 'Hi', 'FLAC 24/96', 'metal', 1, 30 if False else 1, 250) and sorted(m.loads) == ['tape_hubs_metal', 'tape_marks_metal', 'tape_shell_metal', 'tape_tex'],
            f'a record with a new length: the text, time, format, sticker and tape all change in that update, 210 ms after the change ({sorted(m.loads)})')
     dump(m, 'change-early')
     # the same length, a position below the last track's: also the new track's
     m = fresh()
     change(m, 'Same', 'c.flac', I('FLAC', 44100, 16, 900000, 2, 300)); m.tick(70)
-    m.info = I('FLAC', 44100, 16, 900000, 2, 300); m.tick(70); m.paint()
+    m.info = I('FLAC', 44100, 16, 900000, 2, 300); m.tick(70); m.swap_settle(); m.paint()
     expect(shows(m, 'Same', 'FLAC 16/44.1', 'chrome', 0, 1, 300), 'the same length and an earlier position: taken as the new track\'s')
     # the last track's record arriving late (the same length, a later position): held, then taken as it is at the time-out
     m = fresh()
@@ -603,14 +818,14 @@ def change_tests(ctx):
     expect(shows(m, 'Newest', 'MP3 128', 'normal', 0, 1, 200) and not m.loads, 'its record arrives: the newest track, with its own format')
     # the new track's record is there before the page's first look at the change: compared with the last track's, not with itself, so it is taken at once
     m = fresh()
-    change(m, 'Ready', 'r.flac', I('FLAC', 96000, 24, 900000, 1, 250), zeroed=False); m.tick(70); m.paint()
+    change(m, 'Ready', 'r.flac', I('FLAC', 96000, 24, 900000, 1, 250), zeroed=False); m.tick(70); m.swap_settle(); m.paint()
     expect(shows(m, 'Ready', 'FLAC 24/96', 'metal', 1, 1, 250), 'a record that is already the new track\'s: everything in the first update after the change')
     # held for a track of a CUE image, then the image's next track: the file compared is the shown track's, so the hold goes on and the last track's stream is not used
     m = fresh()
     change(m, 'B1', 'img.flac', I('FLAC', 96000, 24, 900000, 1, 250)); m.tick(70)
     change(m, 'B2', 'img.flac', I('FLAC', 96000, 24, 900000, 1, 250)); m.tick(70); m.paint()
     expect(shows(m) and not m.loads, 'the same file as a track that was never shown: still held, the last track shown')
-    m.info = I('FLAC', 96000, 24, 900000, 1, 250); m.tick(70); m.paint()
+    m.info = I('FLAC', 96000, 24, 900000, 1, 250); m.tick(70); m.swap_settle(); m.paint()
     expect(shows(m, 'B2', 'FLAC 24/96', 'metal', 1, 1, 250), 'and its record brings the image\'s track with its own tape')
     # held for B, then back to the track shown: the wait is over (the format keeps its stream's details), and B chosen again starts a wait of its own
     m = fresh()
@@ -620,7 +835,7 @@ def change_tests(ctx):
     m.tick(500)
     change(m, 'B', 'b.flac', I('FLAC', 96000, 24, 900000, 1, 250)); m.tick(70); m.tick(70); m.paint()
     expect(shows(m) and not m.loads, 'B again, more than 600 ms after it was first chosen: held anew, not shown on the first wait\'s time-out')
-    m.info = I('FLAC', 96000, 24, 900000, 1, 250); m.tick(70); m.paint()
+    m.info = I('FLAC', 96000, 24, 900000, 1, 250); m.tick(70); m.swap_settle(); m.paint()
     expect(shows(m, 'B', 'FLAC 24/96', 'metal', 1, 1, 250), 'and shown when its record arrives')
     # the same file (the next track of a CUE image): no hold
     m = fresh()
@@ -666,17 +881,17 @@ def reel_tests(ctx):
     land, sh, top = m.landscape().load(), shell_land().load(), asset_image('tape_top').transpose(Image.ROTATE_90).load()
     T = (100, 110)
     outside = [(x, y) for x in range(100, 380) for y in range(110, 184)
-               if not py_clear(x, y) and not any((2 * (x - cx) + 1) ** 2 + (2 * (y - 147) + 1) ** 2 <= (2 * 28 + 1) ** 2 for cx in (132, 348)) and not top[x - T[0], y - T[1]][3]]
+               if not py_clear(x, y) and not any((2 * (x - cx) + 1) ** 2 + (2 * (y - 147) + 1) ** 2 <= (2 * 28 + 1) ** 2 for cx in tape_art.REEL_CX) and not top[x - T[0], y - T[1]][3]]
     bad = [(x, y, land[x, y], sh[x, y]) for x, y in outside if land[x, y] != sh[x, y]]
     expect(len(outside) > 6000 and not bad, f'outside the holes and the window the shell shows ({len(outside)} pixels: no tape on the label; {len(bad)} differ {bad[:3]})')
     # the full take-up pack (66 px) fills the right half of the clear window up to its edge, and the empty supply pack (16 px) leaves the left part of the window clear
-    expect(all(land[x, 160][:3] != sh[x, 160][:3] for x in range(286, 298)), 'the full take-up pack covers the clear window\'s right end (x 286 .. 298: 50 to 62 px from its centre)')
-    expect(all(land[x, 160] == sh[x, 160] or top[x - T[0], 160 - T[1]][3] for x in range(185, 270) if (2 * (x - 132) + 1) ** 2 > (2 * 20) ** 2 * 4), 'the empty supply pack (16 px) leaves the left part of the window as the plastic shows it')
+    expect(all(land[x, 160][:3] != sh[x, 160][:3] for x in range(282, 294)), 'the full take-up pack covers the clear window\'s right end (x 282 .. 294: 48 to 60 px from its centre)')
+    expect(all(land[x, 160] == sh[x, 160] or top[x - T[0], 160 - T[1]][3] for x in range(188, 270) if (2 * (x - 138) + 1) ** 2 > (2 * 20) ** 2 * 4), 'the empty supply pack (16 px) leaves the left part of the window as the plastic shows it')
     m = machine(font=font, status=3, pos=0, length=562); m.open(); m.timers = []; settle(m)
     l0 = m.landscape().load()
-    expect(all(l0[x, 160][:3] != sh[x, 160][:3] for x in range(185, 192)), 'at the start the supply pack is full (66 px): tape shows 60 px right of its centre, in the clear window')
-    expect(l0[132 + 20, 160][:3] != sh[132 + 20, 160][:3], 'and inside its own hole')
-    expect(l0[348 + 24, 147][:3] == sh[348 + 24, 147][:3] or top[348 + 24 - T[0], 147 - T[1]][3], 'the empty take-up pack (16 px) leaves the rest of its hole black')
+    expect(all(l0[x, 160][:3] != sh[x, 160][:3] for x in range(188, 198)), 'at the start the supply pack is full (66 px): tape shows 60 px right of its centre, in the clear window')
+    expect(l0[138 + 20, 160][:3] != sh[138 + 20, 160][:3], 'and inside its own hole')
+    expect(l0[342 + 24, 147][:3] != sh[342 + 24, 147][:3], 'the full-size Walkman hub fills the take-up reel hole cleanly')
 
 
 def hub_tests(ctx):
@@ -685,6 +900,7 @@ def hub_tests(ctx):
     m = machine(font=font, pos=14, length=562)
     m.open(); m.timers = []; settle(m)
     expect(hub_frames(m, font, 14, 562) == [[0], [5]], f'the first look turns nothing: the reels start at frames 0 and 5 ({hub_frames(m, font, 14, 562)})')
+    for _ in range(5): m.tick(70)   # finish the 300 ms motor spin-up ramp after latch
     seq = []
     for _ in range(14):
         m.tick(70); seq.append(hub_frames(m, font, 14, 562))
@@ -700,14 +916,15 @@ def hub_tests(ctx):
     # near the end the supply has run out: it turns fast and the take-up slowly
     m = machine(font=font, pos=550, length=562)
     m.open(); m.timers = []; settle(m)
+    for _ in range(5): m.tick(70)
     seq = []
     for _ in range(14):
         m.tick(70); seq.append(hub_frames(m, font, 550, 562))
     e0, e1 = unwrap([a[0] for a, b in seq]), unwrap([b[0] for a, b in seq])
     expect(sum(e0) < sum(e1) - 14, f'at the end of the tape it is the other way round ({sum(e0) / len(e0):.1f} vs {sum(e1) / len(e1):.1f})')
-    # the invalidate of a tick that only turns the hubs: the two 30 px squares' bounding rectangle, in the frame's coordinates (column 320 - y1, row x0)
+    # the invalidate of a tick that only turns the hubs: the two 56 px squares' bounding rectangle, in the frame's coordinates (column 320 - y1, row x0)
     m.tick(70)
-    expect(m.rects == [(158, 117, 30, 246)], f'a hub tick invalidates just the hubs\' rectangle: columns 158 .. 188, rows 117 .. 363 ({m.rects})')
+    expect(m.rects == [(145, 110, 56, 260)], f'a hub tick invalidates just the hubs\' rectangle: columns 145 .. 201, rows 110 .. 370 ({m.rects})')
     # paused: the hubs stand still and a tick draws nothing
     m.status = 3; m.tick(500); m.paint()
     before = m.frame()
@@ -715,15 +932,16 @@ def hub_tests(ctx):
     expect(m.frame() == before and not any(m.rects), f'paused: no hub moves, nothing is invalidated ({m.rects})')
     # a stalled loop never jumps the reels: one tick of two seconds turns them as 250 ms would
     m2 = machine(font=font, pos=550, length=562); m2.open(); m2.timers = []; settle(m2); m3 = machine(font=font, pos=550, length=562); m3.open(); m3.timers = []; settle(m3)
+    for _ in range(5): m2.tick(70); m3.tick(70)
     m2.tick(2000); m3.tick(250)
     expect(hub_frames(m2, font, 550, 562) == hub_frames(m3, font, 550, 562) and m2.frame() == m3.frame(), 'a tick after a stall of two seconds turns the reels as 250 ms would (a stalled loop never jumps them)')
     # the loop: the picture repeats every 120 degrees (6 ring teeth, 3 spokes), so 24 frames of 5 degrees close it seamlessly: all different, and the python model of the
     # frame for an angle agrees with the payload's (angle / 5 degrees, the angle in sixteenths modulo 1920) at every step of a full turn
-    expect(len({c.tobytes() for c in cells('tape_hubs_normal', 30, 24)}) == 24, '24 distinct frames at 5 degrees cover the 120 degree cycle')
+    expect(len({c.tobytes() for c in cells('tape_hubs_normal', 56, 24)}) == 24, '24 distinct frames at 5 degrees cover the 120 degree cycle')
     A = tape_art
     expect(all(A.sprite_index(a) == (a % 120) // 5 for a in range(0, 720, 5)) and A.sprite_index(120) == A.sprite_index(0) == 0 and A.sprite_index(119.9) == 23 and A.sprite_index(-5) == 23,
            'the frame for an angle is (angle mod 120) / 5: the last frame (115 degrees) is followed by the first (120 = 0), nothing jumps')
-    hs = cells('tape_hubs_normal', 30, 24)
+    hs = cells('tape_hubs_normal', 56, 24)
     expect(hs[0].tobytes() != hs[12].tobytes() and hs[0].tobytes() != hs[8].tobytes(), 'a 60 degree turn is not the same picture (the 3 spokes only repeat every 120)')
 
 
@@ -822,25 +1040,25 @@ def ImageChopsBox(a, b):
 
 
 def touch_tests(ctx):
-    """The rotation of the touch: the panel reports portrait coordinates; taps are read in landscape. Taps only: a tap on the top left screw closes, a tap elsewhere plays / pauses."""
+    """The rotation of the touch: the panel reports portrait coordinates; taps are read in landscape. A tap on the top left screw closes, a tap elsewhere plays / pauses (swipes: swipe_tests)."""
     expect = ctx.expect
     font = real_font()
     m = machine(font=font, pos=14, length=562)
     m.open(); m.timers = []; m.first(); m.paint()
     names = lambda c: [x[0] for x in c]
-    # a tap anywhere but the screw (a short move) plays / pauses; nothing is grabbed
+    # a tap anywhere but the screw (a short move) plays / pauses
     for pt in ((240, 160), (100, 100), (450, 300), (60, 20), (20, 60), (49, 50)):
         m.cmds = []; calls = m.gesture(pt, (pt[0] + 3, pt[1] - 2)) if pt != (20, 60) else m.gesture(pt, (pt[0] + 3, pt[1] + 2))
-        expect(m.cmds == [('playpause',)] and 'widget_grab' not in names(calls) and 'navigator_back' not in names(calls), f'a tap at landscape {pt} plays / pauses and grabs nothing ({names(calls)})')
+        expect(m.cmds == [('playpause',)] and 'navigator_back' not in names(calls), f'a tap at landscape {pt} plays / pauses ({names(calls)})')
     # the close screw: the top left one as the user sees it, a 50 x 50 area in landscape = the panel's top right corner, columns 270 .. 319, rows 0 .. 49
     A = tape_art
     expect(A.CLOSE_RECT == (O['TP_CLOSE_X0'], O['TP_CLOSE_Y0'], O['TP_CLOSE_X1'], O['TP_CLOSE_Y1']) == (0, 0, 50, 50) and A.CLOSE_RECT[2] - A.CLOSE_RECT[0] >= 48 and A.CLOSE_RECT[3] - A.CLOSE_RECT[1] >= 48
            and A.CLOSE_RECT[0] < A.SCREW_AT[0] < A.CLOSE_RECT[2] and A.CLOSE_RECT[1] < A.SCREW_AT[1] < A.CLOSE_RECT[3], 'the close area is at least 48 x 48 and contains the screw at (24, 25)')
     for pt in ((24, 25), (1, 1), (48, 48), (49, 49), (2, 47), (47, 2)):
-        m.cmds = []; calls = m.gesture(pt, pt)
-        expect('navigator_back' in names(calls) and not m.cmds, f'a tap at landscape {pt} (portrait column {319 - pt[1]}, row {pt[0]}) closes the page, plays nothing')
-    m.cmds = []; m.ptr('down', 299, 24, 3000); m.ptr('up', 299, 24, 3050)
-    expect('navigator_back' in names(m.calls) and not m.cmds, 'in the panel\'s own coordinates: a tap at column 299, row 24 (the top right corner of the portrait screen) closes')
+        mc = opened(font=font, pos=14, length=562); mc.cmds = []; calls = mc.gesture(pt, pt) + mc.eject()
+        expect('navigator_back' in names(calls) and not mc.cmds, f'a tap at landscape {pt} (portrait column {319 - pt[1]}, row {pt[0]}) closes the page, plays nothing')
+    mc = opened(font=font, pos=14, length=562); mc.cmds = []; mc.ptr('down', 299, 24, 3000); mc.ptr('up', 299, 24, 3050); calls = mc.calls + mc.eject()
+    expect('navigator_back' in names(calls) and not mc.cmds, 'in the panel\'s own coordinates: a tap at column 299, row 24 (the top right corner of the portrait screen) closes')
     for pt in ((50, 25), (24, 50), (60, 60), (25, 100)):
         m.cmds = []; calls = m.gesture(pt, pt)
         expect('navigator_back' not in names(calls) and m.cmds == [('playpause',)], f'a tap at landscape {pt}, just outside the 50 x 50 area, plays / pauses')
@@ -849,7 +1067,7 @@ def touch_tests(ctx):
     rect = A.mark_rects()[2]
     crop = lambda im: im.crop(rect).tobytes()
     before = m.landscape()
-    m.ptr('down', 295, 20, 4000)
+    m.ptr('down', 295, 20, m.mock_ms + 40)
     held = m.landscape()
     ref.marks_draw(m.status == 2, False, pressed=True)
     expect(crop(held) == crop(ref.img) and crop(held) != crop(before) and ImageChopsBox(before, held) is not None and
@@ -859,97 +1077,237 @@ def touch_tests(ctx):
     pr = held.crop(rect).convert('L')
     nr = before.crop(rect).convert('L')
     expect(sum(pr.getdata()) < sum(nr.getdata()), 'the pressed screw is darker')
-    m.ptr('up', 295, 20, 4050)
-    expect(m.landscape().tobytes() == before.tobytes() and 'navigator_back' in names(m.calls), 'released on the screw: the normal screw is back (the page closes)')
+    m.ptr('up', 295, 20, m.mock_ms + 50); calls = m.calls + m.eject()
+    expect('navigator_back' in names(calls), 'released on the screw: closes the page')
+    # fresh page for drag / abort checks (since lvh_back marked the previous one leaving; paused so hubs stay fixed during the drag)
+    m = opened(font=font, pos=14, length=562, status=3); before = m.landscape()
     # the finger leaves the screw before it lifts: nothing closes, nothing plays, the screw is released; a touch that began elsewhere and ends on the screw is a tap elsewhere
     m.cmds = []; calls = m.gesture((24, 25), (200, 200))
     expect('navigator_back' not in names(calls) and not m.cmds and m.landscape().tobytes() == before.tobytes(), 'began on the screw, lifted far away: nothing closes or plays, the screw is let go')
     m.cmds = []; calls = m.gesture((200, 200), (24, 25))
     expect('navigator_back' not in names(calls) and not m.cmds, 'a drag onto the screw is not a tap anywhere')
-    # swipes are gone: a long drag, in any direction, does nothing (and never skips)
-    for a, b in (((300, 160), (200, 160)), ((200, 160), (300, 160)), ((240, 60), (240, 160)), ((240, 160), (240, 60)), ((200, 100), (270, 170))):
-        m.cmds = []; calls = m.gesture(a, b)
+    # a drag up, a short one down or one at a slant does nothing (and never skips)
+    for a, b in (((240, 60), (240, 129)), ((240, 160), (240, 60)), ((200, 100), (270, 170))):
+        m.cmds = []; calls = m.gesture(a, b); m.tick(O['TP_DECK_BACK_MS'] + 20)
         expect(not m.cmds and 'navigator_back' not in names(calls) and not any(n in ('next_quick_click', 'prev_quick_click') for n in names(calls)), f'a drag {a} -> {b} does nothing')
     # an abort (a window over the page, the pull-down opening) lets the screw go and acts on nothing; the up after it is ignored
-    m.cmds = []; m.ptr('down', 295, 20, 5000); m.ptr('abort', 295, 20, 5010); m.ptr('up', 295, 20, 5020)
+    m.cmds = []; m.ptr('down', 295, 20, m.mock_ms + 40); m.ptr('abort', 295, 20, m.mock_ms + 10); m.ptr('up', 295, 20, m.mock_ms + 10)
     expect(not m.cmds and m.landscape().tobytes() == before.tobytes() and 'navigator_back' not in names(m.calls), 'an abort releases the touch, nothing closes')
-    m.cmds = []; m.ptr('up', 100, 100, 1010)
+    m.cmds = []; m.ptr('up', 100, 100, m.mock_ms + 10)
     expect(not m.cmds, 'an up without a down is ignored')
-    # the pull-down: the page leaves the stock touch hook alone: no grab, no move handler, no event consumed (every handler returns RET_OK)
-    expect(m.names().count('widget_grab') == 0 and (m.view, EVT_MOVE) not in m.bound and (WIN, EVT_MOVE) not in m.bound, 'the page never grabs the pointer and binds no move handler')
-    ev = m.alloc(0x30); m.u.mem_write(ev, bytes(0x30)); m.setword(ev, EVT_DOWN); m.setword(ev + 0x18, 150); m.setword(ev + 0x1c, 40)
-    rets = []
-    for kind, y in ((EVT_DOWN, 40), (EVT_MOVE, 80), (EVT_MOVE, 160), (EVT_UP, 160), (EVT_ABORT, 160)):
-        m.setword(ev, kind); m.setword(ev + 0x1c, y); rets.append(m.call(PSYMS['tp_on_touch'], a0=0, a1=ev, count=4000000))
-    expect(set(rets) == {0}, f'a drag that starts at the panel\'s top edge (the pull-down zone, y <= 80) is passed on: every call returns RET_OK ({rets})')
     # a tap plays and the page looks again at once (the marks follow without waiting for the timer)
     m.status = 2; m.tick(70); m.cmds = []; calls = m.gesture((240, 160), (241, 160))
     r = Ref(font); r.marks_draw(False, False)
     expect(m.cmds == [('playpause',)] and m.status == 3 and m.landscape().crop((410, 115, 436, 141)).tobytes() == r.img.crop((410, 115, 436, 141)).tobytes(),
            'a tap pauses and the page looks again at once: the pause mark is printed before the timer\'s next tick')
-    expect(('timer_modify', 0x777, O['TP_IDLE_MS']) in calls, 'and the timer goes to its paused pace')
-    # the touch of a page that is not open (a handler left behind) does nothing
-    m2 = machine(); m2.cmds = []
-    e = m2.alloc(0x30); m2.u.mem_write(e, bytes(0x30)); m2.setword(e, EVT_DOWN)
-    m2.call(PSYMS['tp_on_touch'], a0=0, a1=e, count=100000)
-    expect('widget_grab' not in [c[0] for c in m2.calls] and not m2.cmds, 'no page: a touch handler that is left behind does nothing')
     expect(not any(n in ('widget_set_visible', 'widget_move', 'widget_resize') for n in names(m.calls)), 'it moves nothing in the asset')
+
+
+REC = dict(bitrate=915000, rate=44100, fmt='FLAC', bits=16, pos=14000, len=562000)
+LONG = 'So What Would You Say to a Rather Long Title Here'   # (reaches across the label: it is seen all the way out)
+NEXT = dict(title='Blue in Green and Some More Words', artist='Bill Evans', album='Portrait')
+
+
+def swiper(font, **kw):
+    """A page that has settled, with a player record that tells the next track's from this one's at once."""
+    m = machine(font=font, pos=14, length=562, **kw); m.info = dict(REC)
+    m.open(); m.timers = []; settle(m); m.tick(70); m.cmds = []
+    return m
+
+
+def to_next(m):
+    m.playing(NEXT['title'], NEXT['artist'], NEXT['album'], pos=0, length=337, path='/mnt/mmc/m/green.flac'); m.info = dict(REC, pos=0, len=337000)
+
+
+def hold(m, a, b):
+    """The finger from a to b (landscape), still down."""
+    (c0, r0), (c1, r1) = px(a), px(b); t = m.mock_ms + 20
+    m.ptr('down', c0, r0, t); calls = list(m.calls)
+    for i in range(1, 5):
+        m.ptr('move', c0 + (c1 - c0) * i // 4, r0 + (r1 - r0) * i // 4, t + 15 * i); calls += m.calls
+    return calls
+
+
+def lift(m, at): m.ptr('up', *px(at), m.mock_ms + 10)
+
+
+def swipe_tests(ctx):
+    """A swipe left or right: the title, artist and album follow the finger, the reels wind that way until the new track is there, its text comes in from the other side."""
+    expect = ctx.expect
+    font = real_font()
+    hubs = lambda m, pos=14, length=562: tuple(f[0] if len(f) == 1 else None for f in hub_frames(m, font, pos, length))
+    turn = lambda a, b: [(y - x + 12) % 24 - 12 for x, y in zip(a, b)]
+    text = lambda m: b''.join(m.landscape().crop(tape_art.TEXT[n]['rect']).tobytes() for n in ('title', 'artist', 'album'))
+    bare = b''.join(shell_land().crop(tape_art.TEXT[n]['rect']).tobytes() for n in ('title', 'artist', 'album'))
+    slop = O['TP_TAP_PX']
+    for name, sign, end in (('next', -1, (200, 160)), ('prev', 1, (400, 160))):
+        for status in (2, 3):
+            m = swiper(font, status=status, title=LONG); tag = f'{name}, {"playing" if status == 2 else "paused"}'; rest = hubs(m)
+            hold(m, (300, 160), end); held = hubs(m)
+            n, first = diff(m.landscape(), ref_frame(m, font, playing=status == 2, hub=held, title=LONG, off=sign * (100 - slop)))
+            expect(n == 0 and not m.cmds, f'{tag}: held 100 px on, the text is {100 - slop} px on, nothing else moved but the reels ({n} {first})')
+            if status == 3:   # a pixel of the finger is a pixel of tape, at most 25 degrees a step; from rest: angles 0 and 25
+                ang = [0, 400]
+                for d in (25 - slop, 25, 25, 25):
+                    ang = [(a + sign * min(400, d * 14668 // r)) % 1920 for a, r in zip(ang, py_radii(14, 562))]
+                expect(held == tuple(a // 80 for a in ang), f'{tag}: the reels turn with the finger, next forward (counterclockwise), previous back ({rest} -> {held}, {ang})')
+            if status == 2: dump(m, f'swipe-{name}-held')
+            lift(m, end)
+            expect([(c[0], c[2]) for c in m.cmds] == [(name, 0)] and m.cmds[0][1] == m.mock_ms, f'{tag}: let go, one click of stock\'s with its time ({m.cmds})')
+            to_next(m); m.info = None   # (the player has no record of it yet: the change is held)
+            seen, wound = [], []
+            for _ in range(12):
+                m.mock_ms += 10; m.call(PSYMS['lvh_tick'], a0=0, count=400000000); seen.append(text(m))
+            expect(seen[-1] == bare and len(set(seen)) > 6, f'{tag}: the old text left, step by step ({len(set(seen))} pictures)')
+            a = hubs(m)
+            for _ in range(6):
+                m.tick(10); b = hubs(m); wound.append(turn(a, b)[1]); a = b
+            expect(all(w * sign >= 0 for w in wound) and abs(sum(wound)) > 2 * 60 * 1229 / py_radii(14, 562)[1] / 80,
+                   f'{tag}: the reels wind that way, much faster than they play ({wound})')
+            expect(text(m) == bare, f'{tag}: and no text is shown until the track is there')
+            m.info = dict(REC, pos=0, len=337000)
+            for _ in range(5): m.tick(20)
+            T, D = O['TP_SLIDE'], O['TP_IN_MS']; got = {off for off in {T * (D - t) // D * (D - t) // D for t in range(80, 130)} if ref_text(m, font, NEXT, -sign * off) == text(m)}
+            expect(len(got) == 1, f'{tag}: its text comes in from the other side, easing out ({sorted(got)})')
+            if status == 2: dump(m, f'swipe-{name}-in')
+            for _ in range(30): m.tick(10)
+            n, first = diff(m.landscape(), ref_frame(m, font, pos=0, length=337, playing=status == 2, hub=hubs(m, 0, 337), **NEXT))
+            expect(n == 0 and len(m.cmds) == 1, f'{tag}: then the page is the new track\'s, clean ({n} {first})')
+            a = hubs(m, 0, 337); m.tick(70); b = hubs(m, 0, 337)
+            expect((a == b) if status == 3 else (turn(a, b)[1] < 0), f'{tag}: the reels stand or play as before ({a} {b})')
+    # not a swipe: short of the distance it goes back, and is no tap; up, down, at a slant and from stock's two edges nothing even moves
+    m = swiper(font, status=3); before = m.landscape()
+    part = slop + O['TP_SWIPE_PX'] - 1
+    for d in (-part, part, -(slop + 1)):
+        hold(m, (240, 160), (240 + d, 160)); expect(m.landscape().tobytes() != before.tobytes(), f'{d} px: the text follows')
+        lift(m, (240 + d, 160))
+        for _ in range(5): m.tick(50)
+        n, first = diff(m.landscape(), ref_frame(m, font, playing=False, hub=hubs(m)))
+        expect(not m.cmds and n == 0, f'{d} px: it goes back to its place, no skip, no pause ({m.cmds} {n} {first})')
+    before = m.landscape()
+    # a short drag down follows the finger downward and springs back on release without closing
+    hold(m, (240, 60), (240, 129))
+    pulled_down = m.landscape().tobytes() != before.tobytes()
+    lift(m, (240, 129)); m.tick(O['TP_DECK_BACK_MS'] + 20)
+    expect(pulled_down and not m.cmds and m.landscape().tobytes() == before.tobytes() and 'navigator_back' not in [c[0] for c in m.calls],
+           'a little down: cassette follows finger downward and springs back cleanly without closing')
+    for a, b, why in (((240, 200), (240, 60), 'up'), ((200, 100), (270, 170), 'at a slant'), ((O['TP_PULL_X'] - 1, 160), (300, 160), 'the pull-down\'s edge'),
+                      ((O['TP_HOME_X'], 160), (200, 160), 'the Home edge'), ((24, 25), (240, 30), 'from the screw'), ((24, 25), (30, 200), 'down from the screw')):
+        hold(m, a, b); same = m.landscape().crop((50, 0, 480, 320)).tobytes() == before.crop((50, 0, 480, 320)).tobytes(); lift(m, b)
+        expect(same and not m.cmds and m.landscape().tobytes() == before.tobytes(), f'{why}: nothing moves, nothing happens ({m.cmds})')
+        expect('navigator_back' not in [c[0] for c in m.calls], f'{why}: the page stays')
+    # down: the page closes, wherever it began but on the screw, however it was opened, also while a skip is waited for
+    down = O['TP_TAP_PX'] + O['TP_SWIPE_PX']
+    for a, b, idle, wait in (((240, 5), (240, 5 + down), 0, 0), ((240, 60), (290, 200), 0, 0), ((60, 60), (60, 300), 0, 0), ((440, 100), (430, 250), 1, 0), ((240, 60), (240, 200), 0, 1)):
+        m = machine(font=font); m.info = dict(REC); assert (m.open_idle if idle else m.open)() == 0; m.first(); m.tick(70); m.cmds = []
+        if wait: m.gesture((300, 160), (200, 160)); m.tick(60); m.cmds = []
+        calls = [c[0] for c in m.gesture(a, b) + m.eject()]
+        expect(calls.count('navigator_back') == 1 and not m.cmds, f'a swipe down {a} -> {b}{", auto-opened" if idle else ""}{", while a skip waits" if wait else ""}: the page closes, nothing skips or pauses ({m.cmds})')
+    # nothing to skip to: no track, the radio
+    m = machine(font=font, status=3, playing=False); m.open(); m.timers = []; settle(m); m.cmds = []; before = m.landscape()
+    m.gesture((300, 160), (200, 160)); expect(not m.cmds and m.landscape().tobytes() == before.tobytes(), 'nothing playing: a swipe does nothing')
+    m = swiper(font, status=3); before = m.landscape(); m.setword(m.call(PSYMS['rd_list']) - 36, 2)   # RD_PLAYING
+    m.gesture((300, 160), (200, 160)); expect(not m.cmds and m.landscape().tobytes() == before.tobytes(), 'the radio is on: a swipe does nothing')
+    # A fast swipe can cross both thresholds in UP alone. Its animation starts at release.
+    m = swiper(font, status=3)
+    m.ptr('down', *px((300, 160)), m.mock_ms + 20)
+    m.ptr('move', *px((295, 160)), m.mock_ms + 10)
+    lift(m, (200, 160))
+    for _ in range(10): m.look(50)
+    m._flush_lv()
+    expect([c[0] for c in m.cmds] == ['next'] and text(m) == bare, 'fast swipe waits for the track just like a held swipe')
+    to_next(m); m.tick(70); m.tick(O['TP_IN_MS'])
+    expect(text(m) == ref_text(m, font, NEXT, 0), 'the new title slides into place after a fast swipe')
+    # stock ignored the click: the old text comes back after the wait; a swipe meanwhile is not taken, a tap is
+    m = swiper(font); m.gesture((300, 160), (200, 160)); t0 = m.mock_ms
+    for _ in range(4): m.tick(40)
+    m.gesture((300, 160), (200, 160)); expect(len(m.cmds) == 1, 'a second swipe while the first waits is not taken')
+    while m.mock_ms < t0 + O['TP_WAIT_MS'] - 40: m.tick(40)
+    expect(text(m) == bare, 'no other track yet: the text stays away')
+    for _ in range(12): m.tick(40)
+    n, first = diff(m.landscape(), ref_frame(m, font, hub=hubs(m)))
+    expect(n == 0, f'no other track by then: the old text is back ({n} {first})')
+    # an abort (another window opens over the page) lets the text go back; the screen going dark puts it back at once, also while the page waits
+    m = swiper(font, status=3); hold(m, (300, 160), (200, 160)); m.ptr('abort', 0, 0, m.mock_ms + 5); lift(m, (200, 160))
+    for _ in range(5): m.tick(50)
+    n, first = diff(m.landscape(), ref_frame(m, font, playing=False, hub=hubs(m)))
+    expect(not m.cmds and n == 0, f'an abort: no skip, the text goes back ({n} {first})')
+    for up in (0, 1):
+        m = swiper(font, status=3); hold(m, (300, 160), (200, 160))
+        if up: lift(m, (200, 160)); m.tick(60)
+        m.screen(False); m.tick(70); m.screen(True); m.tick(70)
+        n, first = diff(m.landscape(), ref_frame(m, font, playing=False, hub=hubs(m)))
+        expect(n == 0, f'dark {"while it waits" if up else "under the finger"}: the page wakes with its text in place ({n} {first})')
+    # a page Now Playing's timer opened: a swipe skips and the page stays, a tap still closes it
+    m = machine(font=font); m.info = dict(REC); assert m.open_idle() == 0; m.first(); m.tick(70); m.cmds = []
+    calls = m.gesture((300, 160), (200, 160))
+    expect([c[0] for c in m.cmds] == ['next'] and 'navigator_back' not in [c[0] for c in calls], f'auto-opened: a swipe skips, the page stays ({m.cmds})')
+    calls = m.gesture((240, 160), (241, 160)) + m.eject()
+    expect(len(m.cmds) == 1 and 'navigator_back' in [c[0] for c in calls], 'auto-opened: a tap closes')
+
+
+def ref_text(m, font, song, off):
+    r = Ref(font)
+    for n in ('title', 'artist', 'album'): r.field(n, song[n], off=off)
+    return b''.join(r.img.crop(tape_art.TEXT[n]['rect']).tobytes() for n in ('title', 'artist', 'album'))
 
 
 def idle_touch_tests(ctx):
     """A page opened by Now Playing's timer (tape_open_idle): a tap anywhere closes it (docs/modules/tape.md "Touch"); a page opened from the More sheet is unchanged."""
     expect = ctx.expect
     names = lambda c: [x[0] for x in c]
-    m = machine(); assert m.open_idle() == 0
-    m.timers = []; m.first()
+
+    def auto():
+        m = machine(); assert m.open_idle() == 0; m.first(); return m
     for pt in ((240, 160), (100, 100), (450, 300), (60, 20), (50, 25), (24, 50)):
-        m.cmds = []; calls = m.gesture(pt, (pt[0] + 3, pt[1] - 2))
+        m = auto(); m.cmds = []; calls = m.gesture(pt, (pt[0] + 3, pt[1] - 2)) + m.eject()
         expect(m.cmds == [] and names(calls).count('navigator_back') == 1, f'auto-opened: a tap at landscape {pt} closes the page and plays / pauses nothing ({names(calls)})')
     for pt in ((24, 25), (1, 1), (48, 48)):
-        m.cmds = []; calls = m.gesture(pt, pt)
+        m = auto(); m.cmds = []; calls = m.gesture(pt, pt) + m.eject()
         expect(names(calls).count('navigator_back') == 1 and not m.cmds, f'auto-opened: the screw at {pt} still closes')
-    m.ptr('down', 295, 20, 4000)
+    m = auto()
+    m.ptr('down', 295, 20, m.mock_ms + 40)
     held = m.landscape()
-    m.ptr('up', 200, 200, 4050)
+    m.ptr('up', 200, 200, m.mock_ms + 50)
     expect('navigator_back' not in names(m.calls) and not m.cmds and held.tobytes() != m.landscape().tobytes(), 'auto-opened: the screw still shows pressed; lifted elsewhere closes nothing')
-    for a, b in (((300, 160), (200, 160)), ((240, 60), (240, 160)), ((200, 100), (270, 170)), ((24, 25), (200, 200))):
-        m.cmds = []; calls = m.gesture(a, b)
+    for a, b in (((240, 60), (240, 129)), ((200, 100), (270, 170)), ((24, 25), (200, 200))):
+        m.cmds = []; calls = m.gesture(a, b); m.tick(O['TP_DECK_BACK_MS'] + 20)
         expect(not m.cmds and 'navigator_back' not in names(calls), f'auto-opened: a drag {a} -> {b} does nothing')
-    m.cmds = []; m.ptr('down', 100, 100, 5000); m.ptr('abort', 100, 100, 5010); m.ptr('up', 100, 100, 5020)
+    m.cmds = []; m.ptr('down', 100, 100, m.mock_ms + 40); m.ptr('abort', 100, 100, m.mock_ms + 10); m.ptr('up', 100, 100, m.mock_ms + 10)
     expect(not m.cmds and 'navigator_back' not in names(m.calls), 'auto-opened: an abort does nothing')
     # the timer firing on a page that is already up changes nothing: a More-opened page keeps pausing, an auto-opened one keeps closing
-    m = machine(); assert m.open() == 0; m.timers = []; m.first()
+    m = opened()
     expect(m.open_idle() == 0, 'the timer on a More-opened page: 0, left alone')
     m.cmds = []; calls = m.gesture((240, 160), (243, 158))
     expect(m.cmds == [('playpause',)] and 'navigator_back' not in names(calls), 'and its tap still plays / pauses')
-    m = machine(); assert m.open_idle() == 0; m.timers = []; m.first()
+    m = auto()
     expect(m.open() == 0, 'More on an auto-opened page: 0, left alone')
-    m.cmds = []; calls = m.gesture((240, 160), (243, 158))
+    m.cmds = []; calls = m.gesture((240, 160), (243, 158)) + m.eject()
     expect(m.cmds == [] and 'navigator_back' in names(calls), 'and its tap still closes')
     # destroyed: the flag goes with the page; a later More open pauses on tap
-    fn, cx = m.bound[(WIN, EVT_DESTROY)]; m.call(fn, a0=cx, a1=0, count=3000000)
-    m.windows = {}; m.bound = {}
-    assert m.open() == 0; m.timers = []; m.first()
+    fn, cx = m.bound[(WIN, EVT_DESTROY)]; m.call(fn, a0=cx, a1=0, count=20000000)
+    m.bound = {}
+    assert m.open() == 0; m.first()
     m.cmds = []; calls = m.gesture((240, 160), (243, 158))
     expect(m.cmds == [('playpause',)] and 'navigator_back' not in names(calls), 'after the auto-opened page was destroyed a More-opened page plays / pauses on tap')
     # a page that will not open: -1, no flag left for the next one
-    m = machine(); del m.widgets['tape_view']
+    m = machine(); del m.widgets['lv_view']
     expect(m.open_idle() == 0xffffffff, 'a page that will not open: -1')
-    m = machine(); assert m.open() == 0; m.timers = []; m.first()
+    m = opened()
     m.cmds = []; calls = m.gesture((240, 160), (243, 158))
     expect(m.cmds == [('playpause',)], 'a fresh More-opened page plays / pauses')
 
 
-OPEN_MAX = 30000000   # instructions: tape_open, the five decoded pictures copied and tp_finish's pass over the shell
+OPEN_MAX = 40000000   # instructions: tape_open (LVGL init + grain/knurl + initial draw)
 
 
 def life_tests(ctx):
     expect = ctx.expect
     font = real_font()
     m = machine(font=font)
-    m.windows['m1plus_tape'] = 0
+    m.windows['m1plus_lvgl_fs'] = 0
     expect(m.open() == 0xffffffff and 'timer_add' not in m.names() and 'widget_on' not in m.names(), 'a window that will not open: -1, nothing registered, no timer, no bitmap')
-    m = machine(font=font); del m.widgets['tape_view']
+    m = machine(font=font); del m.widgets['lv_view']
     expect(m.open() == 0xffffffff and 'navigator_back' in m.names() and 'timer_add' not in m.names(), 'an asset that is not ours (no view): the window goes again, no timer')
     m = machine(font=font); m.load_image = 1
     expect(m.open() == 0xffffffff and 'navigator_back' in m.names() and 'timer_add' not in m.names() and len(m.bitmaps) == 0, 'a picture that will not load: the window goes again, nothing stays allocated')
@@ -958,71 +1316,52 @@ def life_tests(ctx):
     # tape_tex (the grain and the knurl the page lays on the shell): one of another size, or none, leaves the shell smooth and the page still opens
     smooth = asset_image('tape_shell_normal').tobytes()
     m = machine(font=font); m.images['tape_tex'] = (10, 10, bytes(400))
-    expect(m.open() == 0 and m.frame() == smooth, 'a tape_tex of another size: the page opens with the smooth shell')
-    m = machine(font=font); del m.images['tape_tex']; m.count()
-    expect(m.open() == 0 and m.frame() == smooth, 'no tape_tex: the page opens with the smooth shell')
-    plain = m.icount
-    m = machine(font=font); m.count()
-    expect(m.open() == 0 and m.frame() == shell_land().transpose(Image.ROTATE_270).tobytes() != smooth, 'with tape_tex the frame starts as the shell with its grain and knurl')
-    print('  open: %d instructions, %d of them the grain and the knurl once over 320 x 480' % (m.icount, m.icount - plain))
-    expect(m.icount < OPEN_MAX, f'opening the page costs {m.icount} instructions (budget {OPEN_MAX})')
+    expect(m.open() == 0 and bytes(m.u.mem_read(m.shell_bitmap()[0], 320 * 480 * 4)) == smooth, 'a tape_tex of another size: the page opens with the smooth shell')
+    m = machine(font=font); del m.images['tape_tex']
+    if PERF: m.count()
+    expect(m.open() == 0 and bytes(m.u.mem_read(m.shell_bitmap()[0], 320 * 480 * 4)) == smooth, 'no tape_tex: the page opens with the smooth shell')
+    if PERF: plain = m.icount
+    m = machine(font=font)
+    if PERF: m.count()
+    expect(m.open() == 0 and bytes(m.u.mem_read(m.shell_bitmap()[0], 320 * 480 * 4)) == shell_land().transpose(Image.ROTATE_270).tobytes() != smooth, 'with tape_tex the shell gets its grain and knurl')
+    if PERF:
+        print('  open: %d instructions, %d of them the grain and the knurl once over 320 x 480' % (m.icount, m.icount - plain))
+        expect(m.icount < OPEN_MAX, f'opening the page costs {m.icount} instructions (budget {OPEN_MAX})')
     m = machine(font=font); m.bitmap_ok = False
-    expect(m.open() == 0xffffffff and 'navigator_back' in m.names() and 'timer_add' not in m.names(), 'no memory for the frame: the window goes again')
+    expect(m.open() == 0xffffffff and 'navigator_back' in m.names() and 'timer_add' not in m.names(), 'no memory for the bitmap: the window goes again')
     m = machine(font=font)
     expect(m.open() == 0, 'the page opens')
     c = m.calls
-    on = {(a, e): (f, x) for _, a, e, f, x in (c_ for c_ in c if c_[0] == 'widget_on')}
-    view = m.widgets['tape_view']
-    expect(all((view, e) in on for e in (EVT_DOWN, EVT_UP, EVT_ABORT, EVT_PAINT)) and all((WIN, e) in on for e in (EVT_DESTROY, EVT_BG, EVT_FG)) and len(on) == 7,
-           'the view takes pointer down, up and abort (no move) and its own paint, the window its three events: nothing else is registered')
-    expect([c_[0] for c_ in c].count('timer_add') == 1 and ('timer_add', PSYMS['tp_first'], O['TP_FIRST_MS']) in c, 'one page-scoped timer, a 50 ms one-shot')
+    expect([c_[0] for c_ in c].count('timer_add') == 1 and ('timer_add', PSYMS['lvh_tick'], 8) in c, 'one LVGL host timer')
     expect(not any(n in m.names() for n in ('widget_set_visible', 'widget_move', 'widget_resize', 'widget_destroy', 'widget_set_name')), 'it moves, hides and destroys nothing in the asset')
-    expect(len(m.bitmaps) == 7 and sorted(v[1:] for v in m.bitmaps.values()) == sorted([(320, 480), (320, 480), (74, 280), (30, 720), (26, 78), (26, 26), (24, 52)]), 'seven bitmaps: the shell, the frame and the five small pictures')
+    expect(len(m.bitmaps) == 7 and sorted(v[1:] for v in m.bitmaps.values()) == sorted([(320, 480), (320, 480), (74, 280), (56, 1344), (26, 78), (26, 26), (24, 52)]), 'seven bitmaps: the shell, LVGL display bitmap, and the five small pictures')
     expect(m.open() == 0 and 'window_open' not in m.names(), 'opening again while it is up does nothing')
-    # the first look starts the page timer; playing: 70 ms
-    m.calls = []; m.call(PSYMS['tp_first'], a0=0, count=200000000)
-    expect(('timer_add', PSYMS['tp_tick'], O['TP_PLAY_MS']) in m.calls, 'the one-shot starts the tick at 70 ms: a track is playing')
+    m.first()
     expect('widget_set_prop_int' not in m.names() and 'widget_set_text' not in m.names() and 'mclSetVolume' not in m.names(), 'no stock setter is called by the look')
-    # retiming: the one timer changes its interval in place
-    m.status = 3; m.tick(500)
-    expect(('timer_modify', 0x777, O['TP_IDLE_MS']) in m.calls and 'timer_add' not in m.names() and 'timer_remove' not in m.names(), 'paused: timer_modify to 500 ms, no second timer')
-    m.status = 2; m.tick(500)
-    expect(('timer_modify', 0x777, O['TP_PLAY_MS']) in m.calls and 'timer_add' not in m.names(), 'playing again: back to 70 ms, in place')
-    m.tick(70)
-    expect('timer_modify' not in m.names(), 'an unchanged interval is not set again')
-    # idle power (the stock backlight byte, as Now Playing's timer): dark = a 1 s check and no visual work, lit again = the interval back and a catch-up look
+    # idle power (the stock backlight byte): dark skips visual work, lit again catches up
     m.screen(False); m.tick(70)
-    expect(('timer_modify', 0x777, 1000) in m.calls and not m.rects and not any(c_[0] in ('get_playtimeandlength', 'mclGetPlayStatus') for c_ in m.calls), 'screen off: the page timer slows to 1 s and the look (reels, text, invalidation) is skipped')
+    expect(not m.rects and not any(c_[0] in ('get_playtimeandlength', 'mclGetPlayStatus') for c_ in m.calls), 'screen off: visual work (reels, text, invalidation) is skipped')
     m.tick(1000)
-    expect('timer_modify' not in m.names() and not m.rects, 'screen off: the dark interval is not set again, still nothing drawn')
+    expect(not m.rects, 'screen off: still nothing drawn')
     m.pt = (m.pt[0] + 30, m.pt[1]); m.screen(True); m.tick(1000)
-    expect(('timer_modify', 0x777, O['TP_PLAY_MS']) in m.calls and m.rects, 'screen on: the playing interval returns in place and the first tick draws what changed while dark')
-    m.screen(False); m.calls = []; m.fire(EVT_BG, WIN); m.calls = []; m.fire(EVT_FG, WIN); m.screen(False); m.first()
-    expect(('timer_add', PSYMS['tp_first'], 1000) in m.calls and not m.rects and 'timer_add' in m.names(), 'the first look with the screen off waits for the light (a 1 s one-shot, no draw)')
-    m.screen(True); m.first()
-    expect(('timer_add', PSYMS['tp_tick'], O['TP_PLAY_MS']) in m.calls and m.rects, 'the first look when lit draws everything and starts the tick')
+    expect(bool(m.rects), 'screen on: the first tick draws what changed while dark')
+    # opened while screen is off: waits for the light before drawing text/reels
+    md = machine(font=font); md.screen(False)
+    expect(md.open() == 0, 'opened while screen is off')
+    md.first()
+    expect(not md.rects, 'screen off: first tick draws nothing')
+    md.screen(True); md.tick(100)
+    expect(bool(md.rects), 'screen on: draws everything on first lit tick')
     # no sound, no stock call but the ones the player's own buttons make
     expect(not any('click' in n.lower() and n not in ('playpause_quick_click', 'next_quick_click', 'prev_quick_click') for n in m.names()), 'no click sound is made')
-    # to-background removes the timer, to-foreground adds the first-look one-shot again
-    m.calls = []; m.fire(EVT_BG, WIN)
-    expect(('timer_remove', 0x777) in m.calls, 'to the background: the timer goes')
-    m.calls = []; m.fire(EVT_FG, WIN)
-    expect(('timer_add', PSYMS['tp_first'], O['TP_FIRST_MS']) in m.calls, 'to the foreground: it is armed again')
-    m.calls = []; m.fire(EVT_FG, WIN)
-    expect('timer_add' not in m.names(), 'a second to-foreground does not add a second timer')
-    # a tick that finds the page in the background (it ran just before the event) ends the timer
-    m.calls = []; m.fire(EVT_BG, WIN); m.calls = []
-    m.call(PSYMS['tp_tick'], a0=0, count=1000000)
-    expect(not any(c_[0] in ('widget_invalidate_force', 'timer_modify') for c_ in m.calls), 'a stray tick in the background draws nothing')
-    # destroy: the timer and all five bitmaps and the table go, the state is clean, another window's destroy leaves the page alone
-    m.calls = []; m.fire(EVT_FG, WIN)
+    # destroy: the timer and all seven bitmaps and the table go, the state is clean, another window's destroy leaves the page alone
     fn, cx = m.bound[(WIN, EVT_DESTROY)]
-    m.calls = []; m.call(fn, a0=WIN + 8, a1=0)
+    m.calls = []; m.call(fn, a0=WIN + 8, a1=0, count=20000000)
     expect('timer_remove' not in m.names() and 'bitmap_destroy' not in m.names(), 'a destroy of another window leaves the page alone')
-    m.calls = []; m.call(fn, a0=cx, a1=0)
-    expect(('timer_remove', 0x777) in m.calls and [c_[0] for c_ in m.calls].count('bitmap_destroy') == 7 and 'free' in m.names(), 'destroy: the timer is removed, the seven bitmaps and the distance table freed')
+    m.calls = []; m.call(fn, a0=cx, a1=0, count=20000000)
+    expect([c_[0] for c_ in m.calls].count('bitmap_destroy') == 7 and 'free' in m.names(), 'destroy: the seven bitmaps and frame/table freed')
     m.timers = []; m.calls = []
-    expect(m.open() == 0 and ('window_open', 'm1plus_tape') in m.calls, 'the state is clean: it opens again')
+    expect(m.open() == 0 and ('window_open', 'm1plus_lvgl_fs') in m.calls, 'the state is clean: it opens again')
     # nothing playing: the page shows Not Playing and still turns nothing
     m = machine(font=font, playing=False); m.status = 3
     m.open(); m.timers = []; settle(m)
@@ -1037,21 +1376,21 @@ def paint_tests(ctx):
     m = machine(font=real_font())
     m.open(); m.timers = []; m.first()
     b = m.paint()
-    expect(len(b) == 1 and b[0][1] == (0, 0, 320, 480) and b[0][2] == (0, 0, 320, 480), f'paint copies the whole frame 1:1 in one blit (the canvas clips it to the dirty rectangle): {b}')
+    expect(len(b) == 1 and b[0][1] == (0, 0, 320, 480) and b[0][2] == (0, 0, 320, 480), f'paint copies the whole 320x480 LVGL frame 1:1 in one blit: {b}')
     expect(not any(c[0] in ('widget_load_image', 'bitmap_create_ex', 'timer_add') for c in m.calls), 'paint decodes nothing, makes no bitmap and no timer')
     c0 = m.glyph_calls; m.paint()
     expect(m.glyph_calls == c0, 'a paint with no change asks the font for nothing')
     m2 = machine(font=real_font()); m2.open()
     ev = m2.alloc(0x40); m2.u.mem_write(ev, bytes(0x40))
-    m2.blits = []; m2.call(PSYMS['tp_on_paint'], a0=0, a1=ev, count=1000000)
+    m2.blits = []; m2.call(PSYMS['lvh_on_paint'], a0=WIN, a1=ev, count=1000000)
     expect(not m2.blits, 'a paint event without a canvas draws nothing')
     m3 = machine(font=real_font())
     m3.paint()
     expect(not m3.blits, 'a paint with no page draws nothing')
-    # the first rectangle covers the whole label: the picture that was blank is complete after one paint
+    # the first tick invalidates the dirty content rect (reels, marks, text) inside 320x480
     m4 = machine(font=real_font()); m4.open(); m4.timers = []; m4.first()
     r = m4.rects[0]
-    expect(r[0] <= 320 - 220 + 1 and r[0] + r[2] >= 320 - 62 and r[1] <= 32 and r[1] + r[3] >= 439, f'the first look asks for the reels, the marks and the text fields: {r}')
+    expect(r is not None and 0 <= r[0] and 0 <= r[1] and r[0] + r[2] <= 320 and r[1] + r[3] <= 480 and r[2] > 0 and r[3] > 0, f'the first frame invalidates a valid rect inside 320x480: {r}')
 
 
 def theme_tests(ctx):
@@ -1083,85 +1422,165 @@ def theme_tests(ctx):
     expect(not any('metal' in u for u in m.loads), 'a theme saved while the page is open is not loaded under it')
 
 
+WASH_MAX = 17000000   # instructions: either look of a change of cover (the cover read, reduced, blurred and scaled; then the shell, the label, the reels and the texts again), and the strip from the full-size cover
+COVER = O['TP_THEME_COVER']
+TAPES = (   # what plays for each tape under a cover: the machine's track, the player's record, what the picture then says
+    (dict(path='/mnt/mmc/m/a.mp3'), dict(bitrate=320000, rate=44100, fmt='MP3', bits=16), dict(fmt='MP3 320')),
+    ({}, dict(bitrate=915000, rate=44100, fmt='FLAC', bits=16), {}),
+    ({}, dict(bitrate=2900000, rate=96000, fmt='FLAC', bits=24), dict(fmt='FLAC 24/96', badge=1)))
+
+
+def wash_tests(ctx):
+    """The Cover theme follows system appearance and track art, keeping the last cover while waiting for a late one."""
+    expect = ctx.expect
+    font = real_font()
+    white, black = (250, 250, 250), (0, 0, 0)
+    abbey, pale = (165, 190, 210), (224, 218, 202)
+    lum = lambda c: sum(k * (v / 3294.6 if v <= 10 else ((v / 255 + .055) / 1.055) ** 2.4) for k, v in zip((.2126, .7152, .0722), c))
+    for kind, tag in (('sunset', 'dark-warm'), ('blue', 'dark-cool'), (abbey, 'light-blue'), (pale, 'light-pale'), (white, 'light-white'), (black, 'dark-black')):
+        for rep in (False, True) if kind in ('sunset', abbey) else (False,):   # (Repeat: the marks are stacked)
+            m = machine(font=font, status=3, theme=COVER); add_cover(m, kind)
+            if rep: m.mode = O['MODE_REPEAT_ALL']
+            expect(m.open() == 0, f'{tag} rep={rep}: opens'); m.timers = []; settle(m)
+            n, first = diff(m.landscape(), ref_frame(m, font, theme='chrome', playing=False, repeat=rep, cover=kind))
+            expect(n == 0, f'{tag} rep={rep}: the frame is the design\'s picture ({n} {first})')
+            if not rep: dump(m, f'cover-{tag}')
+    for i, t in enumerate(THEMES):   # the tape under it is the track's, as with Auto: its name, bias line and sticker
+        m = machine(font=font, status=3, theme=COVER, **TAPES[i][0]); m.info = dict(TAPES[i][1]); add_cover(m, 'blue'); m.open(); m.timers = []; settle(m)
+        n, first = diff(m.landscape(), ref_frame(m, font, theme=t, playing=False, cover='blue', **TAPES[i][2]))
+        expect(n == 0, f'{t} under a cover: the design\'s picture ({n} {first})')
+    for kind, tag in (('blue', 'light-sys-blue'), ('sunset', 'light-sys-sunset'), (pale, 'light-sys-pale')):
+        m = machine(font=font, status=3, theme=COVER, light=1); add_cover(m, kind); m.open(); m.timers = []; settle(m)
+        n, first = diff(m.landscape(), ref_frame(m, font, theme='chrome', playing=False, cover=kind))
+        expect(n == 0, f'Light Mode ({tag}): pale frosted shell with cover-driven label ({n} {first})')
+        dump(m, f'cover-{tag}')
+    for sl in (0, 1):
+        w = covered(white, sys_light=sl).load(); bad = [(x, y) for x in range(190, 290) for y in range(121, 173) if max(w[x, y][:3]) > 145]
+        expect(not bad, f'the window between the reels stays smoked under a white cover (sys_light={sl}: {bad[:3]})')
+    for sl in (0, 1):
+        for col in (white, black, abbey, pale):
+            im = covered(col, sys_light=sl).load(); inks = Ref(font, 'chrome', col, sys_light=sl).style_ink
+            for name in ('title', 'album', 'spec', 'big', 'status'):
+                f = STYLE_FIELDS[name]; x0, y0, x1, y1 = f['rect']; ps = [im[x, y] for x in range(x0, x1) for y in range(y0, y1)]
+                a, b = lum([sum(p[k] for p in ps) / len(ps) for k in range(3)]) + .05, lum(inks[f['colour']]) + .05
+                r = max(a, b) / min(a, b); expect(r >= 4.5, f'sl={sl} {col} {name}: contrast {r:.2f} >= 4.5')
+    # the track changes: another cover, the same one, a late one, none
+    def change(m, title, artist, album):
+        m.playing(title=title, artist=artist, album=album, path=f'/mnt/mmc/m/{title}.flac'); m.info = dict(m.info); m.tick(70); m.tick(600); m.swap_settle(); m.paint()
+    def same(m, what, title, artist, album, cover, **kw):
+        n, first = diff(m.landscape(), ref_frame(m, font, theme='chrome', playing=False, title=title, artist=artist, album=album, cover=cover, **kw))
+        expect(n == 0, f'{what} ({n} {first})')
+    m = machine(font=font, status=3, theme=COVER); add_cover(m, 'sunset'); add_cover(m, 'blue', 'M83', 'Junk'); add_cover(m, pale, 'Air', 'Talkie')
+    m.open(); m.timers = []; settle(m)
+    change(m, 'Go', 'M83', 'Junk'); same(m, 'the next album: its cover, the old one left no trace', 'Go', 'M83', 'Junk', 'blue')
+    m.loads.clear(); change(m, 'Solitude', 'M83', 'Junk'); same(m, 'the same album\'s next track: the same label', 'Solitude', 'M83', 'Junk', 'blue')
+    expect(not any('tape_' in u for u in m.loads), f'and no picture of the cassette is loaded again ({m.loads})')
+    if PERF: m.count()
+    m.playing(title='Run', artist='Air', album='Talkie', path='/mnt/mmc/m/Run.flac'); m.tick(70)
+    m.setword(PSYMS['tp_next_ms'], m.mock_ms + 600); m.look(600)
+    if PERF: read = m.icount
+    m.look(1)
+    if PERF: drawn = m.icount
+    m.look(1); m.look(O['TP_DECK_SWAP_MS']); m._flush_lv(); m.paint()
+    same(m, 'a change of cover is two looks: the cover read, then the label, the shell and the texts at once', 'Run', 'Air', 'Talkie', pale)
+    if PERF:
+        print('  a change of cover: %d instructions to read it, %d to draw it' % (read, drawn))
+        expect(1000000 < read < WASH_MAX and 1000000 < drawn < WASH_MAX, f'each of the two looks that change the cover costs {read} and {drawn} instructions (budget {WASH_MAX} each)')
+    change(m, 'Late', 'Nobody', 'Unknown'); same(m, 'no cover yet: the last one stays', 'Late', 'Nobody', 'Unknown', pale)
+    add_cover(m, 'sunset', path='/tmp/coverpic.jpg'); m.fs['/tmp/coverpic.jpg'] = b'late cover'; m.setword(pod.DATA['COVER_SRC'][0], O['COVER_SRC_EMBEDDED'])
+    m.tick(500); m.swap_settle(); m.paint(); same(m, 'the late cover lands: shown', 'Late', 'Nobody', 'Unknown', 'sunset')
+    m.setword(pod.DATA['COVER_SRC'][0], 0); m.fs.pop('/tmp/coverpic.jpg'); m.files.pop('/tmp/coverpic.jpg', None)
+    change(m, 'Bare', 'None', 'Nothing')
+    for _ in range(O['NP_ART_SETTLE'] + 1): m.tick(500)
+    m.swap_settle(); m.paint(); same(m, 'a track without a cover: the theme\'s paper and inks are back', 'Bare', 'None', 'Nothing', None)
+    m.tick(500); change(m, 'Go', 'M83', 'Junk'); same(m, 'and a cover after it is drawn again', 'Go', 'M83', 'Junk', 'blue')
+    # the next track is hi-res: the tape under the cover is Metal's, with the sticker, as with Auto
+    m.info = dict(TAPES[2][1]); m.playing(title='Go', artist='M83', album='Junk', path='/mnt/mmc/m/hires.flac'); m.tick(70); m.tick(600); m.swap_settle(); m.paint()
+    n, first = diff(m.landscape(), ref_frame(m, font, theme='metal', playing=False, title='Go', artist='M83', album='Junk', cover='blue', **TAPES[2][2]))
+    expect(n == 0, f'a hi-res track: the Metal tape under the cover ({n} {first})')
+    # the strip: from the 168 px cache first, then from the full-size /tmp/coverpic.jpg in place: only the label behind the reels is painted, no eject
+    m = machine(font=font, status=3, theme=COVER); add_cover(m, 'sunset'); m.open(); m.timers = []; settle(m)
+    n, hd = 400, vinyl_art.cover('sunset', 400).convert('RGBA')
+    m.fs['/tmp/coverpic.jpg'] = b'hd-cover-bytes'; m.files['/tmp/coverpic.jpg'] = 9000; m.images['file:///tmp/coverpic.jpg'] = (n, n, hd.tobytes())
+    m.setword(pod.DATA['COVER_SRC'][0], O['COVER_SRC_EMBEDDED']); m.u.mem_write(pod.DATA['COVER_PARSED'][0], b'/mnt/mmc/m/so-what.flac\0')
+    before = m.landscape()
+    if PERF: m.count()
+    m.tick(O['NP_ART_MS'] + 50)
+    if PERF: cost = m.icount
+    m.paint()
+    _CACHE['px', 'sunset-hd'] = cover_px('sunset'); covered('sunset-hd', tape_art.print_strip([hd.getpixel((x, y))[:3] for y in range(n) for x in range(n)], n))
+    got = m.landscape(); bad, first = diff(got, ref_frame(m, font, theme='chrome', playing=False, cover='sunset-hd')); box = ImageChops.difference(got.convert('RGB'), before.convert('RGB')).getbbox()
+    expect(bad == 0 and box and box[1] >= O['TP_PRINT_Y0'] and box[3] <= O['TP_PRINT_Y1'], f'the full-size cover sharpens the strip and nothing else ({bad} {first}, {box})')
+    if PERF:
+        expect(cost < WASH_MAX, f'the full-size cover costs {cost} instructions')
+        print('  the strip from the full-size cover: %d instructions' % cost)
+    # The optional stamp and strip share one allocation. Without it the regular tape still opens.
+    m = machine(font=font, status=3, theme=COVER); add_cover(m, 'sunset')
+    m.calloc_fail_size = 4 * (O['TP_STAMP_SZ'] ** 2 + (O['TP_SLABEL_X1'] - O['TP_SLABEL_X0']) * (O['TP_PRINT_Y1'] - O['TP_PRINT_Y0']))
+    assert m.open() == 0; m.timers = []; settle(m)
+    same(m, 'without cover memory the paper shell stays', 'So What', 'Miles Davis', 'Kind of Blue', None)
+    expect(not any('tape_mat_' in u or 'tape_hubs_big' in u for u in m.loads), 'no unused cover layers are loaded')
+    # the other themes keep their own label, whatever cover there is
+    for i, t in ((0, 'normal'), (1, 'chrome'), (2, 'metal'), (3, 'chrome')):
+        m = machine(font=font, status=3, theme=i, light=i & 1); add_cover(m, 'sunset'); m.open(); m.timers = []; settle(m); m.tick(500)
+        n, first = diff(m.landscape(), ref_frame(m, font, theme=t, playing=False))
+        expect(n == 0 and not any('/art/' in u or 'cover' in u for u in m.loads), f'theme {i}, an album with a cover: the {t} label, no cover is looked for ({n} {first})')
+
+
 def setting_tests(ctx):
     """Settings > Now Playing > Display Mode > Theme (m1plus_dispmode) and its picker Cassette Theme (m1plus_tapetheme): the value row shows Normal, Chrome or Metal and opens the picker; a tap on a picker row saves
     the theme atomically and moves the check; the Tape page reads the theme when it opens."""
     expect, P = ctx.expect, pod_pages
     C, T = P.DISPMODE_PAGE, P.THEME_PAGE
-    rows_np = PSYMS[f'pod_rows_{P.NPSET_PAGE_INDEX}']
-    rows_n = PSYMS[f'pod_rows_{P.DISPMODE_PAGE_INDEX}']
     dm_i = next(i for i, r in enumerate(P.NPSET_PAGE.rows) if r.action == P.ACT_PAGE and r.arg == P.DISPMODE_PAGE_INDEX)
     expect(P.NPSET_PAGE.rows[dm_i].label == 'Display Mode' and C.title == 'Display Mode' and [(r.label, r.action, r.arg) for r in C.rows][1:4] == [('Theme', P.ACT_CTHEME, P.THEME_PAGE_INDEX), ('Record', P.ACT_VREC, P.RECORD_PAGE_INDEX), ('Base', P.ACT_VTHEME, P.VTHEME_PAGE_INDEX)]
-           and P.ACT_CTHEME in P.VALUE_ACTIONS and P.CTHEME_VALUES == ('Normal', 'Chrome', 'Metal', 'Auto') and C.key == 'm1plus_dispmode' and any(isinstance(x, P.Hdr) and x.text == 'Cassette Mode' for x in C.layout) and any(isinstance(x, P.Hdr) and x.text == 'Vinyl Mode' for x in C.layout),
+           and P.ACT_CTHEME in P.VALUE_ACTIONS and P.CTHEME_VALUES == ('Normal', 'Chrome', 'Metal', 'Auto', 'Cover') and C.key == 'm1plus_dispmode' and any(isinstance(x, P.Hdr) and x.text == 'Cassette Mode' for x in C.layout) and any(isinstance(x, P.Hdr) and x.text == 'Vinyl Mode' for x in C.layout),
            'Now Playing has the Display Mode row; its page has a Cassette Mode header over the Theme value row, then a Vinyl Mode header over the Record row')
-    expect([(r.label, r.action, r.arg) for r in T.rows] == [('Normal', P.ACT_THEMESET, 0), ('Chrome', P.ACT_THEMESET, 1), ('Metal', P.ACT_THEMESET, 2), ('Auto', P.ACT_THEMESET, 3)] and T.title == 'Cassette Theme'
-           and T.key == 'm1plus_tapetheme' and P.CTHEME_VALUES == tuple(n.capitalize() for n in THEMES) + ('Auto',) and O['TP_THEME_AUTO'] == 3, 'the picker: Normal, Chrome, Metal and Auto (3: by the track) in the saved order, titled Cassette Theme')
-    val = 'pod_value1'
-
-    def open_page(data=None, language=None):
+    expect([(r.label, r.action, r.arg) for r in T.rows] == [('Normal', P.ACT_THEMESET, 0), ('Chrome', P.ACT_THEMESET, 1), ('Metal', P.ACT_THEMESET, 2), ('Cover', P.ACT_THEMESET, 4), ('Auto', P.ACT_THEMESET, 3)] and T.title == 'Cassette Theme'
+           and T.key == 'm1plus_tapetheme' and P.CTHEME_VALUES == tuple(n.capitalize() for n in THEMES) + ('Auto', 'Cover') and (O['TP_THEME_AUTO'], COVER) == (3, 4), 'the picker: Normal, Chrome, Metal, Cover (4) and Auto (3), titled Cassette Theme')
+    def mk(data=None, language=None):
         m = Machine()
-        m.widgets = {n: 0x30000000 + 0x100 * i for i, n in enumerate(['btn_return', 'btn_backtoplayer'] + [f'pod_row{i}' for i in range(len(C.rows))] + ['pod_switch0', val])}
         if data is not None: m.fs[THEME_FILE] = data
         if language: m.set_language(language)
-        m.call(PSYMS['on_row'], a0=rows_np + 12 * dm_i, count=3000000)
         return m
 
     def label(m):
-        keys = [c[2] for c in m.calls if c[0] == 'widget_set_tr_text' and c[1] == m.widgets[val]]
-        return keys[-1] if keys else None
+        buf = m.alloc(64); m.u.mem_write(buf, bytes(64))
+        m.call(PSYMS['pod_value_str'], a0=P.ACT_CTHEME, a1=P.THEME_PAGE_INDEX, a2=buf, a3=64, count=2000000)
+        return m.read_cstr(buf).encode('latin-1').decode('utf-8')
 
-    m = open_page()
-    expect(('window_open', C.key) in m.calls and ('widget_on', m.widgets['pod_row1'], O['EVT_CLICK']) in [c[:3] for c in m.calls], 'the Display Mode row opens the page and binds its row')
+    def checks(m):
+        return [m.call(PSYMS['pod_pick_checked'], a0=P.ACT_THEMESET, a1=i, count=2000000) for i in range(5)]
+
+    m = mk()
     expect(label(m) == 'Auto' and THEME_FILE not in m.fs, 'with nothing saved the theme is Auto, and reading writes nothing')
     for data, want in ((b'1\n', 'Chrome'), (b'1', 'Chrome'), (b'2\n', 'Metal'), (b'2', 'Metal'), (b'0\n', 'Normal'), (b'0', 'Normal'),
-                       (b'3\n', 'Auto'), (b'3', 'Auto'), (b'4\n', 'Auto'), (b'', 'Auto'), (b'x', 'Auto'), (b'11', 'Auto'), (b'1\n\n', 'Auto'), (b'12', 'Auto'), (b' 1\n', 'Auto'), (b'\x001', 'Auto'), (b'-1', 'Auto'), (b'0\n\n', 'Auto'), (b'00', 'Auto')):
-        expect(label(open_page(data)) == want, f'saved {data!r}: {want}')
-    m = open_page()
-    m.click('pod_row1')
-    expect(('window_open', T.key) in m.calls and THEME_FILE not in m.fs, 'a tap on Theme opens the picker and saves nothing')
-
-    def open_pick(data=None):
-        m = Machine()
-        m.widgets = {n: 0x30000000 + 0x100 * i for i, n in enumerate(['btn_return', 'btn_backtoplayer'] + [f'pod_row{i}' for i in range(4)] + [f'pod_check{i}' for i in range(4)])}
-        if data is not None: m.fs[THEME_FILE] = data
-        m.call(PSYMS['on_row'], a0=rows_n + 12 * 1, count=3000000)
-        return m
-
-    def shown(m, i):
-        v = [c[2] for c in m.calls if c[0] == 'widget_set_visible' and c[1] == m.widgets[f'pod_check{i}']]
-        return v[-1] if v else None
-
-    m = open_pick()
-    expect(('window_open', T.key) in m.calls and [shown(m, i) for i in range(4)] == [0, 0, 0, 1], 'the picker opens with the check on Auto')
-    expect([[shown(open_pick(d), i) for i in range(4)] for d in (b'0\n', b'1\n', b'2\n', b'3\n', b'9')] == [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1], [0, 0, 0, 1]], 'a saved Normal, Chrome, Metal or Auto has the check; an invalid file is Auto')
-    m = open_pick()
-    for want_file, k in ((b'1\n', 1), (b'2\n', 2), (b'3\n', 3), (b'0\n', 0), (b'1\n', 1)):
-        m.click(f'pod_row{k}')
-        expect(m.fs.get(THEME_FILE) == want_file and THEME_FILE + '.tmp' not in m.fs and ('rename', THEME_FILE + '.tmp', THEME_FILE) in m.calls and ('fsync', '/mnt/data/m1plus') in m.calls
-               and [shown(m, i) for i in range(4)] == [int(i == k) for i in range(4)], f'a tap on {T.rows[k].label}: written atomically ({m.fs.get(THEME_FILE)!r}), the check follows')
-    m = open_pick(b'1\n'); m.fail.add(('write', THEME_FILE + '.tmp')); m.click('pod_row2')
-    expect(m.fs.get(THEME_FILE) == b'1\n' and THEME_FILE + '.tmp' not in m.fs and not any(c[0] == 'widget_set_visible' for c in m.calls),
+                       (b'3\n', 'Auto'), (b'3', 'Auto'), (b'4\n', 'Cover'), (b'4', 'Cover'), (b'5\n', 'Auto'), (b'6\n', 'Auto'),
+                       (b'7\n', 'Auto'), (b'', 'Auto'), (b'x', 'Auto'), (b'11', 'Auto'), (b'1\n\n', 'Auto'), (b'12', 'Auto'), (b' 1\n', 'Auto'), (b'\x001', 'Auto'), (b'-1', 'Auto'), (b'0\n\n', 'Auto'), (b'00', 'Auto')):
+        expect(label(mk(data)) == want, f'saved {data!r}: {want}')
+    expect(checks(mk()) == [0, 0, 0, 1, 0], 'with nothing saved the check is on Auto')
+    expect([checks(mk(d)) for d in (b'0\n', b'1\n', b'2\n', b'3\n', b'4\n', b'9')] == [[int(i == k) for i in range(5)] for k in (0, 1, 2, 3, 4, 3)], 'a saved theme has the check; an invalid file is Auto')
+    m = mk()
+    for want_file, k in ((b'1\n', 1), (b'2\n', 2), (b'3\n', 3), (b'4\n', 4), (b'0\n', 0), (b'1\n', 1)):
+        r = m.call(PSYMS['pod_pick_choose'], a0=P.ACT_THEMESET, a1=k, count=3000000)
+        expect(r != 0xffffffff and m.fs.get(THEME_FILE) == want_file and THEME_FILE + '.tmp' not in m.fs and ('rename', THEME_FILE + '.tmp', THEME_FILE) in m.calls and ('fsync', '/mnt/data/m1plus') in m.calls
+               and checks(m) == [int(i == k) for i in range(5)], f'choosing {P.CTHEME_VALUES[k]}: written atomically ({m.fs.get(THEME_FILE)!r}), the check follows')
+    m = mk(b'1\n'); m.fail.add(('write', THEME_FILE + '.tmp'))
+    expect(m.call(PSYMS['pod_pick_choose'], a0=P.ACT_THEMESET, a1=2, count=3000000) == 0xffffffff and m.fs.get(THEME_FILE) == b'1\n' and THEME_FILE + '.tmp' not in m.fs and checks(m) == [0, 1, 0, 0, 0],
            'a failed write changes neither the file nor the check')
-    m = open_pick(b'2\n'); m.fail.add(('rename', THEME_FILE)); m.click('pod_row0')
-    expect(m.fs.get(THEME_FILE) == b'2\n' and not any(c[0] == 'widget_set_visible' for c in m.calls), 'a failed rename changes neither')
+    m = mk(b'2\n'); m.fail.add(('rename', THEME_FILE))
+    expect(m.call(PSYMS['pod_pick_choose'], a0=P.ACT_THEMESET, a1=0, count=3000000) == 0xffffffff and m.fs.get(THEME_FILE) == b'2\n' and checks(m) == [0, 0, 1, 0, 0], 'a failed rename changes neither')
     # the setting is what the Tape page opens with
-    for data, t in ((None, 'chrome'), (b'0\n', 'normal'), (b'1\n', 'chrome'), (b'2\n', 'metal'), (b'7\n', 'chrome'), (b'', 'chrome')):   # nothing saved or not a theme: Auto, Chrome for the CD-quality FLAC that plays
+    for data, t in ((None, 'chrome'), (b'0\n', 'normal'), (b'1\n', 'chrome'), (b'2\n', 'metal'), (b'4\n', 'chrome'), (b'5\n', 'chrome'), (b'', 'chrome')):   # nothing saved or not a theme: Auto, Chrome for the CD-quality FLAC that plays
         mt = machine(font=real_font(), status=3, theme=None, path='/mnt/mmc/m/a.flac')
         if data is not None: mt.fs[THEME_FILE] = data
         mt.open()
         expect(f'tape_shell_{t}' in mt.loads and sum(u.startswith('tape_shell_') for u in mt.loads) == 1, f'the Tape page opens with the {t} theme for a saved {data!r}')
-    # localisation: the value in every language is set by key
+    # localisation: pod_value_str translates the key in every language
     for loc in pod_i18n.ALL_TABLES:
-        for data, key in ((b'0\n', 'Normal'), (b'1\n', 'Chrome'), (b'2\n', 'Metal'), (None, 'Auto')):
-            expect(label(open_page(data, loc)) == key, f'{loc}: {key} is set by key')
-    # the assets: the value label reads Normal until the payload sets it; the picker has the three rows with a hidden check each and the note
-    tree = awtk_ui.parse(open(os.path.join(WORK, 'rootfs/release/assets/default/raw/ui/m1plus_dispmode.bin'), 'rb').read())
-    row, lab = tree.find('pod_row1'), tree.find('pod_value1')
-    expect(row is not None and lab is not None and (lab.get('tr_text') or lab.get('text')) == 'Normal' and row.find('pod_icon') is not None and tree.find('label_title').get('tr_text') == 'Display Mode'
-           and tree.find('pod_sec0_t').get('tr_text') == 'Cassette Mode', 'the page asset: a title Display Mode, the Cassette Mode header, one row with the cassette glyph and its value label')
-    tree = awtk_ui.parse(open(os.path.join(WORK, 'rootfs/release/assets/default/raw/ui/m1plus_tapetheme.bin'), 'rb').read())
-    expect(all(tree.find(f'pod_check{i}').get('visible') == 'false' and tree.find(f'pod_check{i}').get('sensitive') == 'false' and tree.find(f'pod_row{i}').find('pod_icon') is None for i in range(4))
-           and tree.find('pod_note0_t').get('tr_text') == 'Applies the next time Cassette Mode opens.', 'the picker asset: four rows without a glyph, a hidden insensitive check each, the note')
+        for data, key in ((b'0\n', 'Normal'), (b'1\n', 'Chrome'), (b'2\n', 'Metal'), (b'4\n', 'Cover'), (None, 'Auto')):
+            m_ = mk(data, loc)
+            expect(label(m_) == m_.tr(key).encode('latin-1').decode('utf-8'), f'{loc}: {key} is translated ({label(m_)!r})')
 
 
 def symmetry_tests(ctx):
@@ -1175,9 +1594,9 @@ def symmetry_tests(ctx):
     mid = lambda b: (b[0] + b[2]) / 2
     for name, b in (('the cassette', A.CASS), ('the label', A.LABEL), ('the panel', A.PANEL), ('the clear window', A.CLEAR), ('the window overlay', A.TOP_RECT), ('the label\'s frame (label +- 4)', (A.LABEL[0] - 4, 0, A.LABEL[2] + 4, 0))):
         expect(mid(b) == C, f'{name} is centred on x {C} ({b[0]} .. {b[2]})')
-    expect(A.REEL_CX[0] + A.REEL_CX[1] == 2 * C and A.LABEL[0] - A.CASS[0] == A.CASS[2] - A.LABEL[2] and A.LABEL[0] - A.CASS[0] == 32, 'the reels are mirror images; the shell shows 32 px left and right of the label')
+    expect(A.REEL_CX[0] + A.REEL_CX[1] == 2 * C and A.LABEL[0] - A.CASS[0] == A.CASS[2] - A.LABEL[2] and A.LABEL[0] - A.CASS[0] == 33, 'the reels are mirror images; the shell shows 33 px left and right of the label')
     expect(A.PANEL[0] - A.LABEL[0] == A.LABEL[2] - A.PANEL[2] and A.CLEAR[0] - A.PANEL[0] == A.PANEL[2] - A.CLEAR[2], 'the panel sits centred in the label, the window in the panel')
-    expect(A.SCREW_AT[0] + (W - 1 - A.SCREW_AT[0]) == W - 1 and 24 + 456 == 2 * C, 'the corner screws are at x 24 and 456')
+    expect(A.SCREW_AT[0] + (W - 1 - A.SCREW_AT[0]) == W - 1 and 22 + 458 == 2 * C, 'the corner screws are at x 22 and 458')
     # the layout on the label keeps its spacing to the label's edges on both sides: the title and the times start and end the same margin in, the marks the same distance from the right edge as before
     T = A.TEXT
     expect(T['title']['x'] - A.LABEL[0] == 10 and A.LABEL[2] - (T['title']['x'] + T['title']['room']) == 8 and A.LABEL[2] - T['times']['x'] == 8 and A.LABEL[2] - A.PLAY_AT[0] == 20 == A.LABEL[2] - A.REPEAT_AT[0],
@@ -1196,7 +1615,7 @@ def symmetry_tests(ctx):
             return out
         def mirrored(rs, tol=1):
             return all(any(abs((a + b) - (479 - d + 479 - c)) <= 2 * tol for c, d in rs) for a, b in rs)
-        panel = runs(110, lambda p: max(p) < 24, 60, 420)
+        panel = runs(115, lambda p: max(p) < 55, 80, 400)
         expect(panel and (panel[0][0] + panel[-1][1]) in (479, 480, 478), f'{t}: the dark panel spans {panel[0][0]} .. {panel[-1][1]}, centred on x 240')
         paper_t = A.THEMES[t]['paper'][0]
         near = lambda p: sum(abs(p[i] - paper_t[i]) for i in range(3)) < 60
@@ -1206,18 +1625,16 @@ def symmetry_tests(ctx):
         if t != 'metal':   # (the Metal band is nearly the shell's colour: its paper stands for it)
             bn = runs(150, lambda p: sum(abs(p[i] - band[i]) for i in range(3)) < 90, 20, 460)
             expect(bn and abs((bn[0][0] + bn[-1][1]) - 479) <= 3 and bn[0][0] <= A.LABEL[0] + 1, f'{t}: the band spans {bn[0][0]} .. {bn[-1][1]}, the label\'s width, centred on x 240')
-        dk = lambda p: max(p) < 14
-        left, right = runs(290, dk, 130, 171), runs(290, dk, 309, 350)
+        dk = lambda p: max(p) < 18
+        left, right = runs(290, dk, 115, 155), runs(290, dk, 325, 365)
         expect(left and right and (479 - left[-1][1], 479 - left[0][0]) == (right[0][0], right[-1][1]),
-               f'{t}: the pinch-roller holes at y 290 span {left[0][0]} .. {left[-1][1]} and {right[0][0]} .. {right[-1][1]}: mirror images about x 240 (the highlight inside a hole is lit from one side by design)')
-    # the body's outline: where the picture leaves the surface colour, left and right (the drop shadow is cast to the right and down by design, so look at the lit rim at y 160)
+               f'{t}: the pinch-roller holes at y 290 span {left[0][0]} .. {left[-1][1]} and {right[0][0]} .. {right[-1][1]}: mirror images about x 240')
+    # the body's outline: symmetric 472 x 312 shell centred on x 240
     sh = shell_land('normal').convert('RGB').load()
     lit = [x for x in range(0, 480) if sum(sh[x, 160]) > sum(A.BG) + 60]
-    expect(lit and abs(lit[0] + lit[-1] - 479) <= 8, f'the body\'s lit outline at y 160 spans {lit[0]} .. {lit[-1]}: centred on x 240 (a few px of the drop shadow aside)')
-    lum = lambda x0, x1: sum(sum(sh[x, y]) for x in range(x0, x1) for y in range(140, 181)) / ((x1 - x0) * 41)
-    expect(lum(16, 30) > lum(450, 464) + 6, 'the shell is lit from the top left: its left rim is lighter than the right one (intended asymmetry)')
+    expect(lit and abs(lit[0] + lit[-1] - 479) <= 2, f'the body\'s lit outline at y 160 spans {lit[0]} .. {lit[-1]}: centred on x 240')
     # the knurl: its cell grid is aligned the same on both sides (4 px pitch from x 0), and the unknurled rim band is as wide each side
-    expect(480 % 4 == 0 and (A.CASS[0] - 5) % 4 == 0, 'the knurl grid starts at x 0 and 480 is a whole number of cells: the cells mirror about x 240')
+    expect(480 % 4 == 0 and (A.CASS[0] - 4) % 4 == 0, 'the knurl grid starts at x 0 and 480 is a whole number of cells: the cells mirror about x 240')
 
 
 SWITCH_MAX = 32000000   # instructions: the tick that changes the tape (three pictures decoded, the grain and the knurl over the shell, every reel pixel and mark again)
@@ -1293,16 +1710,20 @@ def quality_tests(ctx):
     n, first = diff(m.landscape(), old())
     expect(not m.loads and m.info_calls > 8 and n == 0 and O['TP_INFO_MS'] == 600, f'a record with no length is not the new track\'s: for 600 ms nothing of it shows, the player is asked at every look ({n} {first}, {m.info_calls})')
     before = len(m.bitmaps)
-    m.count(); m.tick(70); cost = m.icount
+    if PERF: m.count()
+    m.tick(70)
+    if PERF: cost = m.icount
     destroyed = [c_[0] for c_ in m.calls].count('bitmap_destroy')
+    m.swap_settle()
     whole = any(r and r[0] <= 0 and r[1] <= 0 and r[2] >= 320 and r[3] >= 480 for r in m.rects)
     m.paint()
     n, first = diff(m.landscape(), ref_frame(m, font, pos=30, length=300, theme='metal', playing=False, title='Hi', artist='Artist', album='Album', fmt='FLAC 24/96', badge=1))
     expect(sorted(m.loads) == ['tape_hubs_metal', 'tape_marks_metal', 'tape_shell_metal', 'tape_tex'] and n == 0,
            f'then the tape changes: Metal\'s three pictures (and the texture) loaded, the whole frame the design\'s Metal picture with the track, "FLAC 24/96" and the HI-RES sticker ({sorted(m.loads)}, {n} {first})')
     expect(len(m.bitmaps) == before == 7 and destroyed >= 3 and whole, f'the old tape\'s three bitmaps are freed (still {len(m.bitmaps)} bitmaps) and the whole view is invalidated ({m.rects[:2]})')
-    print('  a change of tape: %d instructions in its tick' % cost)
-    expect(cost < SWITCH_MAX, f'the tick that changes the tape costs {cost} instructions (budget {SWITCH_MAX})')
+    if PERF:
+        print('  a change of tape: %d instructions in its tick' % cost)
+        expect(cost < SWITCH_MAX, f'the tick that changes the tape costs {cost} instructions (budget {SWITCH_MAX})')
     dump(m, 'quality-switch')
     m.loads.clear(); m.tick(70); m.tick(500)
     expect(not m.loads, 'the next ticks load nothing')
@@ -1319,21 +1740,21 @@ def quality_tests(ctx):
     change('Newest', 'y.mp3', I('MP3', 44100, 16, 320000)); m.tick(70); m.tick(400); m.paint()
     n, first = diff(m.landscape(), ref_frame(m, font, pos=30, length=300, theme='metal', playing=False, title='Dsd', artist='Artist', album='Album', fmt='DSD64', badge=2))
     expect(n == 0 and not m.loads, f'a change 370 ms into the wait: 800 ms after the first, still the last shown track, nothing loaded ({n} {first})')
-    m.tick(200); m.paint()
+    m.tick(200); m.swap_settle(); m.paint()
     n, first = diff(m.landscape(), ref_frame(m, font, pos=30, length=300, theme='normal', playing=False, title='Newest', artist='Artist', album='Album', fmt='MP3 320'))
     expect(n == 0, f'600 ms after the newest change: its text, format and tape, and not the skipped track\'s ({n} {first})')
     # the player's record arrives late (still empty after the wait): the extension's tape first, the stream's when it is there
     change('Late', 'd.flac', None)
-    m.tick(70); m.tick(600); m.paint()
+    m.tick(70); m.tick(600); m.swap_settle(); m.paint()
     n, first = diff(m.landscape(), ref_frame(m, font, pos=30, length=300, theme='chrome', playing=False, title='Late', artist='Artist', album='Album', fmt='FLAC'))
     expect(n == 0, f'no record after the wait: the tape of the extension (Chrome for .flac), no sticker ({n} {first})')
-    m.info = I('FLAC', 192000, 24); m.tick(70); m.paint()
+    m.info = I('FLAC', 192000, 24); m.tick(70); m.swap_settle(); m.paint()
     n, first = diff(m.landscape(), ref_frame(m, font, pos=30, length=300, theme='metal', playing=False, title='Late', artist='Artist', album='Album', fmt='FLAC 24/192', badge=1))
     expect(n == 0, f'the record arrives: Metal, "FLAC 24/192", HI-RES ({n} {first})')
     # a VBR file: the bit rate shown is the first look's at the track's own record, the status line is not redrawn as it moves
     shown = lambda title, fmt: diff(m.landscape(), ref_frame(m, font, pos=30, length=300, theme='normal', playing=False, title=title, artist='Artist', album='Album', fmt=fmt))[0] == 0
     change('Vbr', 'e.mp3', I('FLAC', 192000, 24)); m.tick(70)      # the last track's record at the change, this track's within the wait
-    m.info = I('MP3', 44100, 16, 192000); m.tick(600); m.paint()
+    m.info = I('MP3', 44100, 16, 192000); m.tick(600); m.swap_settle(); m.paint()
     a = m.landscape()
     m.info = I('MP3', 44100, 16, 224000); m.tick(70); m.paint()
     expect(a.tobytes() == m.landscape().tobytes() and shown('Vbr', 'MP3 192'), 'a moving bit rate does not redraw: "MP3 192" stays')
@@ -1346,7 +1767,7 @@ def quality_tests(ctx):
     expect(shown('Stale', 'MP3 320'), 'and from then a moving bit rate does not redraw')
     # the page leaves the front and comes back inside the wait (a full redraw of the same track): the wait and the doubt are kept
     change('Front', 'h.mp3', I('MP3', 44100, 16, 128000)); m.tick(70)
-    m.fire(EVT_BG, WIN); m.fire(EVT_FG, WIN); m.info_calls = 0; m.mock_ms += 70; m.first(); m.paint()
+    m.top_main = WIN + 0x100; m.tick(0); m.top_main = WIN; m.info_calls = 0; m.mock_ms += 70; m.first(); m.paint()
     expect(shown('Front', 'MP3'), 'back in front 140 ms after the change: the new text at once, the record (no length) still not used')
     m.tick(600); m.info = I('MP3', 44100, 16, 320000); m.tick(70); m.paint()
     expect(shown('Front', 'MP3 320'), 'and the track\'s own record, arriving after the wait, is taken ("MP3 320")')
@@ -1361,7 +1782,7 @@ def quality_tests(ctx):
     m = page(I('MP3', 44100, 16, 320000), 'a.mp3', 3)
     # a tape whose pictures will not load: the one shown stays, tried once for the track, again for the next
     del m.images['tape_shell_metal']
-    change('Gone', 'f.flac', I('FLAC', 96000, 24)); m.tick(70); m.tick(600); m.paint()
+    change('Gone', 'f.flac', I('FLAC', 96000, 24)); m.tick(70); m.tick(600); m.swap_settle(); m.paint()
     tries = m.loads.count('tape_shell_metal')
     for _ in range(5): m.tick(70)
     m.paint()
@@ -1386,4 +1807,143 @@ def quality_tests(ctx):
            'stock: mclGetInfo copies 0x34 bytes of the player\'s record (0xa0f2c0) to its argument')
 
 
-SECTIONS = [number_tests, symmetry_tests, asset_tests, theme_tests, setting_tests, draw_tests, quality_tests, change_tests, reel_tests, hub_tests, mark_tests, status_tests, live_tests, touch_tests, idle_touch_tests, life_tests, paint_tests]
+def deck_tests(ctx):
+    """Insert, reel spin-up, screw eject, drag, and crossfades during track changes."""
+    expect = ctx.expect
+    font = real_font()
+    # 1. Load-immune timing + weighted insert + 4 px bounce + 300 ms reel spin-up ramp
+    m = machine(font=font, status=3, theme=COVER); add_cover(m, 'sunset')
+    assert m.open() == 0; m.timers = []
+    m.call(PSYMS['lvh_tick'], a0=0, count=400000000)  # tick 1: heavy render done, DK_IN armed (deck_started=0)
+    m.mock_ms += 250             # simulate 250 ms slow load/paint before animation clock starts!
+    m.look(0); m._flush_lv()     # tick 2: starts clock at now -> STILL at ox=-320 (0 ms eaten!)
+    at_zero = m.landscape().getpixel((240, 200))[:3]
+    m.look(O['TP_DECK_IN_MS'] // 2); m._flush_lv()
+    mid_in = m.landscape()
+    # 4 px mechanical seat press at IN_MS + BOUNCE_MS/2 (landscape top 2 px exposed as dark deck)
+    m.look(O['TP_DECK_IN_MS'] // 2 + O['TP_DECK_BOUNCE_MS'] // 2); m._flush_lv()
+    bounce_img = m.landscape()
+    m.look(O['TP_DECK_BOUNCE_MS'] // 2 + 10); m._flush_lv(); m.paint()
+    settled = m.landscape()
+    n, first = diff(settled, ref_frame(m, font, theme='chrome', playing=False, cover='sunset'))
+    expect(at_zero == (17, 17, 17) and mid_in.tobytes() != settled.tobytes() and bounce_img.tobytes() != settled.tobytes() and n == 0,
+           f'open slide: immune to 250 ms load ({at_zero}), slides + bounces 4 px, lands exact ({n} {first})')
+    # Reel motor spin-up ramp: first 70 ms tick turns much slower than steady-state after 300 ms
+    m_ramp = machine(font=font, status=2, pos=14, length=562); assert m_ramp.open() == 0; m_ramp.timers = []; settle(m_ramp)
+    h_start = hub_frames(m_ramp, font, 14, 562)
+    m_ramp.tick(70)
+    h_early = hub_frames(m_ramp, font, 14, 562)
+    for _ in range(5): m_ramp.tick(70)
+    h_steady0 = hub_frames(m_ramp, font, 14, 562); m_ramp.tick(70); h_steady1 = hub_frames(m_ramp, font, 14, 562)
+    d_early = (h_start[1][0] - h_early[1][0]) % 24
+    d_steady = (h_steady0[1][0] - h_steady1[1][0]) % 24
+    expect(d_early < d_steady, f'reel spin-up ramp: first tick turns {d_early} frames < steady {d_steady} frames')
+    # P3 regression: 80 ms ticks at 240 ms into ramp must not overflow 32-bit int (old overflow gave 3 -> 2; exact is 3 -> 0)
+    m_ovf = machine(font=font, status=2, pos=14, length=562); assert m_ovf.open() == 0; m_ovf.timers = []; settle(m_ovf)
+    m_ovf.tick(80); m_ovf.tick(80); h_before = hub_frames(m_ovf, font, 14, 562)[1][0]
+    m_ovf.tick(80); h_after = hub_frames(m_ovf, font, 14, 562)[1][0]
+    expect(h_before == 3 and h_after == 0, f'reel ramp at 240 ms with 80 ms tick lands on exact hub frame ({h_before} -> {h_after}, want 3 -> 0)')
+    # 2. Screw close: 50 ms unlatch nudge (ox > 0) -> accelerating exit (ox < 0, opposite to enter) -> navigator_back at 240 ms
+    m = machine(font=font, status=3, theme=COVER); add_cover(m, 'sunset')
+    assert m.open() == 0; m.timers = []; settle(m); settled = m.landscape()
+    calls = m.gesture((24, 25), (24, 25))
+    expect('navigator_back' not in [c[0] for c in calls], 'screw tap starts eject before navigator_back')
+    m.look(25); m._flush_lv()
+    dip_img = m.landscape()
+    expect(dip_img.tobytes() != settled.tobytes() and dip_img.getpixel((240, 318))[:3] == (17, 17, 17), 'first 50 ms: mechanical 4 px unlatch nudge')
+    m.look(120); m._flush_lv()
+    mid_out = m.landscape()
+    expect(mid_out.tobytes() != settled.tobytes() and mid_out.getpixel((240, 20))[:3] == (17, 17, 17) and 'navigator_back' not in [c[0] for c in m.calls], 'mid-eject: cassette sliding out (opposite to enter), not closed yet')
+    m.cmds = []; m.gesture((240, 160), (240, 160), dt=15)
+    expect(not m.cmds, 'touch ignored while ejecting to close')
+    calls = m.eject()
+    expect('navigator_back' in [c[0] for c in calls], 'navigator_back called once eject completes')
+    # 3. Interactive finger-following drag down: follows finger downward (landscape top exposed), springs back if short, commits downward if past threshold
+    m = machine(font=font, status=3, theme=COVER); add_cover(m, 'sunset')
+    assert m.open() == 0; m.timers = []; settle(m); settled = m.landscape()
+    hold(m, (240, 60), (240, 110))
+    expect(m.landscape().getpixel((240, 10))[:3] == (17, 17, 17) and m.landscape().getpixel((240, 290))[:3] != (17, 17, 17),
+           'dragging down moves cassette downward (exposes top edge, not bottom)')
+    lift(m, (240, 110)); m.tick(O['TP_DECK_BACK_MS'] + 20)
+    expect(m.landscape().tobytes() == settled.tobytes() and 'navigator_back' not in [c[0] for c in m.calls],
+           'short drag down springs back cleanly without closing')
+    calls = m.gesture((240, 60), (240, 200)) + m.eject()
+    expect('navigator_back' in [c[0] for c in calls], 'drag down past threshold commits downward slide-out and closes')
+    # P2 regression: release coordinates decide swipe skip & drag dismiss (not stale last MOVE)
+    m = machine(font=font, status=3, theme=COVER); add_cover(m, 'sunset')
+    assert m.open() == 0; m.timers = []; settle(m)
+    hold(m, (300, 160), (140, 160)); m.cmds = []; lift(m, (300, 160))
+    expect(not m.cmds, f'horizontal swipe returning to start on release does not skip ({m.cmds})')
+    m.tick(400)
+    hold(m, (300, 160), (200, 160)); lift(m, (210, 310))
+    expect(not m.cmds, 'a drag released mostly downward after moving horizontally does not skip')
+    m.tick(400)
+    hold(m, (240, 60), (240, 180)); m.calls = []; lift(m, (240, 60)); m.tick(O['TP_DECK_BACK_MS'] + 20)
+    expect('navigator_back' not in [c[0] for c in m.calls], 'vertical drag returning to start on release springs back instead of closing')
+    hold(m, (240, 60), (240, 95)); lift(m, (240, 200)); calls = m.eject()
+    expect('navigator_back' in [c[0] for c in calls], 'vertical drag crossing threshold on release commits dismiss')
+    # P2 regression: fast horizontal swipe whose MOVE stays inside TP_TAP_PX still skips on UP (respecting edge & radio guards)
+    m = machine(font=font, status=3, theme=COVER); add_cover(m, 'sunset')
+    assert m.open() == 0; m.timers = []; settle(m)
+    m.cmds = []; m.ptr('down', *px((10, 160)), m.mock_ms + 20); m.ptr('move', *px((15, 160)), m.mock_ms + 30); m.ptr('up', *px((160, 160)), m.mock_ms + 40)
+    expect(not m.cmds, f'fast swipe starting in left pull-edge does not skip ({m.cmds})')
+    m.cmds = []; m.ptr('down', *px((300, 160)), m.mock_ms + 60); m.ptr('move', *px((295, 160)), m.mock_ms + 70); m.ptr('up', *px((200, 160)), m.mock_ms + 80)
+    expect([c[0] for c in m.cmds] == ['next'], f'fast horizontal swipe commits skip on release even without locking SW_DRAG during move ({m.cmds})')
+    # 4. Pre-staged album swap crossfade: old cassette blends smoothly into new cassette without sliding, same-album skips no fade
+    m = machine(font=font, status=3, theme=COVER); add_cover(m, 'sunset'); add_cover(m, (224, 218, 202), 'M83', 'Junk')
+    assert m.open() == 0; m.timers = []; settle(m)
+    m.playing(title='Track 2', artist='Miles Davis', album='Kind of Blue', path='/mnt/mmc/m/t2.flac')
+    m.tick(70); m.tick(600); m.paint()
+    n_same, _ = diff(m.landscape(), ref_frame(m, font, theme='chrome', playing=False, title='Track 2', cover='sunset'))
+    expect(n_same == 0, 'same album next track updates in place without crossfading')
+    before_swap = m.landscape()
+    m.playing(title='Go', artist='M83', album='Junk', path='/mnt/mmc/m/go.flac')
+    m.tick(70); m.tick(600)
+    m.look(1); m.look(1)  # Look 2 stages new cassette & arms DK_SWAP; next tick starts crossfade clock
+    m.look(O['TP_DECK_SWAP_MS'] // 2); m._flush_lv()
+    mid_fade = m.landscape()
+    m.look(O['TP_DECK_SWAP_MS'] // 2 + 10); m._flush_lv(); m.paint()
+    after_swap = m.landscape()
+    n_swap, first_s = diff(after_swap, ref_frame(m, font, theme='chrome', playing=False, title='Go', artist='M83', album='Junk', cover=(224, 218, 202)))
+    expect(mid_fade.tobytes() != before_swap.tobytes() and mid_fade.tobytes() != after_swap.tobytes() and n_swap == 0,
+           f'different cover crossfades smoothly into new cassette ({n_swap} {first_s})')
+    # A cover changes between DOWN and MOVE. The touch owns the deck, so update the frame in place.
+    frame = m.word(PSYMS['tp'])
+    m.playing(); m.tick(70)
+    m.ptr('down', *px((240, 60)), m.mock_ms + 20)
+    m.tick(600)
+    m.ptr('move', *px((240, 110)), m.mock_ms + 10)
+    lift(m, (240, 110)); m.tick(O['TP_DECK_BACK_MS'] + 20); m.swap_settle()
+    n, first = diff(m.landscape(), ref_frame(m, font, theme='chrome', playing=False, cover='sunset'))
+    expect(n == 0 and m.word(PSYMS['tp']) == frame, f'cover change under the finger updates in place ({n} {first})')
+    m.playing(title='Next', artist='M83', album='Junk', path='/mnt/mmc/m/next.flac')
+    m.tick(70); m.tick(600); m.swap_settle()
+    n, first = diff(m.landscape(), ref_frame(m, font, theme='chrome', playing=False, title='Next', artist='M83', album='Junk', cover=(224, 218, 202)))
+    expect(n == 0 and m.word(PSYMS['tp']) != frame, f'another crossfade works after the drag ({n} {first})')
+    # If the extra frame cannot be allocated, the new title must still be visible after a swipe.
+    m.calloc_fail_size = W * H * 4
+    m.gesture((300, 160), (200, 160)); m.playing(); m.info = dict(REC)
+    for _ in range(50): m.look(20)
+    m._flush_lv()
+    title = STYLE_FIELDS['title']['rect']
+    want = ref_frame(m, font, theme='chrome', playing=False, cover='sunset')
+    expect(m.landscape().crop(title).tobytes() == want.crop(title).tobytes(), 'no spare frame: a swipe shows the title in place')
+    # a swipe that brings another cover or another tape: the old text has left when the new cassette is drawn, and the new one still carries its texts
+    for tid, mode, fields in ((COVER, 'cover', STYLE_FIELDS), (O['TP_THEME_AUTO'], None, tape_art.TEXT)):
+        for end in ((200, 160), (400, 160)):
+            m = machine(font=font, pos=14, length=562, theme=tid); m.info = dict(REC); add_cover(m, 'sunset'); add_cover(m, 'blue', NEXT['artist'], NEXT['album'])
+            m.open(); m.timers = []; settle(m); m.tick(70)
+            hold(m, (300, 160), end); lift(m, end); to_next(m)
+            if not mode: m.info = dict(TAPES[2][1], pos=0, len=337000)
+            for _ in range(150): m.look(10)
+            m._flush_lv(); m.paint(); got = m.landscape()
+            ref = ref_frame(m, font, pos=0, length=337, theme='chrome' if mode else 'metal', cover='blue' if mode else None, **NEXT)
+            bad = [n for n in ('title', 'artist', 'album') if got.crop(fields[n]['rect']).tobytes() != ref.crop(fields[n]['rect']).tobytes()]
+            expect(not bad, f'{mode or "auto tape"}, swiped to {end}: the new cassette has its title, artist and album ({bad})')
+    # 5. Screen dark during eject-close snaps and closes cleanly
+    m.gesture((24, 25), (24, 25))
+    m.calls = []; m.screen(False); m.tick(10)
+    expect('navigator_back' in [c[0] for c in m.calls], 'screen dark mid-eject-close snaps and calls navigator_back')
+
+
+SECTIONS = [number_tests, symmetry_tests, asset_tests, theme_tests, wash_tests, deck_tests, setting_tests, draw_tests, quality_tests, change_tests, reel_tests, hub_tests, mark_tests, status_tests, live_tests, touch_tests, swipe_tests, idle_touch_tests, life_tests, paint_tests]

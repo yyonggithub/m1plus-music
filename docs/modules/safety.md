@@ -27,6 +27,8 @@ Adding a hook:
   - Library query hooks: rewrite only the documented songtable / myfav cases, pass other SQL
     untouched; album queries use track order so the first track supplies row and cover.
   - Scan hook: skips dot-folders (not on the boot path).
+  - Scan's tag read (`st_scan_info`, `st_tag_close`): stock's calls alone with the kill switch present, read once a scan;
+    outside a scan the second is one comparison, also at boot ([sorttags](sorttags.md)).
   - Scan finish hook: runs stock's refresh first, then writes one small record when the scan was not
     cancelled ([libupdate](libupdate.md)); not on the boot path.
   - Battery hook: runs stock first from the first status refresh. Only an enabled percentage setting
@@ -35,17 +37,29 @@ Adding a hook:
   - Sync Volume hook (`set_devicevolume`, boot-reachable): acts only for demo's own callers other than `config_init`,
     with Bluetooth way 1 as the output, the setting on and the kill switch absent; a caller's value goes to
     stock otherwise ([btsync](btsync.md)). Its tick runs on hook 8 only while the output is Bluetooth.
-  - Now Playing paint work: cover widget only. More work: init, More and back taps, covering-dialog
-    handling.
-  - Pull-down hook: runs stock's init first, then moves/shows/hides tiles and captions once. Before
-    stock's init it writes the "inside settings" flags (`syssetinto_flag`, `playsetinto_flag`) from
-    the window stack.
+  - AVRCP metadata hooks (`sendBtHeadsetPlayInfo`, `sendBtHeadsetPlayStatus`, boot-reachable): pass straight
+    through to stock with no I/O while Bluetooth is off or unlinked, the receiver page is active or the kill
+    switch is present ([btavrcp](btavrcp.md)). Its tick runs on hook 8 (one compare while Bluetooth is off).
+  - Now Playing entry hooks (`playing_page_init`, `on_backtoplayer_onclick`): gated on `home_ready()`
+    and `!home_off()`; AirPlay, DLNA, pre-boot Memory Playback / Car Mode, tripped crash guard, kill
+    switch and LVGL open failures run pure stock `playing_page` with stock layouts and styles.
+  - Pull-down hook: runs stock's init first (fallback when LVGL Control Center is unavailable or kill
+    switch is on), after writing the "inside settings" flags (`syssetinto_flag`, `playsetinto_flag`)
+    from the window stack.
+
+## Bluetooth and hciplayer
+
+Approved changes to `hciplayer`: the [equalizer](peq.md), [Mono and Crossfeed](stereo.md),
+[Crossfade](crossfade.md), the read-only [VU tap](vu.md), the read-only [radio metadata tap](radio.md), the
+[non-MQA probe skip](mqa.md) and the Bluetooth skip drop ([Bluetooth](bluetooth.md)). `bluealsa` and the rest of the
+Bluetooth stack change only for the features in [Bluetooth](bluetooth.md). Anything else needs a decision first.
 
 ## Kill switch
 
 `/mnt/mmc/m1plus-off` disables the payload only on the path rollback needs: menu entry and boot guard
 (`m1plus.c`, `home.c`), boot-reachable hooks, hooks on every screen (paint, status bar, list
-gesture; the list-gesture hook reads it once per session). Hooks on tap-only stock screens (Now
+gesture; the list-gesture hook reads it once per session) and the scan's tag read, which Auto Update runs
+unasked. Hooks on tap-only stock screens (Now
 Playing, More dialog, pull-down, library rows, Radio Now Playing) and everything reached from the
 menu do not check it; they rely on stock fallback.
 

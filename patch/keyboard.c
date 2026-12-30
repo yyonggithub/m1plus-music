@@ -1,24 +1,23 @@
-/* M1+ Music's own on-screen QWERTY keyboard: one page, ui/m1plus_keyboard.bin (docs/modules/keyboard.md).
+/* M1+ Music's AWTK on-screen keyboard: a pad, candidate strip and field attached into another page's window (keyboard_attach; the stock Tidal edit,
+ * patch/tidalkb.c), and the Pinyin engine and keyboard settings shared with the LVGL keyboard (patch/lvkb.c). docs/modules/keyboard.md.
+ * The geometry is tools/pod_keyboard.py's and patch/keyboard.h's. Everything is an event handler of the pad's own widgets: no hook, no timer except
+ * the delete key's repeat and the hold of an accent key or space (armed only while a key is held), nothing at boot, in the main loop or at paint.
  *
- * Copyright (c) 2026 Xin. MIT licence (see LICENSE).
- * Stock's T9 popup (ui/user_keyboard.bin) is laid out 640 px wide in a 320 px popup; this is a page of ordinary AWTK buttons instead: 26 char keys the payload
- * moves, relabels and hides per page (lowercase, uppercase, 123 and #+=), the function keys, a search field (a grey hint, the text, a caret and a clear button) and
- * the key pop-up. The geometry is tools/pod_keyboard.py's (the asset is the lowercase page) and patch/keyboard.h's. Everything is an event handler of the page's
- * own widgets: no hook, no timer except the delete key's repeat and the 500 ms of an accent key or space (armed only while a key is held), nothing at boot, in the main loop or at paint.
+ * Typing: a char key inserts its label when the finger lifts on it (a click); while it is down a balloon with the letter stands above it (the
+ * pop-up: two insensitive views, a stem over the key and a balloon over it). Shift is one-shot: the field starts on the uppercase page when it is
+ * empty, the first letter goes back to lowercase, an emptied field turns shift on again; two quick taps on shift lock capitals until the next tap
+ * on it. Shift's key shows the state (the widget kb_shift, or kb_shifton while on, its arrow underlined while locked). 123 and ABC switch the page,
+ * #+= and 123 on the third row go between the two symbol pages. Delete works on touch down and repeats while held. The action key commits what is
+ * pending and calls on_go. Letters and delete act at the caret: space held 500 ms makes the pad a trackpad (the caret floats with the finger over
+ * the text and comes down at the nearest character, the char keys blank), a tap in the field puts the caret there. A text too wide for the field
+ * shows the part around the caret, an ellipsis for what is cut at either end; the caret is at the measured width.
+ * A touch on the pad that lands on no key (a gap, a margin) goes to the nearest key: the pad's own touch events resolve it and press that key.
  *
- * Typing: a char key inserts its label when the finger lifts on it (a click); while it is down a balloon with the letter stands above it (the pop-up: two insensitive
- * views, a stem over the key and a balloon over it). Shift is one-shot: the field starts on the uppercase page when it is empty, the first letter goes back to
- * lowercase, an emptied field turns shift on again; shift's key shows the state (the widget kb_shift, or kb_shifton while on). 123 and ABC switch the page, #+= and
- * 123 on the third row go between the two symbol pages. Delete works on touch down and repeats while held. Search (empty text: nothing) closes the page and calls
- * on_done with the text; Back closes it and calls on_cancel. Letters and delete act at the caret: space held 500 ms makes the pad a trackpad (the caret floats with the finger over
- * the text and comes down at the nearest character, the char keys blank), a tap in the field puts the caret there. A text too wide for the field shows the part around the caret, an ellipsis
- * for what is cut at either end (typing at the end: its end); the caret is at the measured width.
- * A touch on the pad that lands on no key (a gap, a margin) goes to the nearest key, as on an iPhone: the pad's own touch events resolve it and press that key.
- *
- * Keyboards (Settings > General > Keyboards): English is always there. With Chinese (Pinyin) on, a language key sits in row four and the Chinese layer composes pinyin with stock's Google
- * Pinyin engine (the shipped gpinyin.dat, opened when the layer is first used and closed with the page): the letters build the pinyin in a candidate strip above the pad, the
- * candidates scroll sideways, a tap takes one (a long input in steps), space takes the first, and after a commit the strip offers the words that usually follow. A layer is a struct
- * of functions (struct kb_layer): key labels per page come from the page tables, compose / backspace / flush / pending are the layer's, so a Korean or kana composer can plug in.
+ * Keyboards (Settings > General > Keyboards): English, French (AZERTY) and Chinese (Pinyin). With more than one on, a language key sits in row
+ * four. The Chinese layer composes pinyin with stock's Google Pinyin engine (the shipped gpinyin.dat, opened when first used): the letters build
+ * the pinyin in a candidate strip above the pad, the candidates scroll sideways, a tap takes one (a long input in steps), space takes the first,
+ * and after a commit the strip offers the words that usually follow. A layer is a struct of functions (struct kb_layer): key labels per page come
+ * from the page tables, compose / backspace / flush / pending are the layer's.
  */
 #include "offsets.inc"
 #include "stock.h"
@@ -109,7 +108,9 @@ static struct {
         asel /* the highlighted one */, arev /* the strip grows left: slots in reverse order */, ax /* its x */,
         nclick /* the strip was up in this touch: its click (before the lift, or after it) is not a tap */,
         grab /* the pad holds a gap touch's grab */, popped, held, hold, finished, seen_n, seen_x, seen_y, gap, layers,
-        layer, nkeys;
+        layer, nkeys, caps /* capitals are locked */, caps_ic /* shift's key shows it */,
+        tap /* a tap on shift may be the first of two, at tap_t */;
+    unsigned tap_t; /* (time_now_ms) */
     unsigned char order[L_N]; /* the layers that are on, in the language key's cycle; layers of them */
     unsigned timer, len, flags, seen_t;
     unsigned pos,
@@ -319,8 +320,9 @@ static void kb_refresh(void) { /* the field, and the page told of its text */
 static void kb_page(int page);
 
 static int kb_letters(
-    void) { /* the letter page of the layer: English starts on capitals for an empty field (not a password field), Chinese is always lowercase */
-    return kb.layer == L_ZH || kb.len || (kb.flags & KB_PASSWORD) ? P_LOWER : P_UPPER;
+    void) { /* the letter page of the layer: locked capitals stay, English starts on capitals for an empty field (not a password field), Chinese is always lowercase */
+    if (kb.layer == L_ZH) return P_LOWER;
+    return !kb.caps && (kb.len || (kb.flags & KB_PASSWORD)) ? P_LOWER : P_UPPER;
 }
 
 /* A new text: the shift rule (an empty field starts a capital, English only) then the field. */
@@ -395,6 +397,14 @@ static void kb_page(int page) {
     m1_show(kb.shift, page == P_LOWER &&
                           !zh_page); /* the Chinese letter page has no shift: the pinyin separator takes its place */
     m1_show(kb.shifton, page == P_UPPER);
+    if (kb.caps != kb.caps_ic) {
+        const char *icon = kb.caps ? "qk_shiftlock" : "qk_shifton";
+        kb.caps_ic = kb.caps;
+        widget_set_prop_str(kb.shifton, "style:normal:icon", icon);
+        widget_set_prop_str(kb.shifton, "style:over:icon", icon);
+        widget_set_prop_str(kb.shifton, "style:pressed:icon", icon);
+        widget_invalidate_force(kb.shifton, (void *)0);
+    }
     m1_show(kb.sym, !letters || zh_page);
     if (!letters)
         widget_set_text_utf8(kb.sym, page == P_NUM ? "#+=" : "123");
@@ -542,9 +552,7 @@ static void kb_acc_move(void *e) { /* the finger slides: the variant under it (x
     kb_acc_select(kb.arev ? kb.an - 1 - slot : slot);
 }
 
-/* ====================================================================================================================================
- * The Chinese (Pinyin) layer
- * ==================================================================================================================================== */
+/* The Chinese (Pinyin) layer */
 
 /* ---- the candidate strip ---- */
 static int zh_itemw(int k) { return zh.off[k + 1] - zh.off[k]; }
@@ -730,25 +738,25 @@ static void zh_leave(void) {
     zh.ready = zh.own = 0;
 }
 
-static int py_own __attribute__((
-    section(".scratch"))); /* the search page opened the engine (pinyin_hold) and closes it (pinyin_release) */
+static int py_own __attribute__((section(".scratch")));
+static int py_holds __attribute__((section(".scratch")));
 
 /* The engine held open for the page's life, whatever the keyboard's Chinese layer does (the layer closes only an engine it opened itself: one it finds open it leaves). 0 when it is ready.
  * An engine the layer opened is taken over: the layer no longer closes it. */
 int pinyin_hold(void) {
-    int own;
-    if (py_own) return 0;
-    if (zh.ready && zh.own) {
-        zh.own = 0, py_own = 1;
-        return 0;
+    if (!py_holds) {
+        if (zh.ready && zh.own)
+            zh.own = 0, py_own = 1;
+        else if (kb_engine_open(&py_own) != 0)
+            return -1;
     }
-    if (kb_engine_open(&own) != 0) return -1;
-    py_own = own;
+    ++py_holds;
     return 0;
 }
 
-/* Let go of what pinyin_hold opened (after keyboard_detach: the layer is gone). */
+/* The search matcher can outlive several LVGL keyboard views. */
 void pinyin_release(void) {
+    if (!py_holds || --py_holds) return;
     if (py_own) im_close_decoder();
     py_own = 0;
 }
@@ -965,7 +973,7 @@ static void kb_layer_set(int layer) {
     const struct kb_layer *old = kb_layer_of(kb.layer);
     if (old->flush) old->flush();
     zh_hide();
-    kb.layer = layer;
+    kb.layer = layer, kb.caps = 0;
     home_set_digit(KBLAST_FILE, layer,
                    L_N - 1); /* the next keyboard starts here (a failed save: it starts on the first one on) */
     kb_page(kb_letters());
@@ -1059,10 +1067,11 @@ static int kb_on_back(void *ctx, void *e) {
     return RET_OK;
 }
 
-static void kb_type(const char *s) { /* a letter (or an accented one) into the field; a capital is used up */
+static void
+kb_type(const char *s) { /* a letter (or an accented one) into the field; a capital is used up unless they are locked */
     zh_hide();
     kb_insert(s);
-    if (kb.page == P_UPPER) kb_page(P_LOWER);
+    if (kb.page == P_UPPER && !kb.caps) kb_page(P_LOWER);
     kb_refresh();
 }
 
@@ -1100,7 +1109,7 @@ static int kb_track(
     kb.timer = 0;
     if (kb.win && !kb.finished && kb.trk == 1) {
         kb.trk = 2, kb.nclick = 1;
-        /* Space reaches into the screen's bottom 30 px, stock's swipe-up-to-Home zone: a press there gets no moves and a release 50 px higher goes Home (patch/coverflow.c on_scrub).
+        /* Space reaches into the screen's bottom 30 px, stock's swipe-up-to-Home zone: a press there gets no moves and a release more than 50 px higher goes Home.
          * From here on the press is the trackpad's; a swipe from space, far shorter than the hold, stays stock's. */
         *(volatile int *)BEFORE_PRESS_Y = 0;
         kb.fx = kb.cw;
@@ -1171,6 +1180,7 @@ static int kb_on_field(
     unsigned i, n;
     (void)ctx;
     if (!kb.win || kb.finished) return RET_OK;
+    kb.tap = 0;
     if (type == EVT_POINTER_DOWN)
         kb.ftap = !kb.hidden; /* (a tap on the field of a hidden pad only brings the pad back: the page's) */
     if (type != EVT_POINTER_UP || !kb.ftap) return RET_OK;
@@ -1189,6 +1199,16 @@ static int kb_on_field(
     return RET_OK;
 }
 
+/* A tap on shift: capitals on or off. A second one within KB_CAPS_MS (no other touch between them) locks capitals, whichever way the first went (an empty field starts with shift on); a tap while
+ * they are locked ends that, and is not the first of two. */
+static void kb_shift_tap(void) {
+    unsigned now = (unsigned)time_now_ms();
+    int was = kb.caps;
+    kb.caps = !was && kb.tap && now - kb.tap_t <= KB_CAPS_MS;
+    kb.tap = !was && !kb.caps, kb.tap_t = now;
+    kb_page(kb.caps || kb.page == P_LOWER ? P_UPPER : P_LOWER);
+}
+
 static void kb_click(int id) {
     const struct kb_layer *l = kb_layer_of(kb.layer);
     if (!kb.win || kb.finished) return;
@@ -1198,7 +1218,7 @@ static void kb_click(int id) {
         if (l->compose && kb.page == P_LOWER && l->compose(kb.lab[id][0])) return;
         kb_type(kb.lab[id]);
     } else if (id == K_SHIFT || id == K_SHIFTON) {
-        kb_page(kb.page == P_LOWER ? P_UPPER : P_LOWER);
+        kb_shift_tap();
     } else if (id == K_SYM) {
         if (kb.page == P_LOWER) { /* the Chinese layer's pinyin separator */
             if (l->compose) l->compose('\'');
@@ -1241,6 +1261,7 @@ static int kb_on_clear(void *ctx, void *e) {
     (void)e;
     if (!kb.win || kb.finished) return RET_OK;
     if (l->reset) l->reset();
+    kb.tap = 0;
     kb_empty();
     if (kb.clear_to) kb_insert_fit(kb.clear_to);
     if (kb.page >= P_NUM) kb_page(kb_letters());
@@ -1254,6 +1275,7 @@ static void kb_down(void *e, int from_pad);
 static void kb_press(int id) {
     kb_unpop();
     kb.nclick = 0;
+    if (id != K_SHIFT && id != K_SHIFTON) kb.tap = 0;
     if (id < KB_KEYS) {
         kb_pop(id);
         if (kb_variants(id)) {
@@ -1399,6 +1421,7 @@ static int kb_on_pad(
 static int kb_on_bg(void *ctx, void *e) {
     (void)ctx;
     (void)e;
+    kb.tap = 0;
     kb_gap_end(0);
     kb_ungrab();
     kb_unpop();
@@ -1591,15 +1614,15 @@ static void kb_start(void) {
         unlink(KBLAST_FILE);
         want = kb.order[0];
     }
-    kb.layer = want;
+    kb.layer = want, kb.caps = kb.tap = 0;
     kb_bottom();
     kb_lang_label();
     kb_page(kb_letters());
     kb_refresh();
 }
 
-/* The lookups and bindings both ways of having the pad share (a page of its own, or embedded in another): the widgets by name, the pad's, the field's and the strip's events, the
- * keyboards and the first page. 0 when every widget is there; -1 (the state cleared) for an asset that is not ours. */
+/* The lookups and bindings of the pad: the widgets by name, the pad's, the field's and the strip's events, the keyboards and the first page.
+ * 0 when every widget is there; -1 (the state cleared) for an asset that is not ours. */
 static int kb_init(const char *placeholder, const char *initial, int embedded) {
     char name[12];
     int i, ok;
@@ -1791,9 +1814,9 @@ int keyboard_set_categories(int selected, kb_cat_fn on_cat) {
     return 0;
 }
 
-/* The pad, the candidate strip and the field of ANOTHER page's window (the same widget names; ui/m1plus_search.bin has them, built from the same pieces as the keyboard page: tools/pod_ui.py
- * keyboard_pad_widgets). The text goes to on_change whenever it may have changed (the page ignores a repeat), the action key to on_go (the page hides the pad); the page's own Back closes the
- * window and ends this with keyboard_detach from its destroy handler. The pad starts shown. text_x, text_w, caret_y: the field's inner geometry in that page. */
+/* The pad, the candidate strip and the field in another page's window (the widgets of tools/pod_ui.py keyboard_pad_widgets). The text goes to
+ * on_change whenever it may have changed (the page ignores a repeat), the action key to on_go (the page hides the pad); the page ends this with
+ * keyboard_detach from its destroy handler. The pad starts shown. text_x, text_w, caret_y: the field's inner geometry in that page. */
 int keyboard_attach(void *win, const char *placeholder, int text_x, int text_w, int caret_y, unsigned flags,
                     kb_change_fn on_change, kb_go_fn on_go) {
     if (kb.win || !win) return -1;
@@ -1808,56 +1831,7 @@ int keyboard_attach(void *win, const char *placeholder, int text_x, int text_w, 
     return 0;
 }
 
-/* Another field of the same page takes the pad (a page with several fields moves the field widgets itself): the flags, the text room, the placeholder, the text and the callbacks of the new field, the
- * widgets and their bindings kept. What was pending (a pinyin composition, a held key, a pop-up) is dropped, the layers and the first page are chosen again for the flags (a password field is English only;
- * the Chinese engine stays open for the plain field that comes back), the action key's label and dimming are the page's to set again (keyboard_set_go), and on_change gets the new text. -1 when there is no
- * embedded keyboard. */
-int keyboard_refocus(const char *placeholder, int text_w, unsigned flags, const char *text, kb_change_fn on_change,
-                     kb_go_fn on_go) {
-    if (!kb.win || !kb.embedded) return -1;
-    kb_gap_end(0);
-    kb_unpop();
-    kb_stop();
-    zh_reset();
-    kb.layer = L_EN;
-    kb.flags = flags;
-    kb.max = flags & KB_PASSWORD ? KB_PASS_MAX : KB_MAX; /* before kb_load, which cuts the text to it */
-    kb.mask = (flags & KB_PASSWORD) != 0;
-    kb.clear_to = flags & KB_PASSWORD ? (const char *)0 : "";
-    kb.tw = text_w;
-    kb.on_change = on_change, kb.on_go = on_go;
-    widget_set_text_utf8(kb.hint, placeholder ? placeholder : "");
-    kb_load(text);
-    kb_start();
-    return 0;
-}
-
-/* The clear button of the embedded field leaves `leave` (a string that outlives the field; "" for nothing) and shows while the text differs from it; NULL: no button. A KB_PASSWORD field
- * has none until this says so (the Sign In page's address is cleared to its scheme). */
-void keyboard_set_clear(const char *leave) {
-    if (!kb.win || !kb.embedded) return;
-    kb.clear_to = leave;
-    kb_clear_show();
-}
-
-/* A password field's eye: dots or the text. The caret is measured on what is shown. */
-void keyboard_set_mask(int on) {
-    if (!kb.win || !kb.embedded || kb.mask == !!on) return;
-    kb.mask = !!on;
-    kb_refresh();
-}
-
-/* The action key's label (a string key of tools/pod_i18n.py; NULL keeps it) and whether it works: dimmed (the "disable" style) and insensitive while not, so neither a touch on it nor one that
- * the gap rule resolves to it does anything. */
-void keyboard_set_go(const char *key, int enabled) {
-    if (!kb.win || !kb.embedded) return;
-    if (key) widget_set_tr_text(kb.go, key);
-    kb.go_off = !enabled;
-    widget_set_sensitive(kb.go, enabled);
-    widget_set_state(kb.go, enabled ? "normal" : "disable");
-}
-
-/* An embedded field that takes more than KB_MAX bytes (the stock Tidal edit takes 127, patch/tidalkb.c): right after keyboard_attach, at most KB_MAX_LONG (the buffer); keyboard_refocus sets the default again. */
+/* An embedded field that takes more than KB_MAX bytes (the stock Tidal edit takes 127, patch/tidalkb.c): right after keyboard_attach, at most KB_MAX_LONG (the buffer). */
 void keyboard_set_max(unsigned bytes) {
     if (kb.win && kb.embedded && bytes && bytes <= KB_MAX_LONG) kb.max = bytes;
 }
@@ -1867,55 +1841,8 @@ void keyboard_go(void) {
     if (kb.win && kb.embedded) kb_finish(1);
 }
 
-/* An embedded keyboard set aside (keyboard_park): its state and the Chinese layer's, one allocation. */
-static struct kb_parked {
-    __typeof__(kb) kb;
-    __typeof__(zh) zh;
-} *kb_park_st __attribute__((section(".scratch")));
-
-/* A page over the embedded keyboard's page that may open the keyboard page (the Add to Playlist picker's New Playlist over the Search page, patch/picker.c): the embedded keyboard set aside,
- * so keyboard_open finds the keyboard free. What is in the air (a held key, a pop-up, a pinyin composition) is dropped; the text, the layer and the pad's shown state are kept. The engine stays
- * open (the keyboard page's layer uses it as one somebody else opened). 0 when set aside; -1 when there is no embedded keyboard or one is set aside already. */
-int keyboard_park(void) {
-    if (!kb.win || !kb.embedded || kb_park_st) return -1;
-    kb_park_st = calloc(1, sizeof *kb_park_st);
-    if (!kb_park_st) return -1;
-    kb_gap_end(0);
-    kb_unpop();
-    kb_stop();
-    zh_reset();
-    memcpy(&kb_park_st->kb, &kb, sizeof kb);
-    memcpy(&kb_park_st->zh, &zh, sizeof zh);
-    memset(&zh, 0, sizeof zh);
-    memset(&kb, 0, sizeof kb);
-    return 0;
-}
-
-/* The page over it has gone: the keyboard set aside is back, once the keyboard is free again (a keyboard page still up keeps it aside; the page's destroy, keyboard_detach, drops it). */
-void keyboard_unpark(void) {
-    if (!kb_park_st || kb.win) return;
-    memcpy(&kb, &kb_park_st->kb, sizeof kb);
-    memcpy(&zh, &kb_park_st->zh, sizeof zh);
-    free(kb_park_st);
-    kb_park_st = (struct kb_parked *)0;
-    kb_refresh();
-}
-
 /* The page's window is going: the timer, the engine's megabyte and the state go with it. */
 void keyboard_detach(void) {
-    if (kb_park_st &&
-        (!kb.win ||
-         !kb.embedded)) { /* the page of a keyboard set aside: the engine it opened goes with it, or to a keyboard page using it now */
-        if (kb_park_st->zh.ready && kb_park_st->zh.own) {
-            if (kb.win && zh.ready)
-                zh.own = 1;
-            else
-                im_close_decoder();
-        }
-        free(kb_park_st);
-        kb_park_st = (struct kb_parked *)0;
-        return;
-    }
     if (!kb.win || !kb.embedded) return;
     kb_stop();
     zh_leave();
@@ -1942,14 +1869,16 @@ int keyboard_shown(void) { return kb.win && kb.embedded && !kb.hidden; }
 
 const char *keyboard_text(void) { return kb.win ? kb.buf : ""; }
 
-/* The field's text replaced by s (whole characters up to the limit), as if typed: a pending composition is dropped, the change is reported. */
+/* The field's text replaced by s (whole characters up to the limit), as if typed: a pending composition is dropped, locked capitals end, the change is reported. */
 void keyboard_set_text(const char *s) {
     const struct kb_layer *l;
+    int locked = kb.caps;
     if (!kb.win || kb.finished) return;
     l = kb_layer_of(kb.layer);
     if (l->reset) l->reset();
     kb_empty();
     kb_insert_fit(s);
-    if (kb.page >= P_NUM) kb_page(kb_letters());
+    kb.caps = kb.tap = 0;
+    if (locked || kb.page >= P_NUM) kb_page(kb_letters());
     kb_changed();
 }

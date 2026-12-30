@@ -1,7 +1,6 @@
 """The library scan's folder walk (patch/common.c m1_scan_dir, tools/pod.py SCAN_SITE, docs/modules/payload.md hook 5): stock's folder lister (0x5ee1b0) skips a directory whose
 name is "." or ".." or a short list of system folders, and walks every other dot-folder. The build replaces its `jalr strcmp(name, ".")` (0x5ee4f4) by `jal m1_scan_dir`;
-the stock code from the name test (0x5ee4e8) runs for real under Unicorn, stock and built, and must skip every hidden folder in the build only. Modelled on q2-pod's
-ringnav_scan_dir test (test/patch.py)."""
+the stock code from the name test (0x5ee4e8) runs for real under Unicorn, stock and built, and must skip every hidden folder in the build only."""
 import struct
 from unicorn.mips_const import UC_MIPS_REG_S0, UC_MIPS_REG_GP
 from harness import *   # noqa: F401,F403  (test/patch.py initialises the harness before loading a module)
@@ -14,7 +13,6 @@ SHOWN = ('Music', 'Deezer', 'Podcasts', 'a.b', 'x.', 'lost+found2', 'Albums .old
 
 class Walk(Machine):
     """Stock's name test at 0x5ee4e8, run for real; its callees (strcmp) are the base machine's mocks."""
-    COUNT = True   # test() runs emu_start itself: the block hook is its step limit
     def __init__(self, stock=False):
         super().__init__()
         self.handlers[self.word(pod.GP + GOT_STRCMP)] = 'strcmp'
@@ -30,6 +28,7 @@ class Walk(Machine):
 
     def test(self, name):
         """'skip' when the walk goes back to readdir for this directory name, 'keep' when it goes on to the next test."""
+        self.count(step_limit=True)
         self.end = None; self.calls = []; self.icount = 0; self.limit = 100000
         self.u.reg_write(UC_MIPS_REG_SP, STACK); self.setword(STACK + 0x38, pod.GP)
         self.u.reg_write(UC_MIPS_REG_GP, pod.GP); self.u.reg_write(UC_MIPS_REG_RA, RET)
@@ -67,12 +66,13 @@ def scan_tests(ctx):
     expect(f('.m1plus') == 0 and f('..') == 0 and f('.') == 0 and f('.x', 'zzz') == 0, 'a name starting with a dot returns 0 (a match)')
     expect(f('Music') != 0 and f('') != 0 and f('Music', 'Music') == 0 and f('.', '.') == 0, 'any other name returns strcmp(name, dot)')
     m.call(PSYMS['m1_scan_dir'], a0=m.cstr('.m1plus'), a1=m.cstr('.'), count=2000)
-    expect(m.calls == [] and m.icount < 12, f'a hidden name costs a few instructions and calls nothing ({m.icount})')
+    expect(m.calls == [], 'a hidden name calls nothing')
+    if PERF: expect(m.icount < 12, f'a hidden name costs {m.icount} instructions')
 
 
 class QueryMachine(Machine):
-    """The payload's Library query hooks run against SQLite: the stock functions behind the trampolines are an in-memory database (modelled on q2-pod's LibraryQueryMachine)."""
-    COUNT = True
+    """The payload's Library query hooks run against SQLite: the stock functions behind the trampolines are an in-memory database."""
+    COUNT = PERF
     TRAMPS = {'stock_dbquery_trampoline': 'db', 'stock_sorted_query_trampoline': 'sorted'}
 
     def __init__(self, rows):
@@ -219,7 +219,8 @@ def first_track_tests(expect, stock_demo):
     q.query("select id,album,songer,fileurl from songtable where songer like 'A' group by album COLLATE NOCASE")
     expect(q.sql == "select id,album,songer,fileurl from songtable where (songer like 'A') and ifnull(fileurl,'') not like '/mnt/mmc/podcasts/%' and ifnull(fileurl,'') not like '/mnt/mmc/audiobooks/%' group by album COLLATE NOCASE "
                     "having min(printf('%d%08x%d%s',ifnull(track,0)<=0,ifnull(track,0)+2147483648,fileurl is not null,fileurl)) is not null", f'the album list text: {q.sql}')
-    expect(q.icount < 3500 and q.calls == [], f'the album list rewrite costs {q.icount} instructions and calls nothing but the trampoline ({q.calls})')
+    expect(q.calls == [], f'the album list rewrite calls only the trampoline ({q.calls})')
+    if PERF: expect(q.icount < 3500, f'the album list rewrite costs {q.icount} instructions')
     q.query("select * from songtable where album like 'Beta' and songer like 'C'")
     expect(q.sql == "select * from songtable where (album like 'Beta' and songer like 'C') and ifnull(fileurl,'') not like '/mnt/mmc/podcasts/%' and ifnull(fileurl,'') not like '/mnt/mmc/audiobooks/%' "
                     "order by (ifnull(track,0)<=0), ifnull(track,0), fileurl", f'the album tracks text: {q.sql}')
@@ -310,6 +311,21 @@ def query_tests(ctx):
         except Exception: pass
         expect(qq.sql == sql, f'{sql[:50]!r}: stock SQL, untouched')
     first_track_tests(expect, stock_demo)
+    # the persisted queue's boot lookup (patch/qsave.c qs_query_batch): `select * from songtable where fileurl in (...)` through the real filter
+    qrows = rows + [(13, 'Quote', 'Q', 'Q', 'Q', 'Pop', "/mnt/mmc/Music/O'Brien/03 Song.mp3")]
+    qb = QueryMachine(qrows)
+    lit = lambda p: "'" + p.replace("'", "''") + "'"
+    real = ['/mnt/mmc/Music/track.flac', '/mnt/mmc/Podcasts/show/episode.mp3', '/mnt/mmc/Music/untagged.mp3', "/mnt/mmc/Music/O'Brien/03 Song.mp3"]
+    short = 'select * from songtable where fileurl in (' + ','.join(lit(p) for p in real) + ')'
+    expect(len(short) < 1000, f'the short batch is under 1 KB ({len(short)})')
+    n, got = qb.query(short, 'pc_library_query')
+    expect(got is not None and got.startswith('select * from (select * from songtable where ') and sorted(r[0] for r in qb.results) == [2, 8, 13],
+           f'a batch under 1 KB: music filter added, the statement stays valid, the podcast path is filtered out ({sorted(r[0] for r in qb.results)}): {got}')
+    long_sql = 'select * from songtable where fileurl in (' + ','.join(lit(p) for p in real + ['/mnt/mmc/Music/filler/%02d-xxxxxxxxxxxxxxxxxxxxxxxx.flac' % i for i in range(30)]) + ')'
+    expect(len(long_sql) > 1100, f'the long batch is over 1 KB ({len(long_sql)})')
+    n, got = qb.query(long_sql, 'pc_library_query')
+    expect(got is not None and qb.sql == long_sql and sorted(r[0] for r in qb.results) == [1, 2, 8, 13],
+           f'a batch over 1 KB passes unfiltered, valid, with every row including the podcast ({sorted(r[0] for r in qb.results)})')
     # the genre split's per-tag query (pc_genre_exact): stock's `style like '<tag cut to 127 bytes>'` becomes an exact NOCASE comparison on the whole tag, quotes doubled, the podcast filter kept
     gq = QueryMachine([(1, 'a', 'a', 'a', 'a', 'Rock; 80s_', '/mnt/mmc/Music/1.flac'), (2, 'a', 'a', 'a', 'a', 'Rock; 80sX', '/mnt/mmc/Music/2.flac'), (3, 'a', 'a', 'a', 'a', 'rock; 80S_', '/mnt/mmc/Music/3.flac'),
                        (4, 'a', 'a', 'a', 'a', "It's; 100%", '/mnt/mmc/Music/4.flac'), (5, 'a', 'a', 'a', 'a', "It's; 1000", '/mnt/mmc/Music/5.flac'), (6, 'a', 'a', 'a', 'a', 'Rock; 80s_', '/mnt/mmc/Podcasts/6.mp3'),
@@ -335,10 +351,12 @@ def query_tests(ctx):
         n, got = qf.query('select * from myfav', fn)
         expect(got is not None and [r[0] for r in qf.results] == [7, 4, 2], f'{fn}: with the Saved scope the episodes, the last saved first ({[r[0] for r in qf.results]}): {got}')
         qf.u.mem_write(PSYMS['pc_saved_scope'], b'\0')
-    expect(qf.icount < 1500 and qf.calls == [], f'the myfav rewrite costs {qf.icount} instructions')
+    expect(qf.calls == [], 'the myfav rewrite calls only the trampoline')
+    if PERF: expect(qf.icount < 1500, f'the myfav rewrite costs {qf.icount} instructions')
     n, got = q.query('select * from songtable where id=2')
     expect(got == "select * from (select * from songtable where ifnull(fileurl,'') not like '/mnt/mmc/podcasts/%' and ifnull(fileurl,'') not like '/mnt/mmc/audiobooks/%') where id=2", f'the rewritten text: {got}')
-    expect(q.icount < 2500 and q.calls == [], f'one rewrite costs {q.icount} instructions and calls nothing but the trampoline')
+    expect(q.calls == [], 'one rewrite calls only the trampoline')
+    if PERF: expect(q.icount < 2500, f'one rewrite costs {q.icount} instructions')
 
 
 def favset_tests(ctx):

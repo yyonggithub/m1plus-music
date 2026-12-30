@@ -1,6 +1,4 @@
-/* The payload's own files, for Settings > Developer > Tools > Settings Files (docs/modules/settings.md "Settings Files").
- *
- * Copyright (c) 2026 Xin. MIT licence (see LICENSE).
+/* The payload's own files, for Settings > Developer > Tools > Settings Files (docs/modules/settings-files.md "Settings Files").
  *
  * The page is an ACT_INFO page like Cache's: setfiles_open reads every file once when the page opens (open, read, close,
  * access; nothing at paint, no timer) into a small table, and setfiles_stat hands a row its text. The rows follow tools/pod_pages.py
@@ -40,7 +38,7 @@ struct sf_file {
     char kind;
 };
 
-/* The order of the page's rows (INFO_SF + index): 4 guard files, the folder, then the 75 setting files from SF_SETTING on. */
+/* The order of the page's rows (INFO_SF + index): 4 guard files, the folder, then the setting files from SF_SETTING on. */
 static const struct sf_file sf_files[] = {
     {START_FILE, K_CHAR},
     {MARKER, K_PRESENT},
@@ -59,6 +57,7 @@ static const struct sf_file sf_files[] = {
     {PLAYLISTS_META_FILE, K_PRESENT},
     {PLAYLISTS_FILE, K_CHAR},
     {RECENTADD_VIEW_FILE, K_CHAR},
+    {PCSORT_FILE, K_CHAR},
     {LANDSCAPE_FILE, K_CHAR},
     {VOLKEYS_FILE, K_CHAR},
     {TAPETHEME_FILE, K_CHAR},
@@ -71,6 +70,7 @@ static const struct sf_file sf_files[] = {
     {NPPOS_FILE, K_CHAR},
     {NPSHRINK_FILE, K_CHAR},
     {NPAWAKE_FILE, K_CHAR},
+    {NPBAR_FILE, K_CHAR},
     {IP_THEME_FILE, K_CHAR},
     {ACCENT_FILE, K_CHAR},
     {BG_FILE, K_CHAR},
@@ -120,6 +120,9 @@ static const struct sf_file sf_files[] = {
     {BTSYNC_FILE, K_CHAR},
     {NPTIP_FILE, K_CHAR},
     {LSHOME_FILE, K_CHAR},
+    {TINT_FILE, K_CHAR},
+    {SORTTAGS_FILE, K_CHAR},
+    {HOMESWIPE_FILE, K_CHAR},
     {NEQUAL_FILE, K_CHAR},
     {NE_CACHE_FILE, K_CHAR},
 };
@@ -282,7 +285,7 @@ static int sf_folder_left(void) {
     return n != 0;
 }
 
-/* Settings > Developer > Tools > Reset All Settings (docs/modules/settings.md "Reset All Settings"): every entry of the settings folder
+/* Settings > Developer > Tools > Reset All Settings (docs/modules/settings-files.md "Reset All Settings"): every entry of the settings folder
  * is unlinked (names this build does not know too; no recursion, the folder stays), then the retired entries. The guard files in
  * /mnt/data and the card (/mnt/mmc) are never listed here. A missing folder is nothing to do. Returns 0 when every entry is gone,
  * -1 when one remains, the folder holds more than SF_RESET_MAX entries, or it cannot be read (opendir fails while the folder

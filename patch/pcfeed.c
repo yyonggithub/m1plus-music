@@ -1,7 +1,5 @@
 /* M1+ Music Podcasts, the feed reader: an RSS push parser and the writers of the show's .episodes and .show files.
  *
- * Copyright (c) 2026 Xin. MIT licence (see LICENSE).
- *
  * See patch/pcfeed.h. The parser is a byte at a time state machine over libcurl's chunks (any split): text, a tag, a comment, CDATA, and a skipped declaration. Only the elements the
  * model needs are collected (the channel's title, picture, author, first category and summary; an item's title, guid, pubDate, itunes:duration, enclosure and description); a description
  * streams through a tag-stripping sink that keeps at most PC_DESC_CUT bytes, and everything else is discarded as it passes, so a 4 MB feed costs the 25 KB parser and nothing more. Atom feeds are not read (a podcast feed is RSS; "Not a feed" otherwise).
@@ -69,9 +67,7 @@ struct pf_parser {
     void *sink_ctx;
 };
 
-/* ---------------------------------------------------------------------------
- * Small helpers
- */
+/* Small helpers */
 static int pf_lc(int c) { return (unsigned)(c - 'A') < 26u ? c + 32 : c; }
 
 static int pf_is(const char *nm, unsigned len, const char *s) {
@@ -184,9 +180,7 @@ int pf_title_healed(const char *t, const char *f) {
     return !strcmp(e, f);
 }
 
-/* ---------------------------------------------------------------------------
- * Dates and durations
- */
+/* Dates and durations */
 static int pf_civil_days(int y, int m,
                          int d) { /* days since 1970-01-01 of a proleptic Gregorian date (Hinnant's days_from_civil) */
     int era, yoe, doy, doe;
@@ -349,9 +343,7 @@ unsigned pf_duration(const char *s) {
     return n == 1 ? parts[0] : n == 2 ? parts[0] * 60 + parts[1] : parts[0] * 3600 + parts[1] * 60 + parts[2];
 }
 
-/* ---------------------------------------------------------------------------
- * Attributes: the value of name in the tag (entities decoded) into out; 0 when there is none.
- */
+/* Attributes: the value of name in the tag (entities decoded) into out; 0 when there is none. */
 static int pf_attr(const char *tag, unsigned n, const char *name, char *out, unsigned cap) {
     unsigned i = 1;
     while (i < n && (unsigned char)tag[i] > 32 && tag[i] != '/' && tag[i] != '>') ++i; /* the element's name */
@@ -401,9 +393,7 @@ static int pf_attr(const char *tag, unsigned n, const char *name, char *out, uns
     return 0;
 }
 
-/* ---------------------------------------------------------------------------
- * The parser
- */
+/* The parser */
 pf_parser_t *pf_new(void) { return calloc(1, sizeof(pf_parser_t)); }
 void pf_free(pf_parser_t *p) {
     int i;
@@ -424,16 +414,17 @@ const pf_item_t *pf_item(const pf_parser_t *p, int i) {
 int pf_seen(const pf_parser_t *p) { return p->seen; }
 const char *pf_title(const pf_parser_t *p) { return p->title; }
 const char *pf_image(const pf_parser_t *p) { return p->image; }
+int pf_own_image(const pf_parser_t *p, const pf_item_t *it) {
+    return it->image && it->image != pc_guid_hash(p->image, strlen(p->image));
+}
 const char *pf_author(const pf_parser_t *p) { return p->author; }
 const char *pf_category(const pf_parser_t *p) { return p->category; }
 const char *pf_summary(const pf_parser_t *p) { return p->summary; }
 
-/* ---------------------------------------------------------------------------
- * The description sink: the text of an itunes:summary / description / content:encoded as plain text, a byte at a time in bounded memory (the element of a real feed is up to 100 KB of HTML).
+/* The description sink: the text of an itunes:summary / description / content:encoded as plain text, a byte at a time in bounded memory (the element of a real feed is up to 100 KB of HTML).
  * The bytes come entity- and CDATA-decoded by the parser, so they hold real tags and double-encoded entities. Tags are skipped (a boundary tag counts as a space; a comment is skipped whole; a '<'
  * that does not start one stays text), the common entities are decoded once more, white space runs (and U+00A0 and the Unicode spaces of pf_dws3) become one space, the zero width characters (U+200B, U+2060, U+FEFF) go, the ends are trimmed, and the text is cut at PC_DESC_CUT bytes before
- * a split UTF-8 character. After the cut the sink ignores everything, so the rest of a long element costs a compare per byte.
- */
+ * a split UTF-8 character. After the cut the sink ignores everything, so the rest of a long element costs a compare per byte. */
 /* dspace: 0 nothing pending, 1 a space, 2 a paragraph break ('\n'); a break tag or a blank line sets 2, any other white space 1. The text is at most dlim bytes (PF_NOTE for an item: the notes; the cells'
  * x= is its first PC_DESC_CUT bytes with the breaks as spaces, pf_flat). */
 static void pf_dbrk(pf_parser_t *p, int level) {
@@ -834,7 +825,14 @@ static void pf_open(pf_parser_t *p, int code, int selfclose) {
             }
         }
     } else if (code == E_ITUNES_IMAGE) {
-        if (!p->in_item && !p->img_itunes && pf_attr(p->tag, n, "href", buf, sizeof buf)) {
+        if (p->in_item && !p->cur.image && pf_attr(p->tag, n, "href", buf, sizeof buf)) {
+            /* Compare at the same width as the channel URL. Never fetch the full-size image. */
+            unsigned len;
+            pf_norm(buf, PC_URL, buf, strlen(buf));
+            len = strlen(buf);
+            if ((len > 8 && pf_is(buf, 8, "https://")) || (len > 7 && pf_is(buf, 7, "http://")))
+                p->cur.image = pc_guid_hash(buf, len);
+        } else if (!p->in_item && !p->img_itunes && pf_attr(p->tag, n, "href", buf, sizeof buf)) {
             pf_norm(p->image, PC_URL, buf, strlen(buf));
             p->img_itunes = p->image[0] != 0;
         }
@@ -935,9 +933,7 @@ void pf_push(pf_parser_t *p, const char *d, unsigned n) {
     }
 }
 
-/* ---------------------------------------------------------------------------
- * File names
- */
+/* File names */
 
 /* A title as a file name: forbidden characters (the card is ExFAT: \ / : * ? " < > | and controls) turn into '-', white space runs into one space, at most max bytes
  * (cut before a split character), no leading dot or space, no trailing dot or space. */
@@ -1036,9 +1032,7 @@ static void pf_numbered(char *f, unsigned size, unsigned n) {
     memcpy(f + dot, tail, tl + 1);
 }
 
-/* ---------------------------------------------------------------------------
- * The writers
- */
+/* The writers */
 static void pf_app(char *out, unsigned *o, unsigned cap, const char *s) {
     while (*s && *o + 1 < cap) out[(*o)++] = *s++;
 }
@@ -1185,7 +1179,8 @@ unsigned pf_render_note(const pf_parser_t *p, int i, char *out, unsigned cap) {
     return o;
 }
 
-unsigned pf_item_line(const pf_item_t *it, const char *f, const char *od, char *ln, unsigned cap) {
+unsigned pf_item_line(const pf_parser_t *p, const pf_item_t *it, const char *f, const char *od, char *ln,
+                      unsigned cap) {
     unsigned lo = 0;
     pf_app(ln, &lo, cap, "g=");
     pf_app_plain(ln, &lo, cap, it->guid);
@@ -1201,6 +1196,7 @@ unsigned pf_item_line(const pf_item_t *it, const char *f, const char *od, char *
     pf_app_plain(ln, &lo, cap, it->title);
     pf_app(ln, &lo, cap, "\tu=");
     pf_app_plain(ln, &lo, cap, it->url);
+    if (pf_own_image(p, it)) pf_app(ln, &lo, cap, "\ti=1");
     if (it->desc[0] || od[0]) {
         pf_app(ln, &lo, cap, "\tx=");
         pf_app_plain(ln, &lo, cap, it->desc[0] ? it->desc : od);
@@ -1259,7 +1255,7 @@ unsigned pf_render_episodes(const pf_parser_t *p, const char *dir, const char *o
         }
         memcpy(names[n], f, strlen(f) + 1);
         ++n;
-        lo = pf_item_line(it, f, od, ln,
+        lo = pf_item_line(p, it, f, od, ln,
                           sizeof ln); /* made whole, and added whole: a full buffer never ends in half a line */
         if (o + lo < cap) memcpy(out + o, ln, lo), o += lo;
     }

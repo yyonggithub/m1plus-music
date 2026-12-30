@@ -1,8 +1,5 @@
 /* Navidrome / Subsonic data layer: the calls, the cache on the card and the two workers (patch/sbapi.c, patch/sbparse.c, patch/sbdl.c; docs/modules/subsonic.md has the design).
  *
- * Copyright (c) 2026 Xin. MIT licence (see LICENSE). Navidrome support began as a pull request by Gaurav Mishra (its patch/subsonic.c, MIT, removed in the rebuild); the HTTP, token, JSON and MD5 code under
- * this layer is that work (patch/sbnet.c), and the queue ABI was cross-checked against shivaluma/shanling-m1plus-navidrome (MIT, Copyright 2026 shivaluma and contributors).
- *
  * The pages never touch the network. They READ lists from the cache (sba_albums, sba_album_tracks, ...), ASK for a refresh (sba_sync, sba_fetch_album, ...) and then only read the
  * status record (sba_gen / sba_state) from their own timer, re-reading a list when sba_gen changed: the model patch/pcnet.h uses (AWTK is not thread safe). Two detached
  * pthreads exist: ONE metadata worker (a request at a time from a small queue: lists, covers, star, search) and ONE download worker (patch/sbdl.c, one file at a time). Neither
@@ -145,6 +142,8 @@ void sba_free_playlists(sba_playlists_t *l);
 /* The saved server: url ("https://host[:port][/base]", no /rest), user and the login secret (the salt and token made from the password at Sign In; the password itself is not kept, in the file or in memory). sba_configured: all three are set. sba_host: the url without scheme and path, for the Server row (a
  * static buffer; "" when none). The setters validate (a scheme, a host, each text under its cap) and write the file atomically: SBA_OK, SBA_STORAGE, or SBA_PARSE for a refused value;
  * the Server page edits one field at a time. sba_conf_clear is Sign Out: the conf, the whole cache (not the downloaded music) and every queued request go. */
+#define SBA_CONF_URL 256 /* bytes, the 0 included */
+#define SBA_CONF_USER 64
 int sba_configured(void);
 const char *sba_host(void);
 const char *sba_user(void);
@@ -157,7 +156,7 @@ int sba_conf_user_set(const char *user);
 int sba_conf_password_set(const char *password);
 int sba_conf_clear(void);
 void sba_retire_old(
-    void); /* once per boot, card in: deletes the pull request's old index, artwork folder and view file if present (the conf and downloads stay) */
+    void); /* once per boot, card in: deletes an earlier page's old index, artwork folder and view file if present (the conf and downloads stay) */
 
 /* The conditions to start (UI thread): a server saved, the Wi-Fi connected, the clock set and the CA bundle there for an https address. SBA_OK or the first failing SBA_*. */
 int sba_guard(void);
@@ -322,8 +321,7 @@ int sba_stream_url(char *out, unsigned cap, const char *id);
 int sba_track_filename(char *out, unsigned cap, const sba_track_t *t);
 /* The suffix is DSD (dsf, dff, dsd, dop): never streamed (the stock player misidentifies it); the track plays from the card after a download. */
 int sba_is_dsd(const char *suffix);
-/* The cover file of the track the player is on (its queue record's synthetic id -> the coverArt id -> the cache file), NULL when it is not a Navidrome track or has no file yet.
- * Replaces the PR's sb_cover_file; Now Playing calls it as before (patch/nowplaying.c). */
+/* The cover file of the track the player is on (its queue record's synthetic id -> the coverArt id -> the cache file), NULL when it is not a Navidrome track or has no file yet. */
 const char *sba_now_cover(void *track);
 /* The same lookup for any queue record, with the answer sba_now_cover folds into NULL: the cover file's path in `path` and 1 when it is there; 0 when it was asked for (or is on its way: look
  * again shortly); -1 for a record that is not a server track, has no cover, whose ask failed or was refused (the placeholder). The record's REC_ID is the key; never its REC_PATH. */
@@ -348,7 +346,7 @@ int sba_queue_add(
     const sba_track_t *
         t); /* one more queued track (Play Next / Play After): its synthetic id (the one it already has when the map knows the track), 0 when the map is full or there is no memory */
 
-/* ---- downloads (patch/sbdl.c: the PR's resume, stall and free-space rules; one file at a time; the waiting queue dlq.idx, the files and the manifest dl.idx are on the card) ---- */
+/* ---- downloads (patch/sbdl.c: resume, stall and free-space rules; one file at a time; the waiting queue dlq.idx, the files and the manifest dl.idx are on the card) ---- */
 
 enum { SBA_DL_NONE = 0, SBA_DL_WAIT, SBA_DL_ACTIVE, SBA_DL_DONE, SBA_DL_FAILED };
 
@@ -359,6 +357,10 @@ int sba_dl_cancel(
     const char *
         id); /* a waiting (or failed) download leaves the queue; the active one stops (sbn_download then removes its .part, as the PR did; a network fault keeps it for the next try). A message to the download worker (the row shows it at once): SBA_OK, or SBA_MEM when it could not be posted. A cancel the card did not take (stopped for this run, but the track waits again after a restart) is told through sba_dl_failure as SBA_STORAGE */
 void sba_dl_cancel_all(void);
+void sba_dl_hold(
+    void); /* UI thread: before the saved login is changed. Until sba_dl_release no download starts, so none is asked with a login it was not queued for (a file that is coming goes on, from the server it was asked from) */
+int sba_dl_release(
+    void); /* UI thread: the login is saved, or put back; a sba_dl_cancel_all for another server or user comes before this. What still waits goes on: SBA_OK, or SBA_MEM when tracks wait and no worker could be started (they start with the next sba_dl_resume) */
 int sba_dl_resume(
     void); /* UI thread: with the guard clear and no worker running, the waiting downloads (a queue the card kept over a reboot, or one the worker stopped at a lost Wi-Fi, a full card ...) start again, the one it stopped at last; the number waiting, 0 when nothing was started */
 int sba_dl_state(const char *id, int *code, unsigned *got,

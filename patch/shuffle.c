@@ -1,13 +1,7 @@
 /* M1+ Music Shuffle: Shuffle Songs, Shuffle Albums and Shuffle Folders from the M1+ Music menu.
  *
- * Copyright (c) 2026 Xin. MIT licence (see LICENSE).
- *
- * After q2-pod's Shuffle page (patch/navigation.c shuffle_play / shuffle_songs / shuffle_groups,
- * patch/playback.c rand_below / shuffle / make_order). The xorshift32 generator and its seeding,
- * the Fisher-Yates shuffle of the groups, the group orders (an album's disc, then track, then
- * path; a folder's path) and the user-facing messages follow q2-pod. q2-pod keeps the groups
- * together at play time with hooks in the stock player (mclNextSong, mclLoadPlayList, ...); here
- * Shuffle Albums/Folders build the whole queue up front, in its play order, and hand it to the
+ * The groups get a Fisher-Yates shuffle, each keeping its own order (an album's disc, then track, then path; a
+ * folder's path). Shuffle Albums/Folders build the whole queue up front, in its play order, and hand it to the
  * stock player in a sequential mode (docs/architecture.md).
  *
  * Shuffle itself (Apple Music's): stock's own Shuffle (mode 2, which draws from a pool and leaves
@@ -39,17 +33,18 @@
 #include "xfade.h"
 #include "nextalbum.h"
 #include "songops.h"
+#include "qsave.h"
+#include "lvhost.h"
 
 #define P(r, off) (*(char **)((char *)(r) + (off)))
-#define I(r, off) (*(int *)((char *)(r) + (off)))
 
 enum { SHUFFLE_SONGS = 0, SHUFFLE_ALBUMS = 1, SHUFFLE_FOLDERS = 2 }; /* tools/pod_pages.py */
 
 static unsigned rng __attribute__((section(".scratch")));
 static int by_folder __attribute__((section(".scratch"))); /* the group key of the sort in progress */
 
-/* xorshift32, seeded once from stock's generator and the tick clock (q2-pod playback.c
- * rand_below): stock's toolsRandnum reseeds from time() on every call, so two taps in the same
+/* xorshift32, seeded once from stock's generator and the tick clock:
+ * stock's toolsRandnum reseeds from time() on every call, so two taps in the same
  * second would repeat. */
 static unsigned rand_below(unsigned n) {
     if (!rng) rng = ((unsigned)toolsRandnum(0x7fffffff) ^ time_now_ms() * 2654435761u) | 1;
@@ -64,13 +59,14 @@ static const char *str(void *r, int field) {
     return s ? s : "";
 }
 
-/* The stock one-line message box, as the Songs page shows "file not found" (@0x52758c). */
+/* Non-blocking LVGL floating toast when an LVGL window is active; stock one-line message box otherwise. */
 static void toast_ms(const char *text, int ms) {
     struct {
         int kind, ms;
         char text[MSGINFO_TEXT], text2[MSGINFO_TEXT];
     } info;
     unsigned i;
+    if (lvh_toast(text, ms)) return;
     memset(&info, 0, sizeof info);
     info.kind = MSGINFO_KIND;
     info.ms = ms;
@@ -79,9 +75,7 @@ static void toast_ms(const char *text, int ms) {
 }
 static void toast(const char *text) { toast_ms(text, MSGINFO_MS); }
 
-/* ---------------------------------------------------------------------------
- * Apple-style Shuffle: the flag, the queue's reorder and the two hooks.
- */
+/* Apple-style Shuffle: the flag, the queue's reorder and the two hooks. */
 extern int stock_setmode_trampoline(int mode); /* stock mclSetPlayMode past the hook's prologue (patch/pod_asm) */
 extern int stock_loadplaylist_trampoline(void *queue, int pos, int cls); /* the same for mclLoadPlayList */
 
@@ -95,6 +89,10 @@ static struct {
     unsigned
         *orig; /* orig[slot] = the position the song at that slot had before the shuffle; NULL when there is none */
     unsigned n; /* the queue's size when orig was made: a different size means the queue changed and orig is stale */
+    unsigned char restore; /* one-shot guard from qsave_restore: keep the restored queue order in sh_load_playlist */
+    unsigned restore_n;
+    unsigned *restore_orig;
+    unsigned revision; /* queue edits, loads and changes of shuffle order, under sh_mutex */
 } sh __attribute__((section(".scratch")));
 
 enum {
@@ -114,6 +112,7 @@ static int flag(void) {
 }
 
 static void flag_save(int on) { /* on: the kind, 0 off */
+    ++sh.revision;
     sh.on = (unsigned char)on, sh.loaded = 1;
     home_write_atomic(SHUFFLE_FILE, on == SHUFFLE_KIND_ALBUMS ? "2\n"
                                     : on ? "1\n"
@@ -121,6 +120,7 @@ static void flag_save(int on) { /* on: the kind, 0 off */
 }
 
 static void drop_order(void) { /* with the payload lock held */
+    ++sh.revision; /* even a load into the same deque and size replaces the queue */
     free(sh.orig);
     sh.orig = (unsigned *)0, sh.n = 0;
 }
@@ -132,6 +132,21 @@ static void drop_order(void) { /* with the payload lock held */
 static unsigned sh_mutex[8] __attribute__((section(".scratch"), aligned(8)));
 static void sh_enter(void) { pthread_mutex_lock(sh_mutex); }
 static void sh_leave(void) { pthread_mutex_unlock(sh_mutex); }
+
+void pod_queue_lock(void) { sh_enter(); }
+void pod_queue_unlock(void) { sh_leave(); }
+const unsigned *pod_shuffle_orig(unsigned *n) {
+    if (n) *n = sh.n;
+    return sh.orig;
+}
+void pod_shuffle_arm_restore(unsigned n, unsigned *orig) {
+    sh_enter();
+    free(sh.restore_orig);
+    sh.restore = 1;
+    sh.restore_n = n;
+    sh.restore_orig = orig;
+    sh_leave();
+}
 
 /* Flag only, no reorder: for a request that is followed by a queue load (the loaded queue is shuffled by sh_load_playlist when the flag is on). The order
  * saved for the queue about to be replaced is dropped. */
@@ -295,13 +310,12 @@ static int flag_set(int on) {
         drop_order();
     if (r > 0) flag_save(on);
     sh_leave();
+    if (r > 0) qsave_mark_dirty();
     if (r > 0 && q && n > 1) cancel_preload();
     return r;
 }
 
-/* ---------------------------------------------------------------------------
- * Play Next / Play After: rows inserted into the playing queue in place (docs/modules/queue.md "Up Next"), through here so that Shuffle's saved order stays valid.
- */
+/* Play Next / Play After: rows inserted into the playing queue in place (docs/modules/queue.md "Up Next"), through here so that Shuffle's saved order stays valid. */
 static void row_swap(void *q, unsigned i, unsigned j) {
     char tmp[REC_SIZE];
     void *a = deque_at(q, i), *b = deque_at(q, j);
@@ -380,6 +394,7 @@ int pod_queue_insert(void *rows, int after) {
         }
     }
     sh_leave();
+    if (r == POD_INSERT_OK) qsave_mark_dirty();
     return r;
 }
 
@@ -419,21 +434,34 @@ int sh_set_mode(int mode) {
  * The payload lock is held across stock's load: it clears and refills the very deque another thread (DLNA) may be reordering under the lock, and stock's clear
  * frees the deque's blocks. Stock's function cannot re-enter a payload hook (docs/modules/shuffle.md, Locking), so the lock needs no recursion. */
 int sh_load_playlist(void *queue, int pos, int cls) {
-    int r;
+    int r, restored = 0;
     void *q;
     unsigned n;
     na_on_load(); /* Continue with Next Album: the armed load of an album page keeps its order, every other load drops it */
     sh_enter();
     r = stock_loadplaylist_trampoline(queue, pos, cls);
     drop_order();
-    if (!home_off() && flag()) {
-        q = play_queue();
-        n = q ? deque_size(q) : 0;
+    q = play_queue();
+    n = q ? deque_size(q) : 0;
+    if (sh.restore) {
+        unsigned *ro = sh.restore_orig;
+        unsigned rn = sh.restore_n;
+        sh.restore = 0;
+        sh.restore_orig = (unsigned *)0;
+        sh.restore_n = 0;
+        if (!home_off() && n == rn) {
+            restored = 1;
+            if (ro && flag()) sh.orig = ro, sh.n = n, ro = (unsigned *)0;
+        }
+        free(ro);
+    }
+    if (!restored && !home_off() && flag()) {
         if (n > 1 &&
             (n > SHUFFLE_MAX || !shuffle_load(q, n, pos >= 0 && (unsigned)pos < n ? (unsigned)pos : 0, flag())))
             flag_save(0);
     }
     sh_leave();
+    if (!restored) qsave_on_load();
     return r;
 }
 
@@ -447,6 +475,7 @@ void sh_clear_queue(void *deque) {
     deque_clear(deque);
     drop_order();
     sh_leave();
+    qsave_mark_dirty();
 }
 
 /* The mode changed: tell the remotes and the config as the stock mode button does after its change (@0x53d248..0x53d2a0). */
@@ -540,11 +569,9 @@ static void set_in_order(int fresh) {
         announce(mode);
 }
 
-/* ---------------------------------------------------------------------------
- * Album and folder order. One index entry per queued song; a heapsort (no libc callback into the
+/* Album and folder order. One index entry per queued song; a heapsort (no libc callback into the
  * payload) groups them, the groups get a random rank, a second sort puts them in play order, and
- * the queue's own records are then permuted in place, so no second copy of the library is made.
- */
+ * the queue's own records are then permuted in place, so no second copy of the library is made. */
 typedef struct {
     void *rec; /* the song's record inside the queue */
     unsigned group; /* pass 2: the group's random rank; while permuting, ~0 once placed */
@@ -612,7 +639,7 @@ static int group_cmp(const entry *a, const entry *b) {
 
 /* Pass 2: the groups in their random order; an album as the stock album page orders it (disc,
  * then track: getMusicByAlbum's sort @0x4e9660), then by path, so an untagged album keeps its
- * file-name order (q2-pod album_before); a folder by path; a CUE image's tracks by start. */
+ * file-name order; a folder by path; a CUE image's tracks by start. */
 static int play_cmp(const entry *a, const entry *b) {
     void *ra = a->rec, *rb = b->rec;
     int d;
@@ -703,7 +730,7 @@ static int group_order(void *queue, unsigned n, int folders) {
         return 0;
     }
     for (i = 0; i < groups; ++i) rank[i] = i;
-    for (i = groups; i > 1; --i) { /* Fisher-Yates (q2-pod make_order's group ranks) */
+    for (i = groups; i > 1; --i) { /* Fisher-Yates */
         unsigned t;
         j = rand_below(i);
         t = rank[i - 1], rank[i - 1] = rank[j], rank[j] = t;
@@ -732,10 +759,8 @@ static int group_order(void *queue, unsigned n, int folders) {
     return 1;
 }
 
-/* ---------------------------------------------------------------------------
- * The rows. 0 once Now Playing is opened, -1 with a message otherwise (nothing changed then: the
- * play mode is only set once the queue is ready and its first track is on the card).
- */
+/* The rows. 0 once Now Playing is opened, -1 with a message otherwise (nothing changed then: the
+ * play mode is only set once the queue is ready and its first track is on the card). */
 int shuffle_play(int kind) {
     void *list, *queue, *pick, *first;
     unsigned n, at = 0, idx = 0;
@@ -818,7 +843,7 @@ int shuffle_play(int kind) {
     return 0;
 }
 
-/* The album page's and the Songs page's Play and Shuffle buttons (patch/albumpage.c, patch/songs.c)
+/* The album page's and the Songs page's Play and Shuffle buttons (patch/lvalbum.c, patch/lvsongs.c)
  * use the same generator, message box and play-mode setters as the rows above: Shuffle turns the
  * flag on, Play turns it off (and Repeat one into List play), so Now Playing plays what was asked for. */
 unsigned pod_rand(unsigned n) { return rand_below(n); }
@@ -848,13 +873,85 @@ void (*cstl_pop_back(void))(void *) {
 /* Clear can run: libcstl is the pinned one and no DLNA service runs (the Queue page shows its button only then). The slot is bound once the queue was read (deque_size). */
 int pod_clear_ready(void) { return !dlna_running() && cstl_pop_back() != (void (*)(void *))0; }
 
+/* Only the UI owns this backup. Other writers invalidate it by changing sh.revision. */
+static struct {
+    void *rows, *queue, *first;
+    unsigned at, size, revision, *orig;
+    int pos;
+} undo __attribute__((section(".scratch")));
+
+void pod_queue_undo_drop(void) {
+    if (undo.rows) deque_destroy(undo.rows);
+    free(undo.orig);
+    memset(&undo, 0, sizeof undo);
+}
+
+int pod_queue_undo_ready(void) { return undo.rows != (void *)0; }
+
+/* Under the same lock as the edit. A failed copy still permits the edit without Undo. */
+static void undo_save(void *q, unsigned size, int pos, unsigned at, unsigned n) {
+    unsigned i;
+    pod_queue_undo_drop();
+    if (size > SHUFFLE_MAX) return;
+    undo.rows = _create_deque("stSongInfo");
+    if (!undo.rows) return;
+    deque_init(undo.rows);
+    if (sh.orig && sh.n == size) {
+        undo.orig = calloc(size, sizeof *undo.orig);
+        if (!undo.orig) goto fail;
+        memcpy(undo.orig, sh.orig, size * sizeof *undo.orig);
+    }
+    for (i = 0; i < n; ++i) {
+        _deque_push_back(undo.rows, deque_at(q, at + i));
+        if (deque_size(undo.rows) != i + 1) goto fail;
+    }
+    undo.queue = q, undo.first = deque_at(q, 0), undo.size = size - n, undo.at = at, undo.pos = pos;
+    return;
+fail:
+    pod_queue_undo_drop();
+}
+
+int pod_queue_undo(void) {
+    void *q;
+    void (*pop)(void *);
+    unsigned n, i;
+    int r = POD_INSERT_IDLE;
+    if (!undo.rows) return r;
+    sh_enter();
+    q = play_queue();
+    if (dlna_running())
+        r = POD_INSERT_DLNA;
+    else if (sh.revision == undo.revision && q == undo.queue && deque_size(q) == undo.size &&
+             deque_at(q, 0) == undo.first && mclGetPlayPos() == undo.pos && (pop = cstl_pop_back())) {
+        n = deque_size(undo.rows);
+        for (i = 0; i < n; ++i) {
+            _deque_push_back(q, deque_at(undo.rows, i));
+            if (deque_size(q) != undo.size + i + 1) break;
+        }
+        if (i != n) {
+            while (deque_size(q) > undo.size) pop(q);
+            r = POD_INSERT_MEMORY;
+        } else {
+            rows_rotate(q, undo.at, undo.size, n);
+            drop_order();
+            if (undo.orig) sh.orig = undo.orig, sh.n = undo.size + n, undo.orig = (unsigned *)0;
+            if (undo.at == (unsigned)undo.pos + 1) cancel_preload();
+            r = POD_INSERT_OK;
+        }
+    }
+    sh_leave();
+    pod_queue_undo_drop();
+    if (r == POD_INSERT_OK) qsave_mark_dirty();
+    return r;
+}
+
 /* Clear on the Queue page: every track after the play position is removed, the playing track and the history stay (docs/modules/queue.md). The deque is shortened in place: libcstl's
  * deque_pop_back runs the stSongInfo destructor @0x5dd550 (free, memset) on the last record and frees a block it empties; it allocates and copies nothing, and the records 0..pos are never
  * moved, rewritten or freed (so a stock reader of the playing track or of the history never sees a change). The payload lock is held for the whole removal, which re-reads the position
  * and the size first (what the lock excludes: our reorders, queue loads and clear, docs/modules/shuffle.md Locking). 1 cleared; 0 nothing after the play position; -1 refused (
  * libcstl is not the pinned one, or the DLNA service runs). The saved shuffle order describes a queue that is gone (the flag itself stays). A preload that is open already opened the old next file: it is closed with
  * stock's own Gapless setter (one send) before the first pop. */
-int pod_clear_upnext(void) {
+int pod_clear_upnext(int save) {
     void *q;
     void (*pop)(void *);
     unsigned n, keep;
@@ -872,14 +969,17 @@ int pod_clear_upnext(void) {
         r = -1;
         if (pop) {
             keep = (unsigned)pos + 1;
+            if (save) undo_save(q, n, pos, keep, n - keep);
             cancel_preload(); /* an open preload opened the old next file: closed, the Gapless setting put back */
             if (*(int *)MCL_PRELOAD_NEXT > pos) *(int *)MCL_PRELOAD_NEXT = -1;
             while (deque_size(q) > keep) pop(q);
             drop_order();
+            if (save) undo.revision = sh.revision;
             r = 1;
         }
     }
     sh_leave();
+    if (r == 1) qsave_mark_dirty();
     return r;
 }
 
@@ -917,10 +1017,10 @@ static void queue_remove_locked(void *q, unsigned size, unsigned idx, int pos, v
     pop(q);
 }
 
-static int queue_edit(unsigned from, unsigned to, int remove) {
+static int queue_edit(unsigned from, unsigned to, int remove, int save) {
     void *q;
     void (*pop)(void *) = (void (*)(void *))0;
-    unsigned size, *o;
+    unsigned size, *o, v, i;
     int pos, r = POD_EDIT_OK;
     sh_enter();
     q = play_queue();
@@ -932,26 +1032,40 @@ static int queue_edit(unsigned from, unsigned to, int remove) {
         r = POD_EDIT_RANGE;
     else if (remove && !(pop = cstl_pop_back()))
         r = POD_EDIT_LIBCSTL;
-    else if (remove)
-        queue_remove_locked(q, size, from, pos, pop);
-    else if (from != to) {
+    else if (remove || from != to) {
+        if (remove) to = size - 1;
         o = sh.orig && sh.n == size ? sh.orig : (unsigned *)0;
         if (sh.orig && !o) drop_order(); /* a stale order */
+        ++sh.revision;
+        if (save) {
+            undo_save(q, size, pos, from, 1);
+            undo.revision = sh.revision;
+        }
         if (from < to) {
             edit_reverse(q, o, from + 1, to);
             edit_reverse(q, o, from, to);
-        } else {
+        } else if (from > to) {
             edit_reverse(q, o, to, from - 1);
             edit_reverse(q, o, to, from);
         }
         if (from == (unsigned)pos + 1 || to == (unsigned)pos + 1) cancel_preload();
+        if (remove) {
+            if (o) {
+                v = o[size - 1];
+                for (i = 0; i + 1 < size; ++i) o[i] -= o[i] > v;
+                sh.n = size - 1;
+            }
+            if (*(int *)MCL_PRELOAD_NEXT >= (int)(size - 1)) *(int *)MCL_PRELOAD_NEXT = -1;
+            pop(q);
+        }
     }
     sh_leave();
+    if (r == POD_EDIT_OK && (remove || from != to)) qsave_mark_dirty();
     return r;
 }
 
-int pod_queue_move(unsigned from, unsigned to) { return queue_edit(from, to, 0); }
-int pod_queue_remove(unsigned i) { return queue_edit(i, i, 1); }
+int pod_queue_move(unsigned from, unsigned to) { return queue_edit(from, to, 0, 0); }
+int pod_queue_remove(unsigned i, int save) { return queue_edit(i, i, 1, save); }
 
 /* ---------------------------------------------------------------------------
  * NetEase Cloud Music queue helpers (patch/neplay.c, docs/modules/netease.md "Playback"): the playing queue's path of one NetEase
@@ -1007,6 +1121,7 @@ static int queue_replace_path(int expected_rec_id, const char *new_path, const c
         if (*(int *)MCL_PRELOAD_NEXT > pos) *(int *)MCL_PRELOAD_NEXT = -1;
     }
     sh_leave();
+    qsave_mark_dirty();
     return 0;
 }
 
@@ -1046,6 +1161,7 @@ int pod_queue_remove_netease(int expected_rec_id) {
     }
     queue_remove_locked(q, size, idx, pos, pop);
     sh_leave();
+    qsave_mark_dirty();
     return 0;
 }
 

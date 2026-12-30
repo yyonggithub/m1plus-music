@@ -1,7 +1,5 @@
 /* M1+ Music Line Out pill: an amber pill instead of the status bar's white "LO" text (docs/modules/lineout.md).
  *
- * Copyright (c) 2026 Xin. MIT licence (see LICENSE).
- *
  * While Line Out is on (the byte 0xa0a1c7), stock's show_sysbar_face (0x546748, the status bar's 1 s timer) and dropdown_showface (0x47624c, the pull-down's own bar copy, its own timer)
  * put the text "LO" in label_volume instead of the volume number, then call widget_set_text_utf8(label_volume, text) (0x546b90 / 0x4760e8), having shown the label
  * (widget_set_visible 1) earlier in the same call. Both call-site words `jalr widget_set_text_utf8` are now `jal lo_set_text` (the delay slot `move a0, s7` and a1 = the text stay stock's).
@@ -105,23 +103,35 @@ static void lo_sleep(void *bar, int kill) {
     if (!widget_get_visible(ind) != !on) m1_show(ind, on);
 }
 
+/* The Shuffle icon: pod_shuf right after img_playstate in view_bar_left, shown while Shuffle mode is active and
+ * stock's digital-out glyph is hidden (with both, the left group would exceed its 115 px box). Set only when it changes. */
+static int lo_shuf(void *parent, int kill) {
+    void *ind = widget_lookup(parent, SHUF_IND, 0), *dig;
+    int on;
+    if (!ind) return 0;
+    on = !kill && pod_play_mode() == MODE_SHUFFLE;
+    if (on && (dig = widget_lookup(parent, EQ_DIGITAL, 0)) != 0 && widget_get_visible(dig)) on = 0;
+    if (!widget_get_visible(ind) != !on) m1_show(ind, on);
+    return on;
+}
+
 /* The EQ mark (docs/modules/lineout.md "EQ mark"): pod_eq in the bar's left group, shown while the Equalizer switch is on (stock's equalizer_flag, the byte the Equalizer page and the per-output EQ keep) and the kill
- * switch is absent. Hidden while stock's digital-out glyph shows: with both, the group would run into the clock. Stock sets that glyph later in the same tick, so on the timer path the mark follows it one tick late; a window's init covers its first paint (lo_bar_refresh).
+ * switch is absent. Hidden while stock's digital-out glyph or the Shuffle icon shows: with both, the group would run into the clock. Stock sets that glyph later in the same tick, so on the timer path the mark follows it one tick late; a window's init covers its first paint (lo_bar_refresh).
  * Set only when it changes. A bar without the widget is left alone. */
-static void lo_eq(void *parent, int kill) {
+static void lo_eq(void *parent, int kill, int shuf) {
     void *ind = widget_lookup(parent, EQ_IND, 0), *dig;
     int on;
     if (!ind) return;
-    on = !kill && *(volatile unsigned char *)EQ_FLAG != 0;
+    on = !kill && !shuf && *(volatile unsigned char *)EQ_FLAG != 0;
     if (on && (dig = widget_lookup(parent, EQ_DIGITAL, 0)) != 0 && widget_get_visible(dig)) on = 0;
     if (!widget_get_visible(ind) != !on) m1_show(ind, on);
 }
 
-/* The pull-down's init (patch/pulldown.c, after stock's init, whose face call has set the digital-out glyph, and only without the kill switch): the EQ mark and the sleep timer icon at once, where its first
+/* The pull-down's init (patch/pulldown.c, after stock's init, whose face call has set the digital-out glyph, and only without the kill switch): the Shuffle icon, EQ mark and the sleep timer icon at once, where its first
  * face tick would come 500 ms later. The pill and the per-output EQ are the timer's. A window without the bar is left alone. */
 void lo_bar_refresh(void *win) {
     void *left = widget_lookup(win, LO_GROUP, 1);
-    if (left) lo_eq(left, 0);
+    if (left) lo_eq(left, 0, lo_shuf(left, 0));
     lo_sleep(win, 0);
 }
 
@@ -129,7 +139,7 @@ void lo_bar_refresh(void *win) {
 int lo_set_text(void *label, const char *text) {
     int r = widget_set_text_utf8(label, text);
     void *parent, *pill, *bar;
-    int kill;
+    int kill, shuf;
     if (!label) return r;
     parent = (void *)((int *)label)[LO_W_PARENT / 4];
     if (!parent) return r;
@@ -144,8 +154,9 @@ int lo_set_text(void *label, const char *text) {
             bar); /* the real bar (not the pull-down's copy) repainted when the window in front is painted otherwise */
         m1_bar_scrim_tick(bar); /* and when it was painted dimmed (or not) under another window than the one in front */
     }
-    if (!kill) peqout_sync(1); /* the per-output EQ follows Line Out and a USB DAC within a second (patch/peqout.c) */
-    lo_eq(parent, kill); /* after the sync above, which can turn the switch for the new output */
+    if (!kill) peqout_tick(); /* the per-output EQ follows Line Out and a USB DAC within a second (patch/peqout.c) */
+    shuf = lo_shuf(parent, kill);
+    lo_eq(parent, kill, shuf); /* after the sync above, which can turn the switch for the new output */
     pill = widget_lookup(parent, LO_PILL, 0);
     if (!pill) return r; /* no pill in this bar: stock's "LO" text stays */
     if (text && text[0] == 'L' && text[1] == 'O' && !text[2] && !kill) {

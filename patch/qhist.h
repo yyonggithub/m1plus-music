@@ -1,6 +1,4 @@
 /* M1+ Music Queue History: the local songs played, newest last, one file on the card (patch/qhist.c, docs/modules/qhist.md).
- *
- * Copyright (c) 2026 Xin. MIT licence (see LICENSE).
  */
 #pragma once
 
@@ -26,3 +24,7 @@ qh_entry *qhist_load(int *n);
 void qhist_free(qh_entry *e);
 /* Empties the History (the file rewritten with the magic line only). 0 when done, -1 when not (no card, the kill switch, the write failed). */
 int qhist_clear(void);
+/* Snapshots the raw, newline-terminated history file (always beginning with QH_MAGIC) for Undo; caller frees. */
+char *qhist_raw(unsigned *len);
+/* Atomically restores a raw snapshot from qhist_raw, keeping any entries appended since the clear after it. 0 on success. */
+int qhist_restore(const char *raw, unsigned len);

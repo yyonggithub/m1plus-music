@@ -103,6 +103,30 @@ ROWS = (
     ('tape_art', 'CLOSE_RECT[1]', 'TP_CLOSE_Y0'),
     ('tape_art', 'CLOSE_RECT[2]', 'TP_CLOSE_X1'),
     ('tape_art', 'CLOSE_RECT[3]', 'TP_CLOSE_Y1'),
+    ('tape_art', 'ARROW_AT[0]', 'TP_ARROW_X'),
+    ('tape_art', 'WASH_N', 'TP_WASH_N'),
+    ('tape_art', 'WASH_SRC', 'ART_SIZE'),
+    ('tape_art', 'HUB_BIG_PX', 'TP_HUB_BIG_PX'),
+    ('tape_art', 'HUB_BIG_FRAMES', 'TP_HUB_BIG_FRAMES'),
+    ('tape_art', 'STYLE_LABEL[0]', 'TP_SLABEL_X0'),
+    ('tape_art', 'STYLE_LABEL[1]', 'TP_SLABEL_Y0'),
+    ('tape_art', 'STYLE_LABEL[2]', 'TP_SLABEL_X1'),
+    ('tape_art', 'STYLE_LABEL[3]', 'TP_SLABEL_Y1'),
+    ('tape_art', 'STYLE_LABEL_R', 'TP_SLABEL_R'),
+    ('tape_art', 'PRINT_STRIP[0]', 'TP_PRINT_Y0'),
+    ('tape_art', 'PRINT_STRIP[1]', 'TP_PRINT_Y1'),
+    ('tape_art', 'PRINT_TOP', 'TP_PRINT_TOP'),
+    ('tape_art', 'PRINT_FADE', 'TP_PRINT_FADE'),
+    ('tape_art', 'STAMP_WIN[0]', 'TP_STAMP_WIN_X0'),
+    ('tape_art', 'STAMP_WIN[1]', 'TP_STAMP_WIN_Y0'),
+    ('tape_art', 'STAMP_WIN[2]', 'TP_STAMP_WIN_X1'),
+    ('tape_art', 'STAMP_WIN[3]', 'TP_STAMP_WIN_Y1'),
+    ('tape_art', 'STAMP_BOSS_R', 'TP_STAMP_BOSS_R'),
+    ('tape_art', 'STAMP_ARROW_Y', 'TP_STAMP_ARR_Y'),
+    ('tape_art', 'PLAY_CENTER_Y', 'TP_PLAY_CENTER_Y'),
+    ('tape_art', 'STAMP_X', 'TP_STAMP_X'),
+    ('tape_art', 'STAMP_Y', 'TP_STAMP_Y'),
+    ('tape_art', 'STAMP_SZ', 'TP_STAMP_SZ'),
     ('tape_art', 'REEL_CX[0]', 'TP_REEL_X0'),
     ('tape_art', 'REEL_CX[1]', 'TP_REEL_X1'),
     ('tape_art', 'REEL_CY', 'TP_REEL_Y'),
@@ -226,9 +250,9 @@ def enum_rows():
     src = os.path.join(ROOT, 'patch', 'm1plus.c')
     tab = re.search(r'sw_tab\[\] = \{(.*?)\n\};', open(src, encoding='utf-8').read(), re.S)
     c_sw = sorted(getattr(pod_pages, n) for n in re.findall(r'\{(ACT_\w+),', tab.group(1))) if tab else None
-    p_sw = sorted(a for a in pod_pages.SWITCH_ACTIONS if a != pod_pages.ACT_PEQ_SWITCH)
+    p_sw = sorted(a for a in pod_pages.SWITCH_ACTIONS if a not in (pod_pages.ACT_PEQ_SWITCH, pod_pages.ACT_COVNAME))
     if c_sw == p_sw: return 1, []
-    return 0, [f'switch rows: patch/m1plus.c sw_tab {c_sw} vs tools/pod_pages.py SWITCH_ACTIONS (less ACT_PEQ_SWITCH) {p_sw}']
+    return 0, [f'switch rows: patch/m1plus.c sw_tab {c_sw} vs tools/pod_pages.py SWITCH_ACTIONS (less ACT_PEQ_SWITCH, ACT_COVNAME) {p_sw}']
 
 
 def main():

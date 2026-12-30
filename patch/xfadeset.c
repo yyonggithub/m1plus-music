@@ -1,8 +1,6 @@
 /* M1+ Music Crossfade, demo's side (docs/modules/crossfade.md): persistent settings, smart cross-album decision,
  * runtime tmpfs record (/tmp/m1plus-xfade) and early gapless preload via Hook 36 (rd_auto_change).
  *
- * Copyright (c) 2026 Xin. MIT licence (see LICENSE).
- *
  * The user's settings live on flash (XFADE_SET_FILE: one character, 'a'..'l' on with 1..12 s, 'A'..'L' off with the
  * duration kept, missing off with 5 s; XFADE_AUTO_FILE: '0' Always, missing or '1' Keep Albums Gapless). The player never reads flash for crossfade: demo writes the
  * effective per-transition duration (0 when skipped for same-album, DSD, CUE, podcasts, audiobooks, short tracks or
@@ -293,44 +291,4 @@ int xfade_auto_change(void) {
     if (preload == 0 && (running ? xf.last_rt != 0 || xf.last_keep != keep : xf.last_rt > 0 || xf.last_keep > 0))
         xf_write_runtime(0, keep);
     return mclAutoChange();
-}
-
-/* The Crossfade page (tools/pod_pages.py PSXFADE_PAGE, tools/pod_ui.py cards_xfade): below the switch card the duration header and card, Keep Albums Gapless and the note show while the switch is on (hidden they
- * are also insensitive, and close up); the slider (1 .. 12 s) and its text follow the saved duration. */
-static void xf_text(void *win) {
-    char buf[40];
-    void *t = widget_lookup(win, "pod_xf_val", 1);
-    int sec = xfade_sec();
-    if (!t) return;
-    snprintf(buf, sizeof buf, "%d %s", sec, TR(sec == 1 ? "second" : "seconds"));
-    widget_set_text_utf8(t, buf);
-}
-
-void xfade_show(void *win) {
-    static const char *const names[] = {"pod_sec0", "pod_xfcard", "pod_row1", "pod_note0", "pod_note1"};
-    int on = xfade_on(), i;
-    void *s;
-    for (i = 0; i < 5; i++) {
-        void *w = widget_lookup(win, names[i], 1);
-        if (w) widget_set_visible(w, on, 0), widget_set_sensitive(w, on);
-    }
-    s = widget_lookup(win, "pod_xf_slider", 1);
-    if (s) widget_set_prop_int(s, "value", xfade_sec());
-    xf_text(win);
-}
-
-static int xf_slider(void *ctx, void *e) {
-    void *s = widget_lookup(ctx, "pod_xf_slider", 1);
-    (void)e;
-    if (!s) return RET_OK;
-    xfade_sec_set(widget_get_prop_int(s, "value", xfade_sec()));
-    xf_text(ctx);
-    return RET_OK;
-}
-
-void xfade_opened(void *win) {
-    void *s = widget_lookup(win, "pod_xf_slider", 1);
-    if (!s) return;
-    widget_on(s, EVT_VALUE_CHANGING, (void *)xf_slider, win);
-    widget_on(s, EVT_VALUE_CHANGED, (void *)xf_slider, win);
 }

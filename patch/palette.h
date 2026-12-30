@@ -1,7 +1,4 @@
 /* The palette (patch/palette.c, docs/modules/accent.md): the colours the painter gets, mapped at run time over the same assets, by the background (Black or Light) and the accent.
- *
- * Copyright (c) 2026 Xin. MIT licence (see LICENSE). The approach, the flip and the image rules are q2-pod's Light Mode (its navigation.c ringnav_style_color / ringnav_image_add,
- * `ui_ink`).
  */
 #pragma once
 
@@ -38,17 +35,19 @@ unsigned pal_fill(void);
 /* A colour (color_t: bytes r, g, b, a) as the payload draws it: flipped in Light Mode when neutral, else as it is. A clear colour (alpha 0) stays clear. */
 unsigned ui_ink(unsigned c);
 
-/* The saved background: 0 Black (the default), 1 Tinted, 2 Light, 3 Light Auto (light from LIGHT_FROM to LIGHT_UNTIL by the clock; Light is not in the picker). pal_bg_set saves it
- * atomically (/mnt/data/m1plus/appearance-background), applies it (cached images dropped, the screen repainted) and returns the mode, or -1 (an unknown mode, or a failed save: the saved
- * one is unchanged). */
+/* The saved background: 0 Black (the default), 2 Light, 3 Light Auto (light from LIGHT_FROM to LIGHT_UNTIL by the clock).
+ * Legacy BG_FILE == "1" migrates on read to Black (0) + Tinted (1). pal_bg_set saves atomically and applies at once. */
 int pal_bg_mode(void);
 int pal_bg_set(int mode);
+
+/* Independent Tinted switch: washes Dark and Light surfaces with the chosen Accent (no-op while Neutral). */
+int pal_tinted(void);
+int pal_tint_saved(void);
+int pal_tint_toggle(void);
 
 /* The flip of one neutral channel / colour and the tint a cover-tinted page shows (pure; test/pod/palette.py runs them against tools/palette.py). */
 unsigned light_flip(unsigned c);
 int light_is_neutral(unsigned c);
-/* The colour a cover-tinted page puts under its text: the tone itself (never a role colour: pal_not_role), or in Light Mode the page's neutral colour (the chromatic dark tone cannot flip, and the page's text does). */
-unsigned pal_tone(unsigned tone);
 /* A colour derived from a cover (a tone, a shade of it, the status bar's colour) that is a role colour (a pressed row, the progress fill) moved one LSB off it; any other as it is. */
 unsigned pal_not_role(unsigned c);
 

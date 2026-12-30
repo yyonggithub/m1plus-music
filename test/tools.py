@@ -96,6 +96,17 @@ def workflow_tests():
         expect('quick timings cannot overwrite stress scheduling history',
                workflow.read(check.timing_file(True)) == {'patch:pcpng': 60}
                and workflow.read(check.timing_file(False)) == {'patch:pcpng': 2})
+    fresh = ['patch:lvpeq/new_a', 'patch:lvpeq/new_b']
+    known = {'patch:lvpeq/slow': 15, 'patch:lvpeq/short': 0.3, 'patch:lvpeq/shorter': 0.1}
+    render = 'patch:dmpage/constants_tests'
+    todo = [*known, *fresh, render, 'docs']
+    for history in ({}, known):
+        batches = list(check._schedule_batches(todo, history))
+        expect('render before emulation, new sections claimed individually before short work',
+               batches[0] == [render] and check._needs_fork(render) and not check._needs_fork('patch:dmpage/play_tests')
+               and sorted(x for batch in batches for x in batch) == sorted(todo)
+               and all([n] in batches for n in fresh)
+               and (not history or all(batches.index([n]) < len(batches) - 1 for n in fresh)))
     expect('empty test selection refused', refused(lambda: check.parse_tests([','])))
     expect('SIGILL named in diagnostics', workflow.exit_description(-signal.SIGILL) == 'SIGILL')
 
@@ -181,6 +192,39 @@ def workflow_tests():
         rc, log = workflow.run_logged([sys.executable, '-I', __file__, '--timeout-child'], Path(td) / 'timeout.log', timeout=0.1)
         expect('hung test killed with a recorded timeout', rc == 124 and 'TIMEOUT' in log)
 
+    # _dev_test_keys and _hash_paths fail fast on stale/missing paths; docs is never cached
+    for bad in (lambda: check._hash_paths(['no-such-path-xyz']),
+                lambda: check._hash_paths(['Makefile'], exclude=('no-such-exclude-xyz',))):
+        try: bad(); raised = False
+        except FileNotFoundError: raised = True
+        expect('missing _hash_paths entry raises FileNotFoundError', raised)
+    dkeys = check._dev_test_keys(check.ALL_TESTS, False, '')
+    expect('_dev_test_keys covers all tests except docs and validates every path',
+           'docs' not in dkeys and len(dkeys) == len(check.ALL_TESTS) - 1)
+    hash_paths = check._hash_paths
+    def changed_host(paths, **kw):
+        return hash_paths(paths, **kw) + ('changed' if 'test/coverflow.py' in paths else '')
+    with patch.object(check, '_hash_paths', side_effect=changed_host):
+        changed_keys = check._dev_test_keys(check.PATCH['coverflow'], False, '')
+    expect('host renderer changes invalidate the pod render tests',
+           all(changed_keys[k] != dkeys[k] for k in check.PATCH['coverflow']))
+    expect('fullscreen stack tests track all four page helpers',
+           {'tape', 'vinyl', 'vu', 'ipod'} <= set(check._sibling_map()['lvgl']))
+    excl_tokens = tuple(p.split('/', 1)[1] if p.startswith('patch/') else p for p in check.DEMO_EXCLUDES)
+    leaks = [f'{m}:{tok}' for m in check.MODULES if m not in ('wpa', 'bootlogo', 'bluealsa')
+             for tok in excl_tokens if tok in Path(ROOT, 'test/pod', m + '.py').read_text()]
+    expect('no non-isolated pod test references DEMO_EXCLUDES', not leaks)
+
+    # worker timeout recovery: killing before draining stderr never hangs on a stuck child
+    t0 = time.monotonic()
+    p = subprocess.Popen([sys.executable, '-I', __file__, '--stuck-child'],
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1, start_new_session=True)
+    line = check._readline_timeout(p.stdout, 0.2)
+    check._kill_proc(p)
+    err = p.stderr.read()
+    for s in (p.stdin, p.stdout, p.stderr): s.close()
+    expect('stuck worker killed before draining stderr', line is None and 'stuck' in err and time.monotonic() - t0 < 2.0)
+
     # Payload data is downstream of the cached battery/font/space base.
     with patch.object(buildcache, 'data_sha', side_effect=AssertionError('payload dependency in base')):
         expect('base key excludes payload data', bool(buildcache.base_key('stock', 'mod_battery', 'mod_font', 'mod_space')))
@@ -218,6 +262,97 @@ def icon_fetch_tests():
             try: mod_icons.fetch_missing(t, [(os.path.join(svg, 'typo.svg'), 'package/icons/typo.svg', True)]); refused = False
             except SystemExit: refused = True
         expect('icon fetch refuses a required glyph the tarball lacks', refused and not os.path.exists(os.path.join(svg, 'typo.svg')))
+
+
+def manual_light_tests():
+    """The manual's frames flip the build's icons on the Light background, as the player's image hook does; covers stay."""
+    from PIL import Image
+    with patch.object(sys, 'path', [os.path.join(ROOT, 'tools', 'preview'), *sys.path]), tempfile.TemporaryDirectory() as td:
+        import manual_frames as frames
+        icon = Image.new('RGBA', (8, 8)); icon.putpixel((3, 3), (255, 255, 255, 255)); icon.save(Path(td) / 'icon.png')
+        cover = {'file:///c.jpg': (1, 1, b'\xff\xff\xff\xff')}
+        for value, want in ((b'0\n', 255), (b'2\n', 0x16)):
+            pictures = frames.Pictures(td, {'icon': (1, 1, b'\0' * 4), **cover}, {frames.BACKGROUND: value})
+            w, _, px = pictures['icon']; at = (3 * w + 3) * 4
+            expect(f'background {value}: a white icon is drawn {want}', tuple(px[at:at + 4]) == (want, want, want, 255))
+            expect(f'background {value}: a cover keeps its colours', pictures['file:///c.jpg'] == cover['file:///c.jpg'])
+
+
+def manual_art_tests():
+    """Missing artwork and simultaneous first downloads by the manual's shot workers."""
+    from concurrent.futures import ThreadPoolExecutor
+    from PIL import Image
+    with patch.object(sys, 'path', [os.path.join(ROOT, 'tools', 'preview'), *sys.path]), tempfile.TemporaryDirectory() as td:
+        import manual_sample as sample
+        with patch.object(sample, '_root', return_value=td), patch('urllib.request.urlopen', side_effect=OSError('offline')):
+            for kind, key in [('podcast', 'radiolab'), ('book', 'Pride and Prejudice')]:
+                cover = sample.media_cover(kind, key)
+                expect(f'offline {kind} has a drawable cover', cover.mode == 'RGB' and cover.width == cover.height > 0)
+
+    with tempfile.TemporaryDirectory() as td:
+        path = Path(td) / 'cover.png'
+        data = io.BytesIO(); Image.new('RGB', (2, 2), 'blue').save(data, 'PNG')
+        ready, replace = threading.Barrier(2), os.replace
+        def publish(src, dst):
+            ready.wait(timeout=5)   # both writers have finished their temporary files
+            replace(src, dst)
+        with patch('urllib.request.urlopen', side_effect=lambda *a, **kw: io.BytesIO(data.getvalue())), \
+                patch('os.replace', publish), patch('time.sleep'), ThreadPoolExecutor(2) as pool:
+            jobs = [pool.submit(sample._download, str(path), 'https://example.com/cover.png') for _ in range(2)]
+            expect('concurrent downloads both succeed', all(job.result() == str(path) for job in jobs))
+        expect('one complete cached cover and no temporary files', path.read_bytes() == data.getvalue() and list(Path(td).iterdir()) == [path])
+
+
+def fast_uc_tests():
+    """fast_uc.c ABI guard and memory-hook fault propagation (standalone Unicorn, no firmware needed)."""
+    import ctypes
+    from unicorn import Uc, UC_ARCH_MIPS, UC_MODE_MIPS32, UC_MODE_LITTLE_ENDIAN, UC_HOOK_CODE
+    from unicorn.mips_const import UC_MIPS_REG_A0, UC_MIPS_REG_A1, UC_MIPS_REG_A2, UC_MIPS_REG_V0, UC_MIPS_REG_RA, UC_MIPS_REG_PC
+    sys.path.insert(0, os.path.join(ROOT, 'test', 'pod'))
+    import harness
+    fuc = harness._fast_uc()
+    expect('fast_uc.c compiles and loads', fuc is not None)
+    if fuc is None: return
+    lib, _, _, mem_cb_ptr = fuc
+    expect('fast_uc ABI rejects mismatched sizes',
+           lib.fast_uc_abi(ctypes.sizeof(harness._BlockState), ctypes.sizeof(harness._FastMemState),
+                           ctypes.sizeof(harness._FastMemCtx), harness._FastMemState.err.offset) == 1
+           and lib.fast_uc_abi(1, ctypes.sizeof(harness._FastMemState),
+                               ctypes.sizeof(harness._FastMemCtx), harness._FastMemState.err.offset) == 0)
+    u = Uc(UC_ARCH_MIPS, UC_MODE_MIPS32 | UC_MODE_LITTLE_ENDIAN)
+    CODE, DATA, RET, BAD = 0x400000, 0x500000, 0x400100, 0xdead0000
+    u.mem_map(CODE, 0x1000); u.mem_map(DATA, 0x1000)
+    st = harness._FastMemState(7, DATA, DATA, DATA, DATA + 0x1000, DATA, DATA + 0x1000, 0)
+    st_ptr = ctypes.pointer(st)
+    ctxs = []
+    for i, bit in enumerate((1, 2, 4)):
+        addr = CODE + i * 8
+        ctx = harness._FastMemCtx(st_ptr, bit); ctxs.append(ctx)
+        hh = ctypes.c_size_t()
+        harness._UCLIB.uc_hook_add(u._uch, ctypes.byref(hh), UC_HOOK_CODE, mem_cb_ptr, ctypes.byref(ctx), ctypes.c_uint64(addr), ctypes.c_uint64(addr))
+
+    def run_mem(idx, a0, a1, a2):
+        st.err = 0
+        for r, v in ((UC_MIPS_REG_A0, a0), (UC_MIPS_REG_A1, a1), (UC_MIPS_REG_A2, a2), (UC_MIPS_REG_RA, RET)):
+            u.reg_write(r, v)
+        u.emu_start(CODE + idx * 8, RET, count=16)
+        return st.err, u.reg_read(UC_MIPS_REG_PC), u.reg_read(UC_MIPS_REG_V0)
+
+    err, pc, v0 = run_mem(2, DATA, 0x5a, 16)
+    expect('fast_mem_cb valid memset fills memory', err == 0 and pc == RET and v0 == DATA and bytes(u.mem_read(DATA, 16)) == b'\x5a' * 16)
+    err, pc, v0 = run_mem(0, DATA + 32, DATA, 16)
+    expect('fast_mem_cb valid memcpy copies memory', err == 0 and pc == RET and v0 == DATA + 32 and bytes(u.mem_read(DATA + 32, 16)) == b'\x5a' * 16)
+    u.mem_write(DATA, b'0123456789abcdef')
+    err, pc, _ = run_mem(1, DATA + 4, DATA, 12)
+    expect('fast_mem_cb overlapping memmove is safe', err == 0 and pc == RET and bytes(u.mem_read(DATA + 4, 12)) == b'0123456789ab')
+    for label, idx, a0, a1, a2 in (
+        ('memcpy unmapped src', 0, DATA, BAD, 16), ('memcpy unmapped dst', 0, BAD, DATA, 16),
+        ('memcpy unmapped self', 0, BAD, BAD, 16), ('memmove unmapped src', 1, DATA, BAD, 16),
+        ('memmove unmapped dst', 1, BAD, DATA, 16), ('memset zero unmapped dst', 2, BAD, 0, 16),
+        ('memset non-zero unmapped dst', 2, BAD, 0x5a, 16),
+    ):
+        err, pc, _ = run_mem(idx, a0, a1, a2)
+        expect(f'fast_mem_cb reports fault on {label}', err != 0 and pc != RET)
 
 
 def main():
@@ -259,9 +394,9 @@ def main():
 
     # check.py --test: names resolve to patch modules (a module with SECTIONS: one test per section) or the named tests; unknown names are refused
     expect('--test resolves a patch module', check.parse_tests(['home,tools']) == ['patch:home', 'tools'])
-    albums = [f'patch:albums/{s}' for s in check.sections('albums')]
-    expect('a module with SECTIONS is one test per section, by name or as patch:', len(albums) > 1 and check.parse_tests(['albums']) == check.parse_tests(['patch:albums']) == albums)
-    expect('--test runs one section', check.parse_tests([albums[1][6:]]) == [albums[1]])
+    songs = [f'patch:songs/{s}' for s in check.sections('songs')]
+    expect('a module with SECTIONS is one test per section, by name or as patch:', len(songs) > 1 and check.parse_tests(['songs']) == check.parse_tests(['patch:songs']) == songs)
+    expect('--test runs one section', check.parse_tests([songs[1][6:]]) == [songs[1]])
     try: check.parse_tests(['nosuchtest']); refused = False
     except SystemExit: refused = True
     expect('--test refuses an unknown name', refused)
@@ -316,7 +451,10 @@ def main():
         except ValueError: refused = True
         expect(f'autotime refuses a changed byte at {a:#x} and writes nothing', refused and bytes(img) == before)
     icon_fetch_tests()
+    manual_light_tests()
+    manual_art_tests()
     workflow_tests()
+    fast_uc_tests()
     print(f'{ok} passed, {fail} failed')
     sys.exit(1 if fail else 0)
 
@@ -324,4 +462,5 @@ def main():
 if __name__ == '__main__':
     if sys.argv[1:] == ['--signal-child']: os.kill(os.getpid(), signal.SIGTERM)
     elif sys.argv[1:] == ['--timeout-child']: time.sleep(10)
+    elif sys.argv[1:] == ['--stuck-child']: sys.stderr.write('stuck\n'); sys.stderr.flush(); time.sleep(10)
     else: main()

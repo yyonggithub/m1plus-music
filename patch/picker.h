@@ -1,7 +1,5 @@
 /* The Add to Playlist picker: our own page in place of the stock playlist picker (docs/modules/picker.md).
- *
- * Copyright (c) 2026 Xin. MIT licence (see LICENSE).
- * The page is the Playlists page (patch/playlists.c) in pick mode; this file holds what the add needs: a copy of the list and the marks made when the picker opened,
+ * The page is patch/lvpick.c; this is what the add needs (patch/picker.c): a copy of the list and the marks made when the picker opened,
  * and the stock batch_add_file called as the stock picker's row handler (@0x53ef00) calls it.
  */
 #pragma once
@@ -19,25 +17,40 @@ int picker_open_rec(int cls, void *rec);
 #define PICKER_FAVOURITES (-1)
 
 /* Adds the picker's songs to `playlist` (or PICKER_FAVOURITES) through batch_add_file on the copy and the marks. A playlist (not Favourites, whose `name` is unused) is
- * stamped as updated (patch/plmeta.c). Returns 1 on success, 0 when the selection could not be made. Playlists page only. */
+ * stamped as updated (patch/plmeta.c). Returns 1 on success, 0 when the selection could not be made. */
 int picker_add(int playlist, const char *name);
 
 /* Removes the picker's songs from `playlist` (or PICKER_FAVOURITES): deleteMusicFromFav for Favourites, or so_remove_ids on this playlist's matching song rows alone.
- * A playlist that lost a row is stamped as updated. Returns 1 only when every matching row was removed (and Favourites no longer holds any marked row), 0 otherwise. Playlists page only. */
+ * A playlist that lost a row is stamped as updated. Returns 1 only when every matching row was removed (and Favourites no longer holds any marked row), 0 otherwise. */
 int picker_remove(int playlist, const char *name);
+
+/* What a picker's row shows: has songs of the picker's are in the playlist, want is what the user asked (-1, 0, 1).
+ * 0 empty, 1 some, 2 all. */
+int picker_state(int has, int want);
+/* A tap on the row (fresh: it had not been read, and only shows what it holds if it holds some). */
+void picker_flip(int has, signed char *want, int fresh);
+typedef struct {
+    int id; /* a playlist's, or PICKER_FAVOURITES */
+    const char *name;
+    int *has;
+    signed char *want;
+} picker_ref;
+/* Done: rows 0 .. n - 1 that `ref` answers are applied. 1: the picker is over (said); 0: some failed (said), they keep
+ * what was asked, and `rescan` read them again after a failed removal. */
+int picker_done(int n, int (*ref)(int i, picker_ref *r), void (*rescan)(int i));
 
 /* How many songs the picker adds (the marked rows, a song marked twice once); 0 with no picker. */
 unsigned picker_count(void);
 
-/* How many of the songs being added the stock song list `songs` holds (by so_song_key: path and CUE span, as stock's duplicate check). 0 with no picker. Playlists page
- * only: its scan of each playlist, so the row of a playlist that holds them all shows the tick (docs/modules/picker.md "Already there"). */
+/* How many of the songs being added the stock song list `songs` holds (by so_song_key: path and CUE span, as stock's duplicate check). 0 with no picker. For the page's
+ * scan of each playlist, so the row of a playlist that holds them all shows the tick (docs/modules/picker.md "Membership"). */
 int picker_in(void *songs);
 
 /* The same for Favourites: its stock query (loadLocalClassList(0xf00a), into *pdeq_showlist), then the browsing record put back. */
 int picker_in_fav(void);
 
-/* The browsing record as it was when the picker opened (after each stock query the picker runs). No-op when no picker is open. Playlists page only. */
+/* The browsing record as it was when the picker opened (after each stock query the picker runs). No-op when no picker is open. */
 void picker_restore(void);
 
-/* The picker's page is gone: the record put back, the copies freed. Playlists page only. */
+/* The picker's page is gone: the record put back, the copies freed. */
 void picker_release(void);

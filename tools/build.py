@@ -22,7 +22,7 @@ from pathlib import Path
 
 ZIP = paths.ZIP     # this checkout's firmware/, else the main checkout's (tools/paths.py)
 ZIP_SHA = 'eddbec78d1994e64973461fe46ebcfad5022a448bde529fd0cbadbf6e183aef4'
-VERSION = '1.16.0'  # major.minor.patch: the release, its git tag and GitHub release, About
+VERSION = '1.14.1'  # major.minor.patch: the release, its git tag and GitHub release, About
 STOCK_VERSION = 'V2.3'  # the official firmware this mod is built on (its built-in version literal)
 PKG_PREFIX = workflow.PKG_PREFIX  # the package's line-2 prefix (tools/workflow.py)
 TAG = PKG_PREFIX + '-' + VERSION  # what the updater compares (firmware_v20.info line 2: must contain V and differ from the stock version)
@@ -44,6 +44,7 @@ STEPS = [('mod_theme', []), ('mod_lists', []), ('mod_nowplaying', []), ('mod_boo
          ('mod_icons', []), ('mod_strings', []), ('mod_polish', []), ('mod_overlays', []),
          ('mod_cacerts', []), ('mod_cardrun', []), ('mod_webapp', []), ('mod_wpa', []), ('mod_player', []),
          ('mod_bluealsa', []), ('mod_watchdog', [])]
+DEMO_STEPS = frozenset(('mod_lockscreen',))   # steps that patch stock immediates in release/bin/demo; run directly so dev tags don't bust or bloat the step cache
 BASE = ('mod_battery', 'mod_font', 'mod_space')     # stock tree -> battery art, font, space (cached as one stage)
 
 def sha256(p):
@@ -71,17 +72,30 @@ def make_tree(stock, mod, cache, tag=TAG):
         run(os.path.join(TOOLS, 'mod_space.py'), mod)                      # .pdr zero + remove + theme1 tree
         bc.store_base(key, mod)
     stage_report('base: battery, font, space', t, cached)
+    demo_rel = 'rootfs/release/bin/demo'
     before = bc.snap(mod)
     run(os.path.join(TOOLS, 'pod.py'), mod, '--tag', tag)
     changed, removed, _ = bc.delta_since(before, mod)
-    prev = bc.H('pod', key, bc.delta_sha(mod, changed, removed))
+    # Only DEMO_STEPS touch demo; keying non-demo steps on pod's non-demo assets lets dev-tag and C-only rebuilds reuse every other step's delta.
+    pod_assets = [r for r in changed if r != demo_rel and not r.startswith('podbuild/')]
+    prev = bc.H('pod', key, bc.delta_sha(mod, pod_assets, removed))
     for module, args in STEPS:
-        t = time.time(); prev = bc.step_key(prev, module, args)
+        t = time.time()
+        if module in DEMO_STEPS:
+            before = bc.snap(mod)
+            run(os.path.join(TOOLS, module + '.py'), mod, mod, *args)
+            changed, removed, _ = bc.delta_since(before, mod)
+            non_demo = [r for r in changed if r != demo_rel]
+            prev = bc.H(bc.step_key(prev, module, args), bc.delta_sha(mod, non_demo, removed))
+            continue
+        prev = bc.step_key(prev, module, args)
         if bc.have_step(prev): bc.apply_delta(prev, mod); stage_report(module, t, True); continue
         before = bc.snap(mod)
         run(os.path.join(TOOLS, module + '.py'), mod, mod, *args)
         if bc.ENABLED:
-            changed, removed, _ = bc.delta_since(before, mod); bc.store_delta(prev, mod, changed, removed)
+            changed, removed, _ = bc.delta_since(before, mod)
+            if demo_rel in changed: sys.exit(f'{module} modified {demo_rel}; add it to DEMO_STEPS')
+            bc.store_delta(prev, mod, changed, removed)
     t = time.time(); prev = bc.step_key(prev, 'mod_theme', ['--scan'])     # contrast scan of the finished tree: a pass is kept as an empty step
     if bc.have_step(prev): stage_report('mod_theme --scan', t, True); return
     run(os.path.join(TOOLS, 'mod_theme.py'), '--scan', mod, stock)

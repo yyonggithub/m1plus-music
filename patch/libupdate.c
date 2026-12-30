@@ -2,7 +2,7 @@
  *
  * Auto Update is stock's own switch, the byte autoscan_flag ([SYSSET] AUTOSCAN): stock's toggle (0x4afb1c) stores the xor of the byte and writes the ini with write_int_config, nothing else
  * (tools/pod_pins.py LIBUPDATE_PINS). Update Now is stock's row handler (0x4afad0): navigator_to_with_context("dialog/scanmusic_dialog", four zero words), a full scan. Choose Folders is stock's handler
- * (0x4afc54): toolsCheckMount("/mnt/mmc"), then navigator_to("systemset/specfolder_page"); with no card its message box (msg_nottf). lu_folders keeps the check and opens our folder picker (patch/lupick.c); stock's page is the fallback.
+ * (0x4afc54): toolsCheckMount("/mnt/mmc"), then navigator_to("systemset/specfolder_page"); with no card its message box (msg_nottf). lu_folders keeps the check and opens our folder picker (patch/lvedit.c); stock's page is the fallback.
  *
  * Last Updated is ours: one decimal Unix time on the card (/mnt/mmc/.m1plus/library-updated), written by lu_scan_finish, the hook at the scan dialog's finish branch (tools/pod.py LIBUPDATE_SITE, payload
  * hook 34). Stock's timer callback 0x47c0c0 calls its refresh 0x47bc14 (the "finished" texts) at the first tick that sees the worker's state word (0xa08150) above 0; the state is 1 at that tick and
@@ -14,7 +14,10 @@
 #include "i18n.h"
 #include "home.h"
 #include "common.h"
+#include "utf8.h"
 #include "entries.h"
+#include "lvedit.h"
+#include "sorttags.h"
 
 #define autoscan_flag (*(volatile unsigned char *)AUTOSCAN_FLAG)
 #define scan_state (*(volatile int *)SCAN_STATE)
@@ -46,10 +49,10 @@ void lu_update_now(void) {
     navigator_to_with_context("dialog/scanmusic_dialog", ctx);
 }
 
-/* Choose Folders, as stock's row handler (0x4afc54): the card must be mounted, else stock's message box. With the card, our picker (patch/lupick.c); stock's page only where that will not open. */
+/* Choose Folders, as stock's row handler (0x4afc54): the card must be mounted, else stock's message box. With the card, our picker (patch/lvedit.c); stock's page only where that will not open. */
 void lu_folders(void) {
     if (toolsCheckMount("/mnt/mmc")) {
-        if (lupick_open() == -1) navigator_to("systemset/specfolder_page");
+        if (lvlupick_open() != 0) navigator_to("systemset/specfolder_page");
     } else {
         char msg[256];
         memset(msg, 0, sizeof msg);
@@ -137,7 +140,7 @@ static void lu_record(void) {
 /* The two stock call sites of toolsDatabaseCommit (scanAllMusicFile 0x4ea4b0, scanSpecFolder 0x4ea5dc). Stock's own commit drops sqlite3_exec("COMMIT;")'s result, so the COMMIT is run here, as stock
  * does it (when the rows-since-the-last-COMMIT word is above 0, then the word is 0) with its result kept; stock's commit then only closes the handle. The scan counts as committed when the COMMIT
  * returned SQLITE_OK. A word at 0 means no transaction is open (the insert path commits itself every 100 rows), so there is nothing to commit. */
-void lu_commit(void) {
+static void lu_end(int full) {
     int rc = 0;
     if (db_tx > 0) {
         rc = sqlite3_exec(db_handle, "COMMIT;", (void *)0, (void *)0, (char **)0);
@@ -145,7 +148,10 @@ void lu_commit(void) {
     }
     lu_committed = rc == 0;
     toolsDatabaseCommit();
+    st_scan_commit(full); /* the sort tags read on the way (patch/sorttags.c) */
 }
+void lu_commit(void) { lu_end(1); } /* scanAllMusicFile: the library was rebuilt */
+void lu_commit_folders(void) { lu_end(0); } /* scanSpecFolder: songs were added */
 
 /* The batch COMMIT of stock's insert path (toolsInsertDbTable 0x5f2280: every 100 rows it runs sqlite3_exec(db, "COMMIT;", 0, 0, errmsg), drops the result and resets the transaction word): its `jalr t9`
  * becomes jal lu_batch_exec, which runs the same call and keeps a failure for lu_scan_finish. The caller's registers a0-a3 and its stack word 0x10($sp) (the fifth argument) are as stock set them, so
@@ -157,12 +163,79 @@ int lu_batch_exec(void *db, const char *sql, void *cb, void *arg, char **err) {
     return rc;
 }
 
+/* The folder being scanned, in label_scanfolder: two lines tall since tools/mod_polish.py (scan_dialog). Stock's refresh sets the whole folder ("SD:/...", "" at the finish), which ran off its one
+ * 320 px line. Its `jalr widget_set_text_utf8` (0x47bda8) becomes jal lu_scan_path: stock's call first; when the text is wider than the label (less LU_PATH_PAD for AWTK's margins), line 1 breaks after
+ * its last '/' that fits when the rest then fits line 2, else at its last space (dropped) when the rest then fits. Otherwise line 1 is the longest start that fits and line 2 the end of the rest
+ * after an ellipsis, so the folder's own name stays. Widths are
+ * the label's font, glyph by glyph (advance + 1 each, as canvas_measure_text sums them). No label, no text, a path that fits or a result too long for the buffer: stock's text. */
+#define LU_PATH_PAD 8
+#define LU_PATH_OUT 1024
+
+static int lu_cw(void *w, unsigned c) {
+    unsigned t[2] = {c, 0};
+    return m1_text_w(w, t);
+}
+
+/* c as UTF-8 at out + *o; 0 when it might not fit with the NUL after it. */
+static int lu_put(char *out, unsigned *o, unsigned c) {
+    if (*o + 4 >= LU_PATH_OUT) return 0;
+    *o += m1_utf8_put(out + *o, c);
+    return 1;
+}
+
+/* Where line 2 starts for line 1 ending at b: b when t[b..n) fits the room, else the start of the longest end that fits after the ellipsis. */
+static unsigned lu_tail(void *w, const unsigned *t, unsigned b, unsigned n, int room) {
+    unsigned s;
+    int sum = 0, cw = 0;
+    for (s = n; s > b; sum += cw, --s) {
+        cw = lu_cw(w, t[s - 1]);
+        if (sum + cw > room) break;
+    }
+    if (s > b)
+        for (cw = lu_cw(w, ELLIPSIS); s < n && sum + cw > room; ++s) sum -= lu_cw(w, t[s]);
+    return s;
+}
+
+int lu_scan_path(void *label, const char *text) {
+    char out[LU_PATH_OUT];
+    const unsigned *t;
+    int r = widget_set_text_utf8(label, text), room, w, cw;
+    unsigned n = 0, i, b, e, brk = 0, sp = 0, s, o = 0;
+    if (!label || !text || !*text || !(t = widget_get_text(label))) return r;
+    room = I(label, W_W) - LU_PATH_PAD;
+    if (room <= 0 || m1_text_w(label, t) <= room) return r;
+    while (t[n]) ++n;
+    for (i = 0, w = 0; i < n; w += cw, ++i) { /* the longest start that fits line 1, its last '/' and its last space */
+        cw = lu_cw(label, t[i]);
+        if (w + cw > room) break;
+        if (t[i] == '/') brk = i + 1;
+        if (t[i] == ' ' && i) sp = i;
+    }
+    if (i < n && t[i] == ' ') sp = i; /* a space just past the room: dropped, so it need not fit */
+    if (brk && lu_tail(label, t, brk, n, room) == brk)
+        e = b = brk; /* after a '/' */
+    else if (sp && lu_tail(label, t, sp + 1, n, room) == sp + 1)
+        e = sp, b = sp + 1; /* at a space, which is dropped */
+    else
+        e = b = i;
+    if (!e) return r;
+    s = lu_tail(label, t, b, n, room);
+    for (i = 0; i < e; ++i)
+        if (!lu_put(out, &o, t[i])) return r;
+    if (!lu_put(out, &o, '\n') || (s > b && !lu_put(out, &o, ELLIPSIS))) return r;
+    for (i = s; i < n; ++i)
+        if (!lu_put(out, &o, t[i])) return r;
+    out[o] = 0;
+    return widget_set_text_utf8(label, out);
+}
+
 /* The call site 0x47c0fc of stock's timer callback: its `bal 0x47bc14` (refresh the dialog's texts, done = 1) becomes jal lu_scan_finish. Stock's refresh runs first; at the first finished tick, when
  * the scan was not cancelled, the time is recorded. */
 int lu_scan_finish(void *win, int done) {
     int r = scan_refresh(win, done);
     if (done && scan_state == 1) {
-        lp_scan_done(); /* the folder picker's deque: the worker has returned */
+        lvlupick_scan_done(); /* the folder picker's deque: the worker has returned */
+        st_scan_drop(); /* (a scan without a commit) */
         if (!toolsGetUserStop() && lu_committed && !lu_failed) lu_record();
         lu_committed = 0;
         lu_failed = 0;

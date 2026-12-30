@@ -1,7 +1,5 @@
 /* M1+ Music generated playlist covers: a style drawn in colours taken from a playlist's albums, the Daily Mix way (docs/modules/plcover.md).
  *
- * Copyright (c) 2026 Xin. MIT licence (see LICENSE).
- *
  * plc_art draws styles 1..5 (Solid, Mesh, Sunburst, Stripes, Band) into a side x side bitmap of opaque RGBA words, RGB565 values through the Daily Mix's
  * dither (patch/dmart.h). Integers only: tools/pod_plcover.py is the model, line by line, and test/pod/plcover.py compares the pixels. Style 0 (Albums)
  * is the mosaic the grid composes, and the corners are the caller's. plc_art touches no widget, file or heap; the stored choice (plc_get and the rest, below it) is the card file.
@@ -198,12 +196,10 @@ void plc_art(unsigned *px, int side, int style, const unsigned *tones, int nt, u
     }
 }
 
-/* ---------------------------------------------------------------------------
- * The file, strictly read: PLC_FILE on the card (no card: no covers, nothing written)
+/* The file, strictly read: PLC_FILE on the card (no card: no covers, nothing written)
  *     M1PC1\n
  *     <id>\t<style 1..5>\t<flags hex>\t<seed hex8>\t<0..3 tones rrggbb, a space between>\t<name>\n      (one line per playlist)
- * The text is the state: plc_load keeps the lines that read (a line that does not is dropped, a bad header drops the file) in one buffer; the calls find a line by its id and name and edit the text.
- */
+ * The text is the state: plc_load keeps the lines that read (a line that does not is dropped, a bad header drops the file) in one buffer; the calls find a line by its id and name and edit the text. */
 #define PLC_MAGIC "M1PC1\n"
 #define PLC_MAGIC_LEN 6
 
@@ -213,6 +209,7 @@ static struct {
     unsigned
         sig[3]; /* the file's mtime, nanoseconds and size when read (0xffffffff x3: not known, read it every time) */
     int have; /* sig and buf are of the file (or of its absence) */
+    int id[PL_MAX]; /* plc_read's: the ids of the lines kept so far */
 } plc __attribute__((section(".scratch")));
 
 static int plc_bad(unsigned char c) { return c < 0x20 || c == 0x7f; }
@@ -341,14 +338,8 @@ static void plc_read(void) {
             p = q + 1;
             continue;
         }
-        for (q = plc.buf + PLC_MAGIC_LEN; q < plc.buf + o && !dup;
-             ++q) { /* the same id twice: the first stays (the kept lines read already: only their ids are compared) */
-            int id2 = 0;
-            while (*q != '\t') id2 = id2 * 10 + (*q++ - '0');
-            dup = id2 == id;
-            while (*q != '\n') ++q;
-        }
-        if (!dup) memmove(plc.buf + o, p, (unsigned)(end - p)), o += (unsigned)(end - p), ++ents;
+        for (i = 0; i < ents && !dup; ++i) dup = plc.id[i] == id; /* the same id twice: the first stays */
+        if (!dup) memmove(plc.buf + o, p, (unsigned)(end - p)), o += (unsigned)(end - p), plc.id[ents++] = id;
         p = end;
     }
     plc.n = ents ? o : 0;
@@ -533,22 +524,27 @@ int plc_set(int id, const char *name, int style, unsigned flags, const unsigned 
     return 0;
 }
 
-int plc_rename(int id, const char *old, const char *name) {
+/* The entry of (id, old) becomes that of (to, name), its cover as it was; an entry `to` had before is a playlist's that is gone. */
+static int plc_rekey(int id, const char *old, int to, const char *name) {
     char nm[PLC_NAME_MAX];
     plc_t c;
     const char *at, *end;
-    if (id < 0 || !old || !*old || !name || !*name) return 0;
+    if (id < 0 || to < 0 || !old || !*old || !name || !*name) return 0;
     plc_copy(nm, name);
     plc_load();
     at = plc_find(id, old, &c, &end);
     if (!at || !*nm) return 0;
     plc_cut(at, end);
-    if (!plc_add(id, &c, nm) || plc_save() != 0) {
+    plc_cut_id(to);
+    if (!plc_add(to, &c, nm) || plc_save() != 0) {
         plc_read();
         return 0;
     }
     return 1;
 }
+
+int plc_rename(int id, const char *old, const char *name) { return plc_rekey(id, old, id, name); }
+int plc_move(int id, const char *name, int to) { return plc_rekey(id, name, to, name); }
 
 int plc_forget(int id, const char *name) {
     const char *at, *end;

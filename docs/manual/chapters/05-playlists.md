@@ -13,14 +13,14 @@ Tap **…** on the Playlists page to customize how playlists appear:
 - **Grid / List:** Switch between cover tiles and rows.
 - **Sort:** Order by **Title**, **Date Added**, **Last Played** or **Updated**. Tap the active sort order a second time to reverse it.
 
-> **Note:** Playlists created before timestamps were recorded count as older than newer ones and are ordered approximately by when their songs were added (empty playlists sort oldest). **Last Played** places never-played playlists at the bottom.
+> **Note:** Playlists created before timestamps were recorded count as older than newer ones and are ordered approximately by when their songs were added (empty playlists sort oldest). **Last Played** places never-played playlists at the bottom, and says so when none has been played yet.
 
 ## Create, import, export and delete
 
 Tap the **list-plus** button in the top bar of **Playlists** to create a new playlist, import or export playlist files, or delete playlists.
 
 - A brand-new playlist opens with an **Add Songs** row right away so you can populate it immediately.
-- When you choose **Add to Playlist** on any song, album, folder or selection, the sheet lists **New playlist**, **Favorites** and your playlists. A grey checkmark marks playlists that already contain every song you are adding; tapping a partially matching playlist adds only the missing songs and reports how many were added.
+- When you choose **Add to Playlist** on any song, album, folder or selection, the sheet lists **New playlist**, **Favorites** and your playlists. A grey checkmark marks playlists that already contain every song you are adding; tapping one says so and adds nothing. A partially matching playlist gets only the missing songs and reports how many were added.
 - Your **Favorites** list sits under **Extras → Favorites**. Tap **…** on a song and choose **Favorite** to add it (the same row reads **Undo Favorite** for a song that is already a favourite).
 
 ### Import and export playlist files
@@ -31,7 +31,7 @@ The player imports `.m3u8` and `.m3u` files from one folder, `_explaylist_data` 
 2. Insert the card, open **Playlists**, tap the **list-plus** button, choose **Import** and confirm.
 3. Each file becomes a playlist named after the file (without `.m3u8` / `.m3u`). A file named like an existing playlist replaces that playlist.
 
-**Export** writes your playlists into `_explaylist_data`, to back them up or edit them on a computer. Exporting one first is also the easiest way to see the format the player expects: open the file in a text editor and use it as a template. The player holds up to 100 playlists; an import stops at the first file it cannot add.
+**Export** writes your playlists into `_explaylist_data`, to back them up or edit them on a computer. Exporting one first is also the easiest way to see the format the player expects: open the file in a text editor and use it as a template. The player holds up to 500 playlists. An import that reaches the limit stops there and says how many of the files it added.
 
 ## Edit a playlist
 

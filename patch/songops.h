@@ -1,6 +1,4 @@
-/* What a page that lists stock songs does with them, shared by the Songs page (patch/songs.c) and the album page (patch/albumpage.c).
- *
- * Copyright (c) 2026 Xin. MIT licence (see LICENSE).
+/* What a page that lists stock songs does with them, shared by the Songs page (patch/lvsongs.c) and the album page (patch/lvalbum.c).
  * Moved from patch/songs.c (docs/modules/songs.md "Select mode: stock delete and add" has the stock code read): the page keeps its marks in a bitset of its
  * own; the stock Delete and Add run on the stock selection vector, which is filled from that bitset at the moment of the action. A page owns its state (its list, its
  * browsing record, its select mode); these functions take what they need and touch no widget.
@@ -41,9 +39,9 @@ int so_selection(unsigned count, const unsigned char *sel);
 int so_add_row(int cls, void *list, unsigned count, unsigned row, int playlist);
 
 /* The Delete button (the stock handler's sequence, @0x529b50): nothing marked is a message; the confirm dialog (the library only, or the files too); batch_delete_file(cls, list,
- * the selection); the message. 0: nothing was deleted (nothing marked, or the dialog said no); 1: deleted; -1: the selection could not be made (valid 0: the stock list is not
- * the page's any more). The caller leaves select mode and reads the list again for 1 and -1. */
-int so_delete(int cls, void *list, unsigned count, const unsigned char *sel, unsigned nsel, int valid);
+ * the selection); the message. 0: nothing was deleted (nothing marked, or the dialog said no); 1: deleted; -1: the selection could not be made (valid() returned 0 after the modal
+ * dialog: the stock list is not the page's any more). The caller leaves select mode and reads the list again for 1 and -1. */
+int so_delete(int cls, void *list, unsigned count, const unsigned char *sel, unsigned nsel, int (*valid)(void));
 
 /* The card is in (/tmp/mmc_add, as the stock About page reads it). */
 int so_card(void);
@@ -78,11 +76,11 @@ unsigned so_clean(void *list, unsigned count, const unsigned char *sel);
 /* Remove from Playlist (the row sheet, a stock playlist's select mode): the n playlist song rows of these ids (REC_ID of a playlist song record, taken before any dialog, so a list read
  * again meanwhile changes nothing) leave the table by their own ids as so_clean's do; an id of 100 or less (a playlist, or 0) is skipped. Returns how many went. */
 unsigned so_remove_ids(const int *ids, unsigned n);
-/* Rename Playlist: the playlist `id` (1..PL_MAX) gets `name` (not empty; quotes doubled) in both name columns of its header row through toolsUpdateDbTable. 1 when the statement ran. */
+/* Rename Playlist: the playlist `id` gets `name` (not empty; quotes doubled) in both name columns of its header row through toolsUpdateDbTable. 1 when the statement ran. */
 int so_rename_pl(int id, const char *name);
 
 /* Reorder (a stock playlist's Edit mode, docs/modules/playlists.md "Reorder"): stock reads a playlist's songs by `id` order, so the order is the ids'. ids[0..n-1] are the row ids (REC_ID) of the displayed
- * rows of one range, strictly ascending and over PL_MAX; the row at index `from` of it moves to index `to`. The n ids stay where they are, the rows take them in the new order: one transaction through
+ * rows of one range, strictly ascending, over PL_STOCK_IDS and none the playlist's own; the row at index `from` of it moves to index `to`. The n ids stay where they are, the rows take them in the new order: one transaction through
  * toolsUpdateDbTable (each row to -its own id, with cd_num = playlist, then to its new id; negative ids are never used). Nothing is sent while stock's scan holds a transaction on the shared handle (DB_TX
  * above 0); else one call: SAVEPOINT, the updates, RELEASE (never refused for an open transaction; the serialized connection runs it whole). 1 when it ran; 0 when it did not (a bad argument,
  * no memory, a scan's transaction, a statement that failed: the handle's close rolled ours back) and nothing changed. The list in memory is not changed (the caller reads it again). */
@@ -98,7 +96,7 @@ int so_play(int cls, void *list, int at, int how, so_open_fn open);
 /* The same for a page that shows the list reversed (list is the reversed stock list, `at` a position in it): the queue loadSongList builds is reversed too, so the song at `at` is the one shown there and the queue plays in the order shown. */
 int so_play_dir(int cls, void *list, int at, int how, so_open_fn open, int rev);
 /* so_play for a list that is the queue itself, in the order shown (the artist split's songs, patch/artsplit.c): its records are copied into the queue with class All Songs (0xf001) stamped, no stock query runs and the
- * memory playback's record is not written (loadSongList is not called): after a restart the same track resumes from the library list (docs/modules/artists.md "Split index"). */
+ * memory playback's record is not written (loadSongList is not called): after a restart the same track resumes from the library list (docs/modules/artist-split.md "Split index"). */
 int so_play_own(void *list, int at, int how, so_open_fn open);
 /* so_play through a library source (patch/libsrc.h): src NULL or &lib_stock is so_play(cls, ...) unchanged; another source plays its own records (cls is ignored by it). 0 started, -1 nothing
  * started, -2 a DSD track that is not on the card (the page confirms a download). */

@@ -1,7 +1,5 @@
 /* M1+ Music Podcasts, the model: the shows and episodes on the card, the resume ring, the per-show speeds and the timer hook (pc_note).
- *
- * Copyright (c) 2026 Xin. MIT licence (see LICENSE).
- * The resume ring, the jump to a saved place a moment after an episode starts and the speed per folder follow q2-pod: its Resume and Podcasts sections. docs/modules/podcasts.md has the formats, the evidence and the approximations.
+ * docs/modules/podcasts.md has the formats, the evidence and the approximations.
  *
  * One hook (pc_id3_path, below). Nothing else here runs by itself: the page (patch/podcasts.c) calls the model from its own events, and pc_note is called by the timers that already look at the
  * playing track (recent_note: Now Playing's tick, the mini player bar's, the Podcasts page's). So a place is saved only while one of those pages is in front.
@@ -42,9 +40,7 @@ _Static_assert(
 #define PM_META_MAX 65536 /* bytes of a metadata file read */
 #define PM_LINE_MAX 4096
 
-/* ---------------------------------------------------------------------------
- * Small helpers
- */
+/* Small helpers */
 static int pm_lc(int c) { return (unsigned)(c - 'A') < 26u ? c + 32 : c; }
 
 /* The first n bytes of a and b equal, ASCII case aside (b is never shorter). */
@@ -116,10 +112,6 @@ void pc_fmt(char *out, unsigned size, const char *fmt, unsigned n) {
     out[o] = 0;
 }
 
-/* The minutes of an episode's remaining time ("35m left") and of a length ("48m"), rounded up: the pill, the Downloaded rows, Continue Listening, and a book's lines. */
-void pc_left_text(char *out, unsigned size, unsigned secs) { pc_fmt(out, size, TR("%dm left"), (secs + 59) / 60); }
-void pc_len_text(char *out, unsigned size, unsigned secs) { pc_fmt(out, size, TR("%dm"), (secs + 59) / 60); }
-
 void pc_fmt2(char *out, unsigned size, const char *fmt, unsigned a, unsigned b) {
     char num[2][12];
     unsigned len[2], k, i, o = 0, which = 0, v[2];
@@ -141,6 +133,25 @@ void pc_fmt2(char *out, unsigned size, const char *fmt, unsigned a, unsigned b) 
             out[o++] = *fmt;
     }
     out[o] = 0;
+}
+
+/* secs as minutes, rounded up; from an hour as hours and minutes. */
+static void pm_time(char *out, unsigned size, unsigned secs, const char *min, const char *hour, const char *both) {
+    unsigned m = (secs + 59) / 60;
+    if (m < 60)
+        pc_fmt(out, size, min, m);
+    else if (m % 60)
+        pc_fmt2(out, size, both, m / 60, m % 60);
+    else
+        pc_fmt(out, size, hour, m / 60);
+}
+
+/* What remains of an episode or a book's part ("35m left") and a length ("48m", "3h 40m", "2h"). */
+void pc_left_text(char *out, unsigned size, unsigned secs) {
+    pm_time(out, size, secs, TR("%dm left"), TR("%dh left"), TR("%dh %dm left"));
+}
+void pc_len_text(char *out, unsigned size, unsigned secs) {
+    pm_time(out, size, secs, TR("%dm"), TR("%dh"), TR("%dh %dm"));
 }
 
 /* The date of an episode as Apple Podcasts writes it, in the language: "Just now", "Nm ago", "Nh ago", "Nd ago" (under 7 days), else "Oct 23" (this year) or "Oct 23, 2025".
@@ -180,9 +191,7 @@ void pc_when(unsigned pub, unsigned now, char *out, unsigned size) {
     }
 }
 
-/* ---------------------------------------------------------------------------
- * The folder and the files
- */
+/* The folder and the files */
 
 /* Whether the extension of name is one the player takes for spoken audio. */
 static int pm_audio(const char *name) {
@@ -238,9 +247,7 @@ static int pm_join(char *out, unsigned size, const char *root, const char *dir, 
            (!name || (pm_cat(out, size, "/") && pm_cat(out, size, name)));
 }
 
-/* ---------------------------------------------------------------------------
- * The text formats
- */
+/* The text formats */
 
 static int pm_header(const char *buf, unsigned n, const char *magic, const char **after) {
     const char *stop = buf + n, *next;
@@ -295,6 +302,9 @@ int pc_parse_eps(const char *buf, unsigned n, pc_ep_t *out, int max) {
                 case 'x':
                     pm_cpy_n(e->desc, PC_DESC, v, (int)vlen);
                     break;
+                case 'i':
+                    e->own_image = vlen == 1 && *v == '1';
+                    break;
                 default:
                     break;
                 }
@@ -331,9 +341,7 @@ int pc_parse_show(const char *buf, unsigned n, pc_show_t *show) {
     return 1;
 }
 
-/* ---------------------------------------------------------------------------
- * The shows
- */
+/* The shows */
 
 /* A cover picture's name: the rank of the best (0 is best), or -1. */
 static int pm_cover_rank(const char *name) {
@@ -346,13 +354,37 @@ static int pm_cover_rank(const char *name) {
 }
 
 static pc_show_t *pm_sort_shows __attribute__((section(".scratch")));
+static int pm_show_sort __attribute__((section(".scratch"))), pm_show_rev __attribute__((section(".scratch")));
 
-/* The Shows page's order: the most recently updated first (newest episode, remote or local), ties by title. */
+int pc_sort_read(int *rev) {
+    int c = set_read(PCSORT_FILE, '0');
+    *rev = c >= 'a' && c <= 'c';
+    return *rev ? c - 'a' : c >= '0' && c <= '2' ? c - '0' : PC_SORT_LATEST;
+}
+
+int pc_sort_write(int sort, int rev) {
+    char text[3];
+    text[0] = (char)((rev ? 'a' : '0') + sort), text[1] = '\n', text[2] = 0;
+    return home_write_atomic(PCSORT_FILE, text);
+}
+
+/* The later date first (rev: the earlier); a show without one is last in both directions. */
+static int pm_date_cmp(unsigned x, unsigned y, int rev) {
+    if (x == y) return 0;
+    if (!x || !y) return x ? -1 : 1;
+    return (x > y) != rev ? -1 : 1;
+}
+
+static unsigned pm_refreshed(const pc_show_t *s) { return s->feed[0] ? s->checked : 0; }
+
+/* The saved order; ties by the newest episode (shows refreshed together have one time), then by title. */
 static int pm_show_cmp(unsigned a, unsigned b) {
     const pc_show_t *x = &pm_sort_shows[a], *y = &pm_sort_shows[b];
-    int d;
-    if (x->newest != y->newest) return x->newest > y->newest ? -1 : 1;
-    d = cc_name_cmp(x->title, y->title);
+    int d = 0, name = cc_name_cmp(x->title, y->title);
+    if (pm_show_sort == PC_SORT_TITLE) d = pm_show_rev ? -name : name;
+    if (pm_show_sort == PC_SORT_REFRESHED) d = pm_date_cmp(pm_refreshed(x), pm_refreshed(y), pm_show_rev);
+    if (!d) d = pm_date_cmp(x->newest, y->newest, pm_show_sort == PC_SORT_LATEST && pm_show_rev);
+    if (!d) d = name;
     return d ? d : a < b ? -1 : a > b;
 }
 
@@ -483,12 +515,12 @@ int pc_scan_shows(pc_show_t *out, int max) {
     }
     closedir(d);
     order = count > 1 ? calloc((unsigned)count, sizeof *order) : (unsigned *)0;
-    if (order) { /* sorted by title, a leading "The " aside; without memory the folders stay in the card's order */
+    if (order) { /* without memory the folders stay in the card's order */
         pc_show_t *copy = calloc((unsigned)count, sizeof *copy);
         if (copy) {
             memcpy(copy, out, (unsigned)count * sizeof *copy);
             for (i = 0; i < count; ++i) order[i] = (unsigned)i;
-            pm_sort_shows = copy;
+            pm_sort_shows = copy, pm_show_sort = pc_sort_read(&pm_show_rev);
             cc_heapsort(order, (unsigned)count, pm_show_cmp);
             for (i = 0; i < count; ++i) memcpy(&out[i], &copy[order[i]], sizeof *copy);
             free(copy);
@@ -517,9 +549,7 @@ int pc_show_find(unsigned hash, pc_show_t *out) {
     return found;
 }
 
-/* ---------------------------------------------------------------------------
- * The episodes: files on the card merged with the metadata, newest first
- */
+/* The episodes: files on the card merged with the metadata, newest first */
 typedef struct {
     char name[PC_FILE];
     unsigned mtime, hash; /* hash: pm_name_hash of the name (pm_find compares it first) */
@@ -1026,9 +1056,7 @@ int pc_archive_merge(const char *eps, unsigned epsn, const char *old, unsigned o
     return emitted_new;
 }
 
-/* ---------------------------------------------------------------------------
- * Paths, the cover picture
- */
+/* Paths, the cover picture */
 int pc_is_path(const char *path) {
     static const char prefix[] = PM_ROOT "/podcasts/";
     const char *p;
@@ -1158,9 +1186,7 @@ int pc_cover_ok(const char *path) {
     return w && h && w <= 8192 && h <= 8192 && w * h <= PC_COVER_MAX_PX;
 }
 
-/* ---------------------------------------------------------------------------
- * The ring of places, on the card: PM_RING_FILE is "PCR1", the slot count (a word), then the slots, most recent first
- */
+/* The ring of places, on the card: PM_RING_FILE is "PCR1", the slot count (a word), then the slots, most recent first */
 typedef struct {
     unsigned hash, pos, len, flags; /* flags: 1 = played */
 } slot_t;
@@ -1356,9 +1382,7 @@ int pc_continue(const pc_show_t *shows, int nshows, pc_cont_t *out, int max) {
     return n;
 }
 
-/* ---------------------------------------------------------------------------
- * Speed per show
- */
+/* Speed per show */
 /* A small table of (show hash, value) pairs in a file on the card: magic, count, then the pairs. The speed table (PCS1) and the episode order table (PCO1) share the code and the slot count. */
 typedef struct {
     int loaded;
@@ -1471,15 +1495,13 @@ int pc_mem_type(void) {
     return t;
 }
 
-/* ---------------------------------------------------------------------------
- * The tag reader's hook (the one hook of Podcasts; docs/modules/podcasts.md). Stock get_id3info (0x4e05c4) fills playsong_id3info (0xa11ffc: album +0x404, artist
+/* The tag reader's hook (the one hook of Podcasts; docs/modules/podcasts.md). Stock get_id3info (0x4e05c4) fills playsong_id3info (0xa11ffc: album +0x404, artist
  * +0x504, title +0x684) from the FILE'S TAGS (toolsGetMusicInfo 0x5f0828, taglib; the record's own strings are used only when the CUE flag is set), then copies the parsed path
  * into the struct's cache key (`jalr strcpy` at 0x4e07b8) and, after it, builds song_name / song_artist from the struct: an empty title becomes the file name, an empty
- * artist "Unknown". Every fresh parse passes that strcpy. It is replaced by `jal pc_id3_path` (q2-pod's ID3_PATH, tools/build.py, ringnav_id3_path): the delay slot still loads
+ * artist "Unknown". Every fresh parse passes that strcpy. It is replaced by `jal pc_id3_path`: the delay slot still loads
  * a1 = the record's path, a0 = the struct, s0 = the record. The function does exactly stock's strcpy and then, for a path under /mnt/mmc/Podcasts/ only, puts the episode and the
  * show where the tags were; stock's own code after the site copies them to song_name / song_artist, Now Playing and the mini bar show them.
- * Reachable at boot (Memory Playback starts a track): so a plain path costs the copy and one prefix test, and the kill switch is looked at only for a podcast path.
- */
+ * Reachable at boot (Memory Playback starts a track): so a plain path costs the copy and one prefix test, and the kill switch is looked at only for a podcast path. */
 static int pm_empty_or_unknown(const char *s) { return !*s || !strcmp(s, "Unknown"); }
 
 __attribute__((noinline)) char *pc_id3_path(char *info, const char *path) {
@@ -1519,9 +1541,7 @@ __attribute__((noinline)) char *pc_id3_path(char *info, const char *path) {
     return info;
 }
 
-/* ---------------------------------------------------------------------------
- * The timer hook
- */
+/* The timer hook */
 
 /* The episode that was playing is over (the track changed or stopped): what was last seen is its place; near the end it is played. */
 static void pm_leave(void) {
@@ -1600,9 +1620,7 @@ void pc_note(void *t) {
     if (pm.dirty && (now - pcs.save_ms >= PC_SAVE_MS || mclGetPlayStatus() != MB_PLAYING)) pc_flush();
 }
 
-/* ---------------------------------------------------------------------------
- * Shuffle: a queue without the podcast files
- */
+/* Shuffle: a queue without the podcast files */
 void *pc_strip(void *queue, int *idx) {
     unsigned n = queue ? deque_size(queue) : 0, i, any = 0;
     void *out;
@@ -1629,17 +1647,15 @@ void *pc_strip(void *queue, int *idx) {
     return out;
 }
 
-/* ---------------------------------------------------------------------------
- * The Library query filter (docs/modules/payload.md hook 6). Every Library list (Songs, Albums, Artists, Genres, Composers, Hi-Res, Recently Added, the search, an album's and an
+/* The Library query filter (docs/modules/payload.md hook 6). Every Library list (Songs, Albums, Artists, Genres, Composers, Hi-Res, Recently Added, the search, an album's and an
  * artist's songs, Cover Flow's source, Memory Playback's queue) is a `select ... from songtable ...` that stock formats with sprintf and runs through toolsQueryDbTable (0x5f29a4) or
- * toolsQueryDbTableAndSort (0x5f2bd4, the Songs title sorts). Both prologues are hooked (q2-pod's dbquery / sorted_query, ringnav_library_query); the podcast filter applies
+ * toolsQueryDbTableAndSort (0x5f2bd4, the Songs title sorts). Both prologues are hooked; the podcast filter applies
  * BEFORE stock's grouping, so an album shared by music and an episode keeps the music row (its artwork) and untagged episodes add no Unknown rows. The filter is
- * on for every such query (q2-pod scopes it with a flag because its Cover Flow and Folders also read songtable; here nothing needs the episodes: our Podcasts pages and Folder play
+ * on for every such query (nothing needs the episodes: our Podcasts pages and Folder play
  * list directories, the other tables (myfav, the recents, the playlists) are not songtable, and the scan's duplicate check is its own sqlite3_exec). The path test is SQLite's LIKE (case
  * insensitive for ASCII), bounded by the slash: '/mnt/mmc/Podcasts Extra/' and '/mnt/mmc/Music/Podcasts/' stay (and the same for Audiobooks). Anything that is not a plain songtable select, or does not fit, goes to stock
  * untouched; no file I/O, no allocation, a 1 KB buffer on the caller's stack. Album lists and an album's own tracks join the filter to their WHERE so the first track leads (below);
- * other statements read the table through a filtered subquery.
- */
+ * other statements read the table through a filtered subquery. */
 #define PQ_BUF 1024
 #define PQ_MUSIC \
     "ifnull(fileurl,'') not like '" PM_ROOT "/podcasts/%' and ifnull(fileurl,'') not like '" PM_ROOT "/audiobooks/%'"

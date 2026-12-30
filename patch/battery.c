@@ -1,7 +1,5 @@
 /* M1+ Music Battery Percentage: the fuel gauge's exact charge, as a number in the battery (docs/modules/battery.md "The percentage").
  *
- * Copyright (c) 2026 Xin. MIT licence (see LICENSE).
- *
  * Stock never reads the AXP2101 gauge: get_battery_capacity (0x4e7264) buckets the battery voltage into 0/20/40/60/80/100 (another table, and a +10 animation, while
  * charging) and leaves the result in the global power_capacity (0xa0a10c), which show_sysbar_face (0x546748, the status bar's 1 s timer) and the pull-down's face read
  * for the fill; the return value is dropped there. The one hook is the call-site word `jalr get_battery_capacity` at 0x546cf8 in show_sysbar_face, now `jal bp_capacity`.
@@ -22,11 +20,14 @@
 #include "offsets.inc"
 #include "stock.h"
 #include "home.h"
+#include "lvhost.h"
 #include "battery.h"
 #include "charging.h"
 #include "btsync.h"
+#include "btavrcp.h"
 #include "batthist.h"
 #include "scrobble.h"
+#include "qsave.h"
 #include "entries.h"
 
 static struct {
@@ -166,9 +167,16 @@ int bp_capacity(void) {
     chg_tick(killed, pct); /* the Charge Limit (patch/charging.c), on the same tick */
     if (*(int *)HEADSET_OUTPUT == 2)
         btsync_tick(killed); /* Sync Volume (patch/btsync.c): one compare unless Bluetooth is the output */
-    if (!killed) bh_poll(); /* Battery History (patch/batthist.c): starts its recorder thread while the setting is on */
-    if (!killed)
+    if (!killed) {
+        if (*(volatile unsigned char *)BT_FLAG | btavrcp_live)
+            btavrcp_tick(0); /* AVRCP metadata (patch/btavrcp.c): two loads while Bluetooth is off */
+        bh_poll(); /* Battery History (patch/batthist.c): starts its recorder thread while the setting is on */
         scrobble_auto_tick(); /* the automatic scrobble upload (patch/scrobble.c): a compare while Auto Upload is off */
+        if (*(volatile int *)MEMORY_PLAY || *(volatile unsigned char *)CAR_MODE)
+            qsave_tick(); /* persisted play queue (patch/qsave.c): two loads while Memory Playback and Car Mode are off */
+    } else if (btavrcp_live) {
+        btavrcp_tick(1);
+    }
     if (pct < 0 && !bp.shown && !chg && !bp.chg)
         return cap; /* off, on battery and nothing to hide: stock, no lookups */
     if (pct >= 0) {
@@ -178,18 +186,21 @@ int bp_capacity(void) {
     if (bp.dark && !*(volatile unsigned char *)BACKLIGHT_STATUS)
         return cap; /* the screen is off: no lookups, no labels (the wake repaint's call below shows them before the backlight comes on) */
     bar = *(void **)SYSTEM_BAR;
-    bp_face(bar, BP_NAMES(), 1, pct, chg);
+    if (bar) bp_face(bar, BP_NAMES(), 1, pct, chg);
     wm = window_manager();
-    bp_face(wm, BP_NAMES(_DD), 2, pct, chg);
-    bp_face(wm, BP_NAMES(_LK), 4, pct, chg);
+    if (wm) {
+        bp_face(wm, BP_NAMES(_DD), 2, pct, chg);
+        bp_face(wm, BP_NAMES(_LK), 4, pct, chg);
+    }
     bp.shown = pct >= 0;
     bp.chg = chg;
     return cap;
 }
 
 /* The wake repaint (tools/pod_pins.py LIGHT_ON_SITE / LIGHT_OFF_SITE): screen_action's two toolSetBackLight calls, the one place every path (awake_screen, the power key) turns the backlight
- * on or off. Off: remember it (bp.dark). On, after an off: before the backlight comes on, on the UI thread, show_sysbar_face(0) (the status bar's own timer call; it runs bp_capacity, so the
- * battery labels follow), widget_invalidate_force(wm, null) (the whole screen dirty), then the main loop's own pair window_manager_check_and_layout (a label whose width
+ * on or off. Off: remember it (bp.dark) and mark lock screen / LVGL dark (lk_on_dark, lvh_on_dark). On, after an off: before the backlight comes on, on the UI thread, show_sysbar_face(0)
+ * (the status bar's own timer call; it runs bp_capacity, so the battery labels follow), lk_on_wake() (lock screen), lvh_on_wake() (snaps active LVGL Now Playing cover & status bar synchronously
+ * without running front() on other pages), widget_invalidate_force(wm, null) (the whole screen dirty), then the main loop's own pair window_manager_check_and_layout (a label whose width
  * changed asks its group to lay out again) and window_manager_paint, so the first frame the panel shows is a fresh one. A screen_action(1)
  * while lit paints nothing. The kill switch present: toolSetBackLight only. */
 int bp_light_on(int level) {
@@ -198,9 +209,8 @@ int bp_light_on(int level) {
     if (dark && access(KILL_SD, F_OK) != 0) {
         void *wm = window_manager();
         show_sysbar_face(0);
-        np_on_wake();
         lk_on_wake();
-        bc_on_wake();
+        lvh_on_wake();
         if (wm) widget_invalidate_force(wm, (void *)0), window_manager_check_and_layout(wm), window_manager_paint(wm);
     }
     return toolSetBackLight(level);
@@ -208,8 +218,7 @@ int bp_light_on(int level) {
 
 int bp_light_off(int level) {
     bp.dark = 1;
-    np_on_dark();
     lk_on_dark();
-    bc_on_dark();
+    lvh_on_dark();
     return toolSetBackLight(level);
 }

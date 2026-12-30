@@ -1,14 +1,8 @@
 /* M1+ Music Recently Played: the albums played last, recorded by the payload, and a shelf of their covers at the foot of the Home instance
  * of the menu (docs/modules/recent.md): the Albums grid's cells (patch/grid.c) for the six albums the file keeps, 2 x 1..3.
  *
- * Copyright (c) 2026 Xin. MIT licence (see LICENSE).
- *
- * No stock function is hooked. The shelf is a widget of the menu's own asset (ui/m1plus_menu.bin, tools/pod_ui.py shelf(): pod_shelf, a
- * view that follows the last shown row (Settings) in the list's scroll view, hidden and insensitive; at its top the section header pod_sh_head, a stock
- * hscroll_label with the translation of "Recently Played" (the stock paint draws it, language included; it is insensitive, so a touch
- * on it falls to the shelf, which has no tile there), and two hidden labels that carry the two text styles of the tiles);
- * patch/home.c calls recent_start for the Home instance only (the menu opened from the grid icon never gets a shelf). Everything here
- * runs from the shelf's and the menu window's events and one page-scoped timer.
+ * No stock function is hooked. LVGL Home (patch/lvhome.c, patch/lvgl/lvhom.c) draws the shelf from recent_home and recent_home_pic; everything here
+ * runs from the Home window's events and one page-scoped timer, started by recent_start.
  *
  * Recording. recent_note(track) is called by the places that already see the playing track on a timer: the mini player bar's tick
  * (patch/minibar.c, the Home menu in front) and Now Playing's tick (patch/nowplaying.c). The album's IDENTITY is its title, ASCII case
@@ -21,20 +15,12 @@
  * The cover key is the Cover Flow cache key of the album ROW (rc_resolve loads the stock album list: only from the menu's to-foreground at
  * least RC_RESOLVE_MS after the menu opened, one entry each); until then the playing track's.
  *
- * The shelf. recent_start looks the widgets up, registers EVT_DESTROY / EVT_WINDOW_TO_BG / EVT_WINDOW_TO_FG on the window and the
- * shelf's EVT_AFTER_PAINT, pointer events and the list's EVT_SCROLL, arms a one-shot RC_FIRST_MS later and, when the list holds an
- * album and the Settings > Home Screen switch (SHELF_FILE) is on, sizes the shelf (ceil(albums / 2) rows of covers) and shows it (menu_shelf in patch/menu.c: visible and sensitive together, virtual_h grows). Any widget missing, any registration
- * or the timer failing: nothing is shown or moved, the menu is as it was. The menu's first paint decodes nothing.
- *   cells    the Albums grid's (patch/grid.c, the GRID_* geometry): cell i shows entry i, GRID_COVER px covers with GRID_R px rounded corners in
- *            the bitmap's own alpha (the Albums page's are square), the album and artist cut with an ellipsis once, a shared placeholder.
- *   decode   ONE cover per RC_TICK_MS tick on the page's timer, only once the shelf is in view or within one row of the viewport's bottom
- *            (rc_near: the shelf is at the foot of the list; the list's EVT_SCROLL and the to-foreground re-check it); paint never decodes.
+ * The shelf shows when the list holds an album and the Settings > Home Screen switch (SHELF_FILE) is on.
+ *   cells    cell i shows entry i, a GRID_COVER px cover with GRID_R px rounded corners in the bitmap's own alpha, a shared placeholder.
+ *   decode   ONE cover per RC_TICK_MS tick on the page's timer, the first RC_FIRST_MS after the menu opened; paint never decodes.
  *   refresh  EVT_WINDOW_TO_FG reads the file and the switch again and redoes only the tiles whose album changed (a tile that moved to another
  *            cell keeps its cover); the mini bar's tick calls recent_refresh when it recorded a new album under a menu in front.
- *   touch    a cell is its cover and its two lines (grid_cell_at); a press that begins on one and is released closer than RC_TAP_PX to it on
- *            both axes, on the same cell, opens that album; the scroll view takes every drag and the shelf never consumes an event. A press that
- *            stopped a coasting list never reaches the shelf (patch/scroll.c).
- *   open     on a tap only: the stock album list is loaded and copied (cc_albums), the row found by the cover key, else the title, else the
+ *   open     the stock album list is loaded and copied (cc_albums), the row found by the cover key, else the title, else the
  *            recorded track path, and opened through the Albums grid's sequence (cc_open_album). Not found: nothing happens.
  */
 #include "offsets.inc"
@@ -50,6 +36,8 @@
 #include "pins.h"
 #include "neplay.h"
 #include "neaudio.h"
+#include "lvhome.h"
+#include "i18n.h"
 
 #if SH_TILES != GRID_COLS * SH_ROWS || SH_TILES != RC_MAX
 #error the shelf shows every album the file keeps: SH_TILES = GRID_COLS * SH_ROWS = RC_MAX
@@ -71,26 +59,20 @@ static struct {
     ent_t ent[RC_MAX];
     unsigned n; /* albums held, most recent first */
     int loaded; /* ent holds the file's content (the first note reads it) */
-    void *win, *shelf, *sv, *st_title, *st_sub;
+    void *win;
     unsigned timer; /* the one-shot or the decode tick, 0 none */
     int fg; /* the window is in front */
     int warm; /* the one-shot after start has run */
     int on; /* Settings > Home Screen > Recent Albums */
     int shown; /* the shelf is up */
-    int noscroll; /* the scroll event could not be registered: the covers are made as soon as the shelf is shown */
     unsigned t0; /* time_now_ms at start: the album list is not loaded for covers before RC_RESOLVE_MS after it */
     unsigned tried[RC_MAX],
         tried_n; /* identities the album list had no row for (not asked again while the page lives) */
-    int down; /* the tile a press began on, + 1; 0 none */
-    int down_x, down_y; /* where it began (screen coordinates) */
-    m1_tap_t tap; /* and the same for the long press (drift cancels it) */
     grid_t g; /* the tiles (SH_TILES, cell i shows entry i), the placeholder, the rounded corners: patch/grid.c */
     unsigned id[SH_TILES]; /* the identity of the album each tile was made for */
 } rc __attribute__((section(".scratch")));
 
-/* ---------------------------------------------------------------------------
- * The file
- */
+/* The file */
 static int rc_bad(unsigned char c) { return c < 0x20 || c == 0x7f; }
 
 static int rc_hex(unsigned c) {
@@ -280,9 +262,7 @@ int recent_note(void *t) {
     return 1;
 }
 
-/* ---------------------------------------------------------------------------
- * The setting (Settings > Home Screen > Recent Albums): the file holds "0" for off, anything else or no file is on.
- */
+/* The setting (Settings > Home Screen > Recent Albums): the file holds "0" for off, anything else or no file is on. */
 int recent_setting(void) { return set_read(SHELF_FILE, '1') != '0'; }
 
 int recent_toggle(void) {
@@ -290,9 +270,7 @@ int recent_toggle(void) {
     return home_write_atomic(SHELF_FILE, next ? "1\n" : "0\n") == 0 ? next : -1;
 }
 
-/* ---------------------------------------------------------------------------
- * Tiles (the grid's, patch/grid.c: cell i shows entry i)
- */
+/* Tiles (the grid's, patch/grid.c: cell i shows entry i) */
 static const ent_t *rc_ent(unsigned key) {
     unsigned i;
     for (i = 0; key && i < rc.n; ++i)
@@ -303,7 +281,7 @@ static const ent_t *rc_ent(unsigned key) {
 static int rc_cells(void) { return rc.n < SH_TILES ? (int)rc.n : SH_TILES; }
 
 /* The tiles for the first SH_TILES albums of the list. A tile whose album (and cover key) moved to another place keeps its cover; the
- * others are made again (grid_set: texts and key; a tick makes the cover); a tile whose cover was only the placeholder tries again when its
+ * others are made again (its key; a tick makes the cover); a tile whose cover was only the placeholder tries again when its
  * cache file exists now. */
 static void rc_tiles(void) {
     grid_tile_t old[SH_TILES];
@@ -323,7 +301,7 @@ static void rc_tiles(void) {
                 if (old[j].art == 2 && cc_url(url, e->ckey)) rc.g.tiles[i].art = 0; /* the cover exists now */
                 break;
             }
-        if (j == SH_TILES) grid_set(&rc.g.tiles[i], e->album, e->artist, e->ckey);
+        if (j == SH_TILES) rc.g.tiles[i].ckey = e->ckey;
         rc.g.tiles[i].album = (int)i + 1;
         rc.id[i] = e->key;
     }
@@ -337,30 +315,18 @@ static void rc_make(unsigned i) {
     if (rc.g.tiles[i].art == 2 && !rc.g.placeholder)
         grid_placeholder(
             &rc.g); /* the disc is made when a tile needs it (one bitmap shared by the tiles without a cover) */
-    widget_invalidate_force(rc.shelf, (void *)0);
-}
-
-/* The shelf lies below the list, so a cell's cover is made only once the cell is in view or about to be: its top is less than one row
- * (POD_ROW_H) below the bottom of the viewport. Row by row, so the rows still far below the viewport wait (at most the rows within reach
- * are ever in memory) and the first one made is the nearest to the viewport, i.e. the top row. Without the scroll event (its registration
- * refused) the covers are made as soon as the shelf is shown. */
-static int rc_near(int i) {
-    if (rc.noscroll) return 1;
-    return widget_get_prop_int(rc.shelf, "y", 0) + SH_TOP + i / GRID_COLS * GRID_PITCH <
-           widget_get_prop_int(rc.sv, "yoffset", 0) + widget_get_prop_int(rc.sv, "h", 0) + POD_ROW_H;
+    lvhome_changed();
 }
 
 static int rc_next(void) {
     unsigned i;
     if (!rc.shown) return -1; /* a shelf that is not shown needs no covers */
     for (i = 0; i < SH_TILES; ++i)
-        if (rc.g.tiles && rc.g.tiles[i].album && !rc.g.tiles[i].art && rc_near((int)i)) return (int)i;
+        if (rc.g.tiles && rc.g.tiles[i].album && !rc.g.tiles[i].art) return (int)i;
     return -1;
 }
 
-/* ---------------------------------------------------------------------------
- * The timer: a one-shot after start, then one tile per tick until none is left
- */
+/* The timer: a one-shot after start, then one tile per tick until none is left */
 static void rc_unarm(void) { m1_timer_stop(&rc.timer); }
 
 /* The one thing the timer does: the next waiting tile's cover. 1 while another waits. */
@@ -382,6 +348,7 @@ static int rc_tick(const void *timer) {
         rc.timer = timer_add(rc_dark, (void *)0, POD_DARK_MS);
         return RET_OK;
     }
+    if (lvh_busy()) return RET_REPEAT;
     if (!rc_work()) {
         rc.timer = 0;
         return RET_OK;
@@ -406,6 +373,10 @@ static int rc_first(const void *timer) {
     (void)timer;
     rc.timer = 0; /* this one ends with the return */
     if (!rc.win || !rc.fg) return RET_OK;
+    if (lvh_busy()) {
+        rc.timer = timer_add(rc_first, (void *)0, 100);
+        return RET_OK;
+    }
     rc.warm = 1;
     if (rc_next() < 0) return RET_OK;
     if (!m1_screen_lit())
@@ -424,70 +395,17 @@ static void rc_kick(void) {
     rc.timer = rc.warm ? timer_add(rc_tick, (void *)0, RC_TICK_MS) : timer_add(rc_first, (void *)0, RC_FIRST_MS);
 }
 
-/* The list scrolled (EVT_SCROLL of the scroll view, every offset change): the shelf may have come within a row of the viewport. */
-static int rc_on_scroll(void *ctx, void *e) {
-    (void)ctx;
-    (void)e;
-    if (rc.win) rc_kick();
-    return RET_OK;
-}
-
-/* ---------------------------------------------------------------------------
- * The shelf as the list and the switch say
- */
+/* The shelf as the list and the switch say */
 static void rc_apply(void) {
     int want = rc.on && rc.n > 0;
     rc_tiles();
-    if (want)
-        widget_resize(rc.shelf, SH_W,
-                      SH_H((rc_cells() + GRID_COLS - 1) /
-                           GRID_COLS)); /* ceil(albums / 2) rows of covers: set before the rows are arranged */
-    if (want || want != rc.shown) menu_shelf(rc.win, want);
     rc.shown = want;
-    if (want) {
-        widget_invalidate_force(rc.shelf, (void *)0);
-        rc_kick();
-    }
+    lvhome_changed();
+    if (want) rc_kick();
 }
 
 void recent_refresh(void) {
     if (rc.win && rc.fg) rc_apply();
-}
-
-/* ---------------------------------------------------------------------------
- * Paint: the resident covers and the texts (the grid's cell paint). Nothing is decoded here.
- */
-static grid_tile_t *rc_tile_of(void *ctx, int a) {
-    (void)ctx;
-    return &rc.g.tiles[a];
-}
-
-/* The shelf's own EVT_AFTER_PAINT, in the shelf's coordinates, after the stock paint drew the header. The scroll view clips its children
- * to its own rectangle (scroll_view_on_paint_children sets the canvas clip, canvas_set_clip_rect @0x6150c4), so a cover or a line that
- * lies below the list's bottom edge, or behind the mini bar's pill (a later sibling, painted over it), is cut exactly as a row is. */
-static int rc_on_paint(void *ctx, void *e) {
-    void *canvas = e ? *(void **)((char *)e + EVENT_PAINT_CANVAS) : (void *)0;
-    (void)ctx;
-    if (!canvas || !rc.win || !rc.shown || !rc.g.tiles) return RET_OK;
-    grid_paint(canvas, &rc.g, 0, rc_cells(), SH_TOP, 0, rc_tile_of, (void *)0);
-    return RET_OK;
-}
-
-/* ---------------------------------------------------------------------------
- * Touch
- */
-static int rc_pe(void *e, int field) { return *(int *)((char *)e + field); }
-
-/* The tile under the shelf point (x, y), or -1: the cover and the two lines under it; the margins, the gaps between tiles and the air
- * above and below are dead, and so is a place with no album. */
-static int rc_tile_at(int x, int y) { return grid_cell_at(x, y, SH_TOP, rc_cells()); }
-
-static int rc_local(void *e) {
-    int pt[2];
-    pt[0] = rc_pe(e, PE_X), pt[1] = rc_pe(e, PE_Y);
-    widget_to_local(rc.shelf,
-                    pt); /* screen to shelf: the window sits under the 30 px status bar, the list may be scrolled */
-    return rc_tile_at(pt[0], pt[1]);
 }
 
 /* The stock row of the album: by the key, else the title (ASCII case aside; the "Unknown Album" row never), else the recorded track
@@ -579,59 +497,7 @@ int recent_rekey(void *albums, unsigned *rows) {
     return n;
 }
 
-/* A press held RM_LONG_MS on a tile: the Home pins' sheet (Play, Shuffle, Pin Album / Unpin Album) opens while the finger is down; the press is forgotten, so the release opens nothing. */
-static void rc_on_hold(int i) {
-    const ent_t *e;
-    rc.down = 0;
-    if (!rc.win || !rc.shown || !rc.fg || i < 0 || i >= SH_TILES) return;
-    e = rc_ent(rc.id[i]);
-    if (e) pins_album_sheet(e->album, e->ckey, e->path);
-}
-
-static int rc_on_move(void *ctx, void *e) {
-    (void)ctx;
-    if (rc.down && e) rowmenu_hold_move(&rc.tap, e);
-    return RET_OK;
-}
-
-static int rc_on_down(void *ctx, void *e) {
-    (void)ctx;
-    rc.down = 0;
-    if (!e || !rc.win) return RET_OK;
-    rc.down = rc_local(e) + 1;
-    rc.down_x = rc_pe(e, PE_X), rc.down_y = rc_pe(e, PE_Y);
-    if (rc.down) {
-        m1_tap_at(&rc.tap, e);
-        rowmenu_hold_start(rc.down - 1, rc_on_hold);
-    }
-    return RET_OK;
-}
-
-static int rc_on_up(void *ctx, void *e) {
-    int a = rc.down - 1, dx, dy;
-    (void)ctx;
-    rowmenu_hold_stop();
-    rc.down = 0;
-    if (a < 0 || !e || !rc.win || !rc.shown) return RET_OK;
-    dx = rc_pe(e, PE_X) - rc.down_x;
-    dy = rc_pe(e, PE_Y) - rc.down_y;
-    if (dx < 0) dx = -dx;
-    if (dy < 0) dy = -dy;
-    if (dx < RC_TAP_PX && dy < RC_TAP_PX && rc_local(e) == a) rc_open(a);
-    return RET_OK;
-}
-
-static int rc_on_abort(void *ctx, void *e) {
-    (void)ctx;
-    (void)e;
-    rowmenu_hold_stop();
-    rc.down = 0;
-    return RET_OK;
-}
-
-/* ---------------------------------------------------------------------------
- * The window's events
- */
+/* The window's events */
 static void rc_stop(void) {
     rc_unarm();
     grid_free(&rc.g);
@@ -648,8 +514,6 @@ static int rc_on_background(void *ctx, void *e) {
     (void)e;
     if (!rc.win || ctx != rc.win) return RET_OK;
     rc.fg = 0;
-    rc.down = 0;
-    rowmenu_hold_stop();
     rc_unarm();
     return RET_OK;
 }
@@ -675,26 +539,62 @@ static int rc_on_foreground(void *ctx, void *e) {
     return RET_OK;
 }
 
-/* The Home instance of the menu is up (patch/home.c, after the list took the whole window). */
+/* Home drawn by LVGL (patch/lvhome.c) */
+void recent_home(lve_model *m) {
+    int i;
+    m->albums_head = TR("Recently Played");
+    m->albums = rc.win && rc.shown && rc.g.tiles ? rc_cells() : 0;
+    for (i = 0; i < m->albums; ++i)
+        m->cell[LVE_ALBUMS + i].name = rc.ent[i].album, m->cell[LVE_ALBUMS + i].sub = rc.ent[i].artist;
+}
+
+const unsigned *recent_home_pic(int i) {
+    const grid_tile_t *t = rc.g.tiles && i >= 0 && i < rc_cells() ? &rc.g.tiles[i] : (const grid_tile_t *)0;
+    if (!t) return (const unsigned *)0;
+    return lvh_pixels(t->art == 1 && t->bmp ? t->bmp : rc.g.placeholder);
+}
+
+void recent_home_open(int i) {
+    if (i >= 0 && i < SH_TILES) rc_open(i);
+}
+
+int recent_home_rows(int i, rowmenu_row_t out[RM_ROWS + RM_HAIRS]) {
+    const ent_t *e = i >= 0 && i < SH_TILES ? rc_ent(rc.id[i]) : (const ent_t *)0;
+    return e ? rowmenu_album_rows(pins_has_album(e->album), out) : 0;
+}
+
+void recent_home_act(int i, int act) {
+    const ent_t *e = i >= 0 && i < SH_TILES ? rc_ent(rc.id[i]) : (const ent_t *)0;
+    char album[RC_STR], path[RC_PATH];
+    if (!e) return;
+    memcpy(album, e->album, sizeof album), memcpy(path, e->path, sizeof path); /* (the list can change under a query) */
+    pins_album_act(album, e->ckey, path, act);
+    if (act == RMA_PIN) pins_home_over(0);
+}
+
+void recent_home_warm(unsigned budget_ms) {
+    unsigned t0, steps = 0;
+    if (!rc.win || !rc.fg || !rc.shown || !m1_screen_lit()) return;
+    t0 = (unsigned)time_now_ms();
+    while (rc_next() >= 0 && steps < SH_TILES && (unsigned)time_now_ms() - t0 < budget_ms) {
+        rc_work();
+        ++steps;
+    }
+    rc.warm = 1;
+    rc_unarm();
+    if (rc_next() >= 0) rc_kick();
+}
+
+void recent_home_over(int on) { (on ? rc_on_background : rc_on_foreground)(rc.win, (void *)0); }
+
+/* Home is up (patch/lvhome.c). */
 void recent_start(void *win) {
     if (!win) return;
     if (rc.win) rc_stop(); /* an earlier window that never said it was gone */
     rc.win = win;
-    rc.shelf = widget_lookup(win, "pod_shelf", 1);
-    rc.sv = widget_lookup(win, "pod_scrollview", 1);
-    rc.st_title =
-        widget_lookup(win, "pod_sh_title",
-                      1); /* (the header pod_sh_head is the asset's own label; the payload needs nothing of it) */
-    rc.st_sub = widget_lookup(win, "pod_sh_sub", 1);
     rc.fg = 1;
-    if (!rc.shelf || !rc.sv || !rc.st_title || !rc.st_sub || !widget_on(win, EVT_DESTROY, rc_on_destroy, win) ||
-        !widget_on(win, EVT_WINDOW_TO_BG, rc_on_background, win) ||
-        !widget_on(win, EVT_WINDOW_TO_FG, rc_on_foreground, win) ||
-        !widget_on(rc.shelf, EVT_AFTER_PAINT, rc_on_paint, (void *)0) ||
-        !widget_on(rc.shelf, EVT_POINTER_DOWN, rc_on_down, (void *)0) ||
-        !widget_on(rc.shelf, EVT_POINTER_MOVE, rc_on_move, (void *)0) ||
-        !widget_on(rc.shelf, EVT_POINTER_UP, rc_on_up, (void *)0) ||
-        !widget_on(rc.shelf, EVT_POINTER_ABORT, rc_on_abort, (void *)0)) {
+    if (!widget_on(win, EVT_DESTROY, rc_on_destroy, win) || !widget_on(win, EVT_WINDOW_TO_BG, rc_on_background, win) ||
+        !widget_on(win, EVT_WINDOW_TO_FG, rc_on_foreground, win)) {
         rc_stop(); /* a handler that was registered finds no window of ours any more */
         return;
     }
@@ -703,14 +603,13 @@ void recent_start(void *win) {
         rc_stop();
         return;
     }
-    rc.noscroll = !widget_on(rc.sv, EVT_SCROLL, rc_on_scroll, (void *)0);
     rc.t0 = (unsigned)time_now_ms();
     if (!grid_init(&rc.g, win, SH_TILES, GRID_COVER,
                    GRID_R)) { /* the Albums grid's cells, the covers' corners rounded (GRID_R px) */
         rc_stop();
         return;
     }
-    rc.g.st_title = rc.st_title, rc.g.st_sub = rc.st_sub;
+    grid_shape(&rc.g, GRID_COVER, GRID_R, 1); /* (the corners in the alpha: LVGL's Home lifts a held cover) */
     rc_load();
     rc.on = recent_setting();
     rc_apply(); /* the shelf is up (with its texts) from the first paint; the covers come with the ticks */

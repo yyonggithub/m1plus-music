@@ -69,7 +69,7 @@ def line(artist='Miles Davis', album='Kind of Blue', title='Freddie Freeloader',
 def rule_tests(ctx):
     """The listen rule, the line, once per play, a play again."""
     expect = ctx.expect
-    expect((MIN_S, MAX_S, POLL_MS, SLACK_S) == (30, 240, 500, 2), 'q2-pod\'s rule: over 30 s long, half or 4 minutes heard; the player asked every 500 ms at most, a step counts within 2 s of the wall time')
+    expect((MIN_S, MAX_S, POLL_MS, SLACK_S) == (30, 240, 500, 2), 'the listen rule: over 30 s long, half or 4 minutes heard; the player asked every 500 ms at most, a step counts within 2 s of the wall time')
     m = machine(); r = song(m)
     note(m, r, 0, 300)
     play(m, r, 1, 149, 300)
@@ -224,10 +224,12 @@ def hook_tests(ctx):
     # the boot path: a copy, a hash and three tags, no player call
     mp = '/mnt/mmc/Music/Boards of Canada/Music Has the Right to Children/03 - Roygbiv.flac'
     tags = dict(title='Roygbiv (Remastered 2013)', artist='Boards of Canada', album='Music Has the Right to Children')
-    a = machine(podcasts.ID3).count(); a.parse(mp, **tags)
-    b = machine(lambda: podcasts.ID3(stock=True)).count(); b.parse(mp, **tags)
-    expect(a.icount - b.icount < 4250 and LOG not in a.fs and a.names() == b.names(),
-           f'a music start at boot costs {a.icount - b.icount} instructions more than stock (the path copy, the key, three tags and the cache-path guard), makes the stock calls and no other, and writes nothing')
+    a = machine(podcasts.ID3)
+    b = machine(lambda: podcasts.ID3(stock=True))
+    if PERF: a.count(); b.count()
+    a.parse(mp, **tags); b.parse(mp, **tags)
+    expect(LOG not in a.fs and a.names() == b.names(), 'a music start at boot makes only the stock calls and writes nothing')
+    if PERF: expect(a.icount - b.icount < 4250, f'a music start at boot costs {a.icount - b.icount} instructions more than stock')
 
 
 def setting_tests(ctx):
@@ -431,10 +433,13 @@ def auto_idle_tests(ctx):
     # the boot path (the tag reader's hook): the automatic upload is not there
     mp = '/mnt/mmc/Music/Boards of Canada/Music Has the Right to Children/03 - Roygbiv.flac'
     tags = dict(title='Roygbiv (Remastered 2013)', artist='Boards of Canada', album='Music Has the Right to Children')
-    a = auto_machine(cls=podcasts.ID3, old=range(5)).count(); a.parse(mp, **tags)
-    b = machine(lambda: podcasts.ID3(stock=True)).count(); b.parse(mp, **tags)
-    expect(a.icount - b.icount < 4250 and a.names() == b.names() and not [c for c in a.calls if c[0] == 'open' and c[1] in (AUTO_FILE, SU.INI, SU.INI_TMP, LOG)],
-           f'a music start at boot with Auto Upload on, an account and a log: {a.icount - b.icount} instructions more than stock, the stock calls and no other; no file of ours is opened, no thread')
+    a = auto_machine(cls=podcasts.ID3, old=range(5))
+    b = machine(lambda: podcasts.ID3(stock=True))
+    if PERF: a.count(); b.count()
+    a.parse(mp, **tags); b.parse(mp, **tags)
+    expect(a.names() == b.names() and not [c for c in a.calls if c[0] == 'open' and c[1] in (AUTO_FILE, SU.INI, SU.INI_TMP, LOG)],
+           'a music start at boot with Auto Upload on, an account and a log makes only the stock calls and opens no file of ours')
+    if PERF: expect(a.icount - b.icount < 4250, f'with Auto Upload on, a music start costs {a.icount - b.icount} instructions more than stock')
 
 
 def auto_start_tests(ctx):

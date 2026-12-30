@@ -17,7 +17,6 @@ from PIL import Image, ImageDraw
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import awtk_ui
-import cdefs
 import preview_icons as PI
 import preview_songs as PS
 import pod_pages
@@ -29,12 +28,9 @@ W, WIN, NAV, ROW_H = PS.W, PS.WIN, PS.NAV, PS.ROW_H
 GREY, HAIR = PS.GREY, PS.HAIR
 
 
-def fo_consts():
-    """The #define numbers of patch/folders.c. Its expressions use offsets.inc names and the menu row pitch (POD_ROW_H, from tools/pod_ui.py)."""
-    return cdefs.defines(os.path.join(ROOT, 'patch', 'folders.c'), known=dict(O, POD_ROW_H=pod_ui.ROW_H))
-
-
-F = fo_consts()
+# the rows' numbers: a 24 px glyph, or a 40 px cover, the name, the wave and the chevron
+F = dict(FO_ICON=24, FO_ICON_X=16, FO_ICON_Y=(pod_ui.ROW_H - 24) // 2, FO_COVER=40, FO_COVER_X=8, FO_COVER_Y=(pod_ui.ROW_H - 40) // 2, FO_TEXT_X=56, FO_TEXT_END=256,
+         FO_TEXT_END_CHEV=248, FO_MARK_X=262, FO_MARK_X_CHEV=254, FO_CHEV_X=O['LIST_CHEV_X'], FO_TEXT_Y=(pod_ui.ROW_H - O['LIST_TITLE_H']) // 2, FO_TOP_PLAIN=60, FO_END=24)
 TEXT_END = F['FO_TEXT_END']
 T_LIST, T_SD, T_OTG, T_DIR, T_FILE = 1, 2, 3, 4, 8
 ROW_H = F['FO_ICON_Y'] * 2 + F['FO_ICON']   # the menu rows' pitch (52)
@@ -98,7 +94,7 @@ def content(s, title, rows, select=None, playing=(), covers=False):
 
 
 def card(s, im, current=0, rev=False, pin='Pin Folder'):
-    """The \"...\" card (patch/viewsort.c, patch/folders.c): the scrim's dim, then Select and Pin Folder / Unpin Folder (the level's folder can be pinned: `pin` its word, None for a card without it) above Name, Date Modified and Type
+    """The \"...\" card (patch/folders.c): the scrim's dim, then Select and Pin Folder / Unpin Folder (the level's folder can be pinned: `pin` its word, None for a card without it) above Name, Date Modified and Type
     in vs_glass5 (vs_glass4 without the pin row), a tick on `current` with its direction line under the label."""
     im.alpha_composite(Image.new('RGBA', im.size, (0, 0, 0, 0x82)))
     sub = PS.tr(s, ('Oldest First' if rev else 'Newest First') if current == 1 else ('Z–A' if rev else 'A–Z'))

@@ -14,9 +14,9 @@ def registry_tests(ctx):
     """Pages, actions, menu item, quality picker and persistence."""
     expect = ctx.expect
     P = pod_pages
-    expect((getattr(P, 'ACT_NEMUSIC', None), getattr(P, 'ACT_NEQUAL', None), getattr(P, 'ACT_NEQUALSET', None)) == (230, 231, 232)
-           and (P.ACT_NECACHE, P.ACT_NECACHESET) == (233, 234),
-           'NetEase actions are the next five ids')
+    expect((getattr(P, 'ACT_NEMUSIC', None), getattr(P, 'ACT_NEQUAL', None), getattr(P, 'ACT_NEQUALSET', None)) == (235, 236, 237)
+           and (P.ACT_NECACHE, P.ACT_NECACHESET) == (238, 239),
+           'NetEase actions are the next five free ids')
     expect(P.ACT_NEQUAL in P.VALUE_ACTIONS and P.ACT_NEQUALSET in P.CHECK_ACTIONS and P.VALUE_INIT.get(P.ACT_NEQUAL) == 'Lossless',
            'quality row is a value row and its picker rows are checks')
     expect(P.ITEMS[-1].label == 'NetEase Cloud Music' and P.ITEMS[-1].action == P.ACT_NEMUSIC and len(P.ITEMS) == 26,
@@ -52,7 +52,7 @@ def registry_tests(ctx):
         if os.path.exists(path):
             tree = awtk_ui.parse(open(path, 'rb').read())
             expect(tree.name == page.name and tree.find('label_title') is not None, f'{page.key}: window name and navbar title')
-    expect('netease-quality' in P.SETTING_FILES and 'netease-cache' in P.SETTING_FILES and P.INFO_SFOLD == P.INFO_SF + 80 and P.INFO_DUR == P.INFO_SFOLD + 1,
+    expect('netease-quality' in P.SETTING_FILES and 'netease-cache' in P.SETTING_FILES and P.INFO_SFOLD == P.INFO_SF + 85 and P.INFO_DUR == P.INFO_SFOLD + 1,
            'the quality and cache setting files are listed and the Settings Files rows still fit')
 
     m = Machine()
@@ -4083,111 +4083,75 @@ def ui_tests(ctx):
 
 
 def favorites_queue_tests(ctx):
-    """Queue page liked stars (patch/queuepage.c qp_star_w): NetEase Up Next rows use ne_rec_liked, local rows keep fs_has_rec, no stock myfav."""
+    """LVGL Queue liked stars and covers (patch/lvqueue.c): NetEase rows use ne_rec_liked, ne_rec_thumb and ne_likes_gen; local rows keep fs_has_rec and never ask NetEase."""
     expect = ctx.expect
-    qpmod = sibling('queuepage')
-    import mod_icons
-    FS, GAP, DOWN = (O[k] for k in ('FS_STAR', 'FS_STAR_GAP', 'FS_STAR_DY'))
-    cov = mod_icons.songs_images()['sg_star'].getchannel('A').tobytes()
-    star_image = (FS, FS, b''.join(struct.pack('<4B', c, c, c, 255) for c in cov))
-    width = lambda text: sum(16 if ord(c) >= 0x2e80 or c == '…' else 8 for c in text)
+    L = sibling('lvgl')
 
     def rid_of(m, p):
+        if not p: return 0
         v = m.word(p + O['REC_ID'])
         return v - (1 << 32) if v >= 1 << 31 else v
 
-    def rows_of(frame):
-        blits, texts, _ = frame
-        stars = [b for b in blits if tuple(b[2][2:]) == (FS, FS) and tuple(b[1]) == (0, 0, FS, FS)]
-        out = {}
-        for (t, rc), st in texts:
-            if st == 'label_row_title':
-                mine = [b for b in stars if rc[1] <= b[2][1] < rc[1] + rc[3] and b[2][0] >= rc[0]]
-                out[t] = (rc, mine)
-        return out, stars
+    def make(net=True, liked=0):
+        m = L.playing()
+        m.install_libcstl()
+        recs = m.songs
+        ids = [0x60000100 + i for i in range(len(recs))]
+        if net:
+            for i, r in enumerate(recs):
+                m.setword(r + O['REC_ID'], ids[i])
+                m.setword(r + O['REC_PATH'], m.cstr(f'https://m7.music.126.net/q{i}.flac'))
+        iso = _Iso(m)
+        state = {'liked': liked, 'gen': 1}
+        calls = {'liked': [], 'thumb': [], 'sba': []}
+        idset = set(ids)
 
-    # NetEase Up Next rows get the star from ne_rec_liked; the playing track's header gets none; no stock myfav
-    m = qpmod.queue_machine(n=3, pos=0)
-    ids = [0x60000040 + i for i in range(3)]
-    for i, r in enumerate(m.songs):
-        m.setword(r + O['REC_ID'], ids[i])
-        m.setword(r + O['REC_PATH'], m.cstr(f'https://m7.music.126.net/q{i}.flac'))
-    m.ptype = O['CLASS_ARTISTS']; m.top_main = m.window
-    m.images['sg_star'] = star_image
-    iso = _Iso(m)
-    state = {'liked': 1}
-    calls = {'liked': []}
-    idset = set(ids)
-    iso.add('ne_rec_ours', lambda mm, a0, a1, a2, a3: int(bool(a0) and rid_of(mm, a0) in idset))
-    iso.add('ne_rec_liked', lambda mm, a0, a1, a2, a3: (calls['liked'].append(rid_of(mm, a0)), state['liked'])[1])
-    iso.add('ne_rec_thumb', lambda mm, a0, a1, a2, a3: -1)
-    r, _ = qpmod.open_queue(m)
-    expect(r == 0, f'the Queue page opens on a NetEase queue ({r})')
-    rows, stars = rows_of(qpmod.paint(m))
-    first, second = qpmod.NAMES[1], qpmod.NAMES[2]
-    expect(first in rows and second in rows and len(stars) == 2
-           and len(rows[first][1]) == 1 and len(rows[second][1]) == 1,
-           f'liked NetEase Up Next rows paint one star each ({rows}, stars={len(stars)})')
-    expect(set(calls['liked']) == {ids[1], ids[2]} and ids[0] not in calls['liked'],
-           f'only the Up Next NetEase rows ask ne_rec_liked; the playing header does not ({calls["liked"]})')
-    for label in (first, second):
-        rc, mine = rows[label]
-        blit = mine[0][2]
-        want = (rc[0] + width(label) + GAP, rc[1] + O['LIST_TITLE_H'] // 2 - FS // 2 + DOWN, FS, FS)
-        expect(tuple(blit) == want, f'the NetEase queue star follows the drawn title ({blit}, want {want})')
+        def ours(mm, a0, a1, a2, a3):
+            return int(bool(a0) and rid_of(mm, a0) in idset)
+
+        def liked_fn(mm, a0, a1, a2, a3):
+            rid = rid_of(mm, a0); calls['liked'].append(rid)
+            return state['liked'] if rid in idset else 0
+
+        iso.add('ne_rec_ours', ours)
+        iso.add('ne_rec_liked', liked_fn)
+        iso.add('ne_rec_thumb', lambda mm, a0, a1, a2, a3: (calls['thumb'].append(rid_of(mm, a0)), -1)[1])
+        iso.add('ne_likes_gen', lambda mm, a0, a1, a2, a3: state['gen'])
+        iso.add('sba_rec_cover', lambda mm, a0, a1, a2, a3: (calls['sba'].append(rid_of(mm, a0)), -1)[1])
+        return m, ids, state, calls
+
+    # NetEase Up Next rows draw from ne_rec_liked / ne_rec_thumb; the likes generation repaints; no stock myfav
+    m, ids, state, calls = make(net=True, liked=0)
+    m.calls = []; m.did.clear()
+    m.tap_at(288, 420); m.settle(); m.tick(60)
+    expect(m.call(PSYMS['lyq_up'], count=1000) == 1, 'the LVGL Queue opens on a NetEase queue')
+    first = m.frame()
+    expect({ids[1], ids[2], ids[3]} <= set(calls['liked']),
+           f'the playing header and Up Next NetEase rows ask ne_rec_liked ({sorted(set(calls["liked"]))[:8]})')
+    expect(ids[2] in calls['thumb'] and ids[3] in calls['thumb'] and not calls['sba'],
+           f'NetEase Up Next covers ask ne_rec_thumb, never sba_rec_cover ({calls["thumb"][:6]}, {calls["sba"]})')
     expect(not [c for c in m.calls if c[0] in ('checkFavExist', 'addMyFav', 'deleteMusicFromFav')],
-           'NetEase queue stars call no stock myfav')
-    state['liked'] = 0
-    rows, stars = rows_of(qpmod.paint(m))
-    expect(not stars and not rows[first][1] and not rows[second][1],
-           'unliked NetEase queue rows paint no star')
+           'NetEase queue rows call no stock myfav')
+    state['liked'] = 1; state['gen'] += 1
+    m.tick(40); m.settle()
+    liked_frame = m.frame()
+    expect(liked_frame != first, 'a NetEase likes generation change repaints the Queue rows with their stars')
+    state['liked'] = 0; state['gen'] += 1
+    m.tick(40); m.settle()
+    expect(m.frame() == first, 'clearing the likes repaints the unstarred rows')
     expect(not [c for c in m.calls if c[0] in ('checkFavExist', 'addMyFav', 'deleteMusicFromFav')],
            'unliked NetEase queue rows call no stock myfav')
-    qpmod.destroy(m)
+    m.destroy()
 
-    # a local queue row (no ne_rec_ours) still takes its star from the existing fs_has_rec favourite set
-    m = qpmod.queue_machine(n=3, pos=0)
-    m.ptype = O['CLASS_ARTISTS']; m.top_main = m.window
-    m.images['sg_star'] = star_image
-    m.fav_rows = [('1.flac', '/mnt/mmc/m/1.flac', '')]
-    iso = _Iso(m)
-    lcalls = {'liked': []}
-    iso.add('ne_rec_ours', lambda mm, a0, a1, a2, a3: 0)
-    iso.add('ne_rec_liked', lambda mm, a0, a1, a2, a3: (lcalls['liked'].append(rid_of(mm, a0)), 1)[1])
-    r, _ = qpmod.open_queue(m)
-    expect(r == 0, f'the Queue page opens on a local queue ({r})')
-    rows, stars = rows_of(qpmod.paint(m))
-    expect(len(stars) == 1 and len(rows[qpmod.NAMES[1]][1]) == 1 and not rows[qpmod.NAMES[2]][1] and not lcalls['liked'],
-           f'local queue rows keep the fs_has_rec favourite star and never ask ne_rec_liked ({rows}, stars={len(stars)})')
-    qpmod.destroy(m)
+    # a local queue row never asks NetEase for its star
+    m, ids, state, calls = make(net=False, liked=1)
+    m.install_libcstl()
+    m.calls = []; m.did.clear()
+    m.tap_at(288, 420); m.settle(); m.tick(60)
+    expect(m.call(PSYMS['lyq_up'], count=1000) == 1 and not calls['liked'],
+           f'local queue rows never ask ne_rec_liked ({calls["liked"]})')
+    m.destroy()
 
-    # a NetEase likes change while the Queue page is open invalidates the list on the next tick
-    m = qpmod.queue_machine(n=3, pos=0)
-    ids = [0x60000040 + i for i in range(3)]
-    for i, r in enumerate(m.songs):
-        m.setword(r + O['REC_ID'], ids[i])
-        m.setword(r + O['REC_PATH'], m.cstr(f'https://m7.music.126.net/q{i}.flac'))
-    m.ptype = O['CLASS_ARTISTS']; m.top_main = m.window
-    lg = {'v': 1}
-    iso = _Iso(m)
-    idset = set(ids)
-    iso.add('ne_rec_ours', lambda mm, a0, a1, a2, a3: int(bool(a0) and rid_of(mm, a0) in idset))
-    iso.add('ne_rec_liked', lambda mm, a0, a1, a2, a3: 1)
-    iso.add('ne_rec_thumb', lambda mm, a0, a1, a2, a3: -1)
-    iso.add('ne_likes_gen', lambda mm, a0, a1, a2, a3: lg['v'])
-    expect(qpmod.open_queue(m)[0] == 0, 'the NetEase queue page opens for the likes refresh test')
-    qpmod.paint(m)
-    m.calls = []; qpmod.tick(m)
-    expect(any(c[0] == 'widget_invalidate_force' and c[1] == m.sv for c in m.calls),
-           'the first tick agrees the likes version and redraws once')
-    m.calls = []; qpmod.tick(m)
-    expect(not [c for c in m.calls if c[0] == 'widget_invalidate_force' and c[1] == m.sv],
-           'a tick with an unchanged likes version does not redraw')
-    lg['v'] = 2
-    m.calls = []; qpmod.tick(m)
-    expect(any(c[0] == 'widget_invalidate_force' and c[1] == m.sv for c in m.calls),
-           'a likes version change repaints the Queue list from the tick')
-    qpmod.destroy(m)
 
 
 def menu_integration_tests(ctx):
@@ -4237,7 +4201,7 @@ def isolation_tests(ctx):
     """Task 8: NetEase records through the shared playback UI (ownership, star, Info, covers, Control Center, More, Online Art, scrobble) never touch local/Subsonic data."""
     expect = ctx.expect
     from pod import FUNCTIONS
-    npmod, bcmod, qpmod, ptmod, pmmod, oamod, scmod, rcmod = (sibling(n) for n in ('nowplaying', 'bigcover', 'queuepage', 'pdtiles', 'playmore', 'onlineartpage', 'scrobble', 'recent'))
+    scmod, rcmod, lvmod, ccmod = (sibling(n) for n in ('scrobble', 'recent', 'lvgl', 'lvcc'))
 
     def rid_of(m, p):
         if not p: return 0
@@ -4305,6 +4269,7 @@ def isolation_tests(ctx):
             if r == 1: mm.u.mem_write(a1, path.encode() + b'\0')
             return r
 
+        iso.add_addr(FUNCTIONS['mclGetPlayType'][2], 'mclGetPlayType', lambda mm, a0, a1, a2, a3: 0)
         iso.add('sba_rec_track', sba_track)
         iso.add('sba_rec_cover', sba_cover)
         return iso, state, calls
@@ -4341,13 +4306,12 @@ def isolation_tests(ctx):
     m.play([m.record(path=f'{NE_AUDIO_DIR}/4242.flac', rid=0x60000082)], 0)
     expect(m.call(PSYMS['sbs_playing_stream'], count=4_000_000) == 1, 'a local NetEase cache path is also a server track for the stream check')
 
-    # -- 2. Now Playing: NetEase big cover, prefetch, fav, Info
+    # -- 2. Now Playing: NetEase cover, star and Info in the LVGL shared page
     SV = '/mnt/mmc/.m1plus/ne-art/big-500.jpg'
     np_id = 0x60000020
-    m = npmod.NowMachine(); m.page(); m.src(2); iso, state, calls = ne_stubs(m, {np_id}, cover=(1, SV), liked=0)
+    m = Machine(); iso, state, calls = ne_stubs(m, {np_id}, cover=(1, SV), liked=0)
     nrec = m.record(path='https://m7.music.126.net/20.flac', rid=np_id, album='NE Album', artist='NE Artist', title='NE Title')
     m.play([nrec], 0)
-    m.jpeg(SV, size=(168, 168), pix=bytes((10, 200, 90, 255)) * (168 * 168))
     busy = m.alloc(4)
     p = m.call(PSYMS['np_cover_file'], a0=busy, count=8_000_000) & 0xffffffff
     expect(p != 0 and m.read_cstr(p) == SV and _s32(m.word(busy)) == 0,
@@ -4355,176 +4319,123 @@ def isolation_tests(ctx):
     state['cover'] = (0, None)
     p = m.call(PSYMS['np_cover_file'], a0=busy, count=8_000_000) & 0xffffffff
     expect(p == 0, 'np_cover_file: a pending NetEase cover is NULL (not a stale stock file)')
-
-    # np_server_art (with np_prefetch) / np_on_art_paint: a NetEase cover is decoded into the big art and drawn over stock's
-    m = npmod.NowMachine(); m.page(); m.src(2); iso, state, calls = ne_stubs(m, {np_id, np_id + 1}, cover=(1, SV))
-    m.play([m.record(path='https://m7.music.126.net/20.flac', rid=np_id, album='NE Album', artist='NE Artist', title='NE Title'),
-            m.record(path='https://m7.music.126.net/21.flac', rid=np_id + 1, album='NE Album', artist='NE Artist', title='NE Title 2')], 0)
-    m.jpeg(SV, size=(168, 168), pix=bytes((10, 200, 90, 255)) * (168 * 168))
-    m.init(); allcalls = list(m.calls); m.calls = []; m.tick(); allcalls += m.calls
-    expect(np_id in calls['cover'] and calls['cover'].count(np_id + 1) == 1,
-           f'the NetEase art asks its cover and prefetches the next row once ({calls["cover"]})')
-    m.tick()
-    expect(calls['cover'].count(np_id + 1) == 1, f'the next NetEase row is prefetched once, not every tick ({calls["cover"]})')
-    expect(('bitmap_create_ex', 264, 264) in allcalls and ('widget_load_image', 'file://' + SV) in allcalls,
-           f'the NetEase cover is decoded into the 264 px art bitmap ({[c for c in allcalls if c[0] in ("bitmap_create_ex", "widget_load_image")]})')
-    expect(not [c for c in allcalls if c[0] == 'sba_now_cover'] and not [c for c in allcalls if c[0] == 'widget_load_image' and c[1] != 'file://' + SV],
-           'the NetEase art never asks Subsonic or opens a local album cache file')
-    ev = m.alloc(0x40); m.u.mem_write(ev, bytes(0x40)); m.setword(ev + O['EVENT_PAINT_CANVAS'], 0x7000a000)
-    m.blits = []; m.call(PSYMS['np_on_art_paint'], a0=0, a1=ev, count=4_000_000)
-    expect(len([b for b in m.blits if b[1] == (0, 0, 264, 264)]) == 1,
-           f'np_on_art_paint draws the NetEase bitmap for its positive REC_ID ({m.blits[:2]})')
-    m.play([m.record(path='/mnt/mmc/Music/a.flac', rid=5)], 0)
-    m.blits = []; m.call(PSYMS['np_on_art_paint'], a0=0, a1=ev, count=2_000_000)
-    expect(not [b for b in m.blits if b[1] == (0, 0, 264, 264)], 'a local track does not draw the NetEase bitmap')
-
-    # NetEase heart: ne_rec_liked drives the star, np_on_fav calls ne_like_toggle and RET_STOP (no myfav/ls_favorite)
-    np2_id = 0x60000023
-    m = npmod.NowMachine(); m.page(art=False); m.src(0); iso, state, calls = ne_stubs(m, {np2_id}, liked=0)
-    fav = m.widget('btn_fav')
-    m.setword(fav + O['WIDGET_STYLE'], m.cstr('btn_imgfav_style')); m.props[(fav, 'style')] = 'btn_imgfav_style'
-    m.play([m.record(path='https://m7.music.126.net/23.flac', rid=np2_id, title='T', artist='A')], 0)
-    m.init()
-    m.calls = []
-    m.call(PSYMS['np_fav_sync'], count=6_000_000)
-    expect([c for c in m.calls if c[0] == 'widget_use_style'] == [('widget_use_style', fav, 'btn_imgunfav_style')]
-           and m.props.get((fav, 'style:pressed:icon')) == 'np_unfav_down', 'np_fav_sync: an unliked NetEase row shows the outline star (pressed icon np_unfav_down)')
-    expect(not [c for c in m.calls if c[0] in ('checkFavExist', 'addMyFav', 'deleteMusicFromFav', 'ls_favorite', 'nd_row', 'sba_gen')],
-           'np_fav_sync: no stock myfav or Subsonic favourite call')
+    expect(_s32(m.call(PSYMS['lvp_fav'], a0=nrec, count=2_000_000)) == 0, 'lvp_fav: an unliked NetEase record is not favourite')
     state['liked'] = 1
-    m.setword(fav + O['WIDGET_STYLE'], m.cstr('btn_imgunfav_style'))
-    m.calls = []
-    m.call(PSYMS['np_fav_sync'], count=6_000_000)
-    expect([c for c in m.calls if c[0] == 'widget_use_style'] == [('widget_use_style', fav, 'btn_imgfav_style')], 'np_fav_sync: a liked NetEase row fills the star')
-    state['subsonic'] = True; state['sba_rec'] = -6; state['sba_id'] = 't5'
-    expect(m.call(PSYMS['np_is_server'], a0=m.record(path='https://x', rid=np2_id, album='A'), count=1_000_000) == 0
-           and m.call(PSYMS['np_is_server'], a0=m.record(path='https://x', rid=-6, album='A'), count=1_000_000) == 1,
-           'np_is_server stays Subsonic (not NetEase)')
-    state['liked'] = 0
-    m.setword(fav + O['WIDGET_STYLE'], m.cstr('btn_imgunfav_style'))
-    m.calls = []; calls['like'].clear(); calls['liked'].clear()
-    r = m.call(PSYMS['np_on_fav'], a0=0, a1=0, count=6_000_000)
-    expect(_s32(r) == O['RET_STOP'] and calls['like'] == [np2_id] and calls['liked'] and state['liked'] == 1
-           and [c for c in m.calls if c[0] == 'widget_use_style'] == [('widget_use_style', fav, 'btn_imgfav_style')]
-           and not [c for c in m.calls if c[0] in ('checkFavExist', 'addMyFav', 'deleteMusicFromFav', 'ls_favorite')],
-           f'np_on_fav: RET_STOP, ne_like_toggle, star refreshed, zero stock myfav/ls_favorite calls ({m.calls[:8]}, {calls})')
+    expect(_s32(m.call(PSYMS['lvp_fav'], a0=nrec, count=2_000_000)) == 1, 'lvp_fav: a liked NetEase record is favourite')
 
-    # Info lines (np_stream_text): size from ne_rec_size, location "NetEase Cloud Music (song id)", no URL/token
-    m = Machine(); iso, state, calls = ne_stubs(m, {np2_id}, size=1572864, sid='424242')
-    m.play([m.record(path='https://m7.music.126.net/23.flac?token=MUSIC_U-secret', rid=np2_id, title='T', artist='A')], 0)
-    out = m.alloc(256)
-    r = m.call(PSYMS['np_stream_text'], a0=4, a1=m.cstr('File Size: 12.3MB'), a2=out, a3=256, count=4_000_000)
-    expect(r == 1 and m.read_cstr(out) == 'File Size: 1.50 MB', f'Info file size: kept stock label, ne_rec_size formatted ({m.read_cstr(out)})')
-    r = m.call(PSYMS['np_stream_text'], a0=5, a1=m.cstr('Location: https://m7.music.126.net/23.flac?token=MUSIC_U-secret'), a2=out, a3=256, count=4_000_000)
-    txt = m.read_cstr(out)
-    expect(r == 1 and txt == 'Location: NetEase Cloud Music (424242)' and 'http' not in txt and 'MUSIC_U' not in txt,
-           f'Info location: NetEase Cloud Music + short song id, no URL/token ({txt})')
-    state['level'] = 'jyeffect'
-    m.call(PSYMS['np_stream_text'], a0=5, a1=m.cstr('Location: x'), a2=out, a3=256, count=4_000_000); txt = m.read_cstr(out)
-    expect(txt == 'Location: NetEase Cloud Music (424242, HD Effect)', f'Info location includes the returned NetEase level ({txt})')
+    # lvp_star on LVGL Now Playing toggles the NetEase like and writes no stock myfav
+    sid = 0x60000023
+    m = lvmod.playing(); m.install_libcstl()
+    q = m.deques[m.word(pod.DATA['PLAY_QUEUE'][0])]
+    rec = q[m.play_pos]
+    m.setword(rec + O['REC_ID'], sid); m.setword(rec + O['REC_PATH'], m.cstr('https://m7.music.126.net/23.flac'))
+    iso = _Iso(m); state = {'liked': 0, 'gen': 1}; calls = {'like': [], 'liked': []}
+    def ours(mm, a0, a1, a2, a3): return int(bool(a0) and rid_of(mm, a0) == sid)
+    def like_fn(mm, a0, a1, a2, a3):
+        calls['like'].append(rid_of(mm, a0)); state['liked'] = 1 - state['liked']; state['gen'] += 1; return state['liked']
+    def liked_fn(mm, a0, a1, a2, a3):
+        calls['liked'].append(rid_of(mm, a0)); return state['liked']
+    iso.add('ne_rec_ours', ours)
+    iso.add('ne_rec_cover', lambda mm, a0, a1, a2, a3: -1)
+    iso.add('ne_rec_thumb', lambda mm, a0, a1, a2, a3: -1)
+    iso.add('ne_rec_liked', liked_fn)
+    iso.add('ne_like_toggle', like_fn)
+    iso.add('ne_likes_gen', lambda mm, a0, a1, a2, a3: state['gen'])
+    m.tick(60); m.settle(); m.calls = []; m.fav_rows = []
+    m.tap_at(232, 328); m.tick(10)
+    expect(calls['like'] == [sid] and state['liked'] == 1 and _s32(m.call(PSYMS['lvp_fav'], a0=rec, count=2_000_000)) == 1,
+           f'LVGL Now Playing star toggles the NetEase like ({calls["like"]}, {state["liked"]})')
+    expect(not m.fav_rows and not [c for c in m.calls if c[0] in ('checkFavExist', 'addMyFav', 'deleteMusicFromFav', 'sba_rec_track')],
+           'NetEase Now Playing star calls no stock myfav or Subsonic star')
+    m.destroy()
+
+    # Info (lvin_update): NetEase size, service name, short song id and returned level, no URL/token
+    m = lvmod.playing(); m.install_libcstl()
+    q = m.deques[m.word(pod.DATA['PLAY_QUEUE'][0])]
+    rec = q[m.play_pos]
+    m.setword(rec + O['REC_ID'], sid); m.setword(rec + O['REC_PATH'], m.cstr('https://m7.music.126.net/23.flac?token=MUSIC_U-secret'))
+    iso = _Iso(m); state = {'size': 1572864, 'sid': '424242', 'level': 'jyeffect'}
+    iso.add('ne_rec_ours', ours)
+    iso.add('ne_rec_cover', lambda mm, a0, a1, a2, a3: -1)
+    iso.add('ne_rec_thumb', lambda mm, a0, a1, a2, a3: -1)
+    iso.add('ne_rec_liked', lambda mm, a0, a1, a2, a3: 0)
+    iso.add('ne_likes_gen', lambda mm, a0, a1, a2, a3: 1)
+    iso.add('ne_rec_size', lambda mm, a0, a1, a2, a3: state['size'])
+    def sid_fn(mm, a0, a1, a2, a3):
+        if not state['sid']: return 0
+        mm.u.mem_write(a1, state['sid'].encode() + b'\0'); return 1
+    def level_fn(mm, a0, a1, a2, a3):
+        if not state['level']: return 0
+        mm.u.mem_write(a1, state['level'].encode() + b'\0'); return 1
+    iso.add('ne_rec_song_id', sid_fn)
+    iso.add('ne_rec_level', level_fn)
+    m.tick(60); m.settle()
+    m.swipe(250, 90, 6, y=200); m.settle(); m.swipe(250, 90, 6, y=200); m.settle()
+    text = [t.decode() for t in bytes(m.u.mem_read(PSYMS['lvin'] + 16, 1536)).split(b'\0') if t]
+    expect('1.6 MB' in text and any(t.startswith('NetEase Cloud Music') and '424242' in t and 'HD Effect' in t for t in text)
+           and not any('http' in t or 'MUSIC_U' in t for t in text),
+           f'Info: NetEase size and service/song id/level, no URL/token ({[t for t in text if t][:12]})')
     state['size'] = 0; state['sid'] = ''; state['level'] = ''
-    m.call(PSYMS['np_stream_text'], a0=4, a1=m.cstr('File Size: 1MB'), a2=out, a3=256, count=4_000_000); txt = m.read_cstr(out)
-    expect(txt == 'File Size: Unknown', f'unknown size stays Unknown without a URL ({txt})')
-    m.call(PSYMS['np_stream_text'], a0=5, a1=m.cstr('Location: x'), a2=out, a3=256, count=4_000_000); txt = m.read_cstr(out)
-    expect(txt == 'Location: NetEase Cloud Music', f'missing song id still names the service only ({txt})')
-    m.play([m.record(path='/mnt/mmc/Music/a.flac', rid=5)], 0)
-    expect(m.call(PSYMS['np_stream_text'], a0=4, a1=m.cstr('File Size: 1MB'), a2=out, a3=256, count=2_000_000) == 0,
-           'a local track keeps stock Info lines')
+    m.tick(60); m.settle()
+    text = [t.decode() for t in bytes(m.u.mem_read(PSYMS['lvin'] + 16, 1536)).split(b'\0') if t]
+    expect('Unknown' in text and any(t == 'NetEase Cloud Music' for t in text),
+           f'Info: unknown size and the service alone without a song id ({[t for t in text if t][:8]})')
+    m.destroy()
 
-    # -- 3. bigcover: NetEase cover through ne_rec_cover, no sba/local fallback
-    SV = '/mnt/mmc/.m1plus/ne-art/big-500.jpg'
-    bcid = 0x60000030
-    m = bcmod.BC(tracks=('https://m7.music.126.net/30.flac',), src=0)
-    m.setword(m.recs[0] + O['REC_ID'], bcid)
-    iso, state, calls = ne_stubs(m, {bcid}, cover=(1, SV))
-    m.present.add(SV); m.images['file://' + SV] = (168, 168, bcmod.rgba(168, 168, lambda x, y: (10, 200, 90))); m.load_image = 0
-    m.open()
-    b = m.bmp()
-    expect(b is not None and set(m.pixels(b)) == {bcmod.word_of((10, 200, 90))} and m.paint()
-           and not [c for c in m.calls if c[0] == 'sba_rec_cover'] and not [c for c in m.calls if c[0] == 'cc_build_open'],
-           'bigcover: a NetEase row shows its ne_rec_cover file, no worker job, no Subsonic fallback')
-    m = bcmod.BC(tracks=('https://m7.music.126.net/31.flac',), src=0); m.setword(m.recs[0] + O['REC_ID'], bcid)
-    iso, state, calls = ne_stubs(m, {bcid}, cover=(0, None)); m.open()
-    expect(m.bmp() is None and not m.paint(), 'bigcover: a waiting NetEase cover shows stock\'s page')
-    for _ in range(3): m.tick()
-    expect(len(calls['cover']) >= 4, 'bigcover: the pending NetEase cover is asked again each tick')
-    state['cover'] = (1, SV); m.present.add(SV); m.images['file://' + SV] = (168, 168, bcmod.rgba(168, 168, lambda x, y: (20, 200, 90))); m.load_image = 0
-    m.tick()
-    expect(m.bmp() is not None and set(m.pixels(m.bmp())) == {bcmod.word_of((20, 200, 90))}, 'bigcover: the cover lands and is fitted')
-    m = bcmod.BC(tracks=('https://m7.music.126.net/32.flac',), src=0); m.setword(m.recs[0] + O['REC_ID'], bcid)
-    iso, state, calls = ne_stubs(m, {bcid}, cover=(-1, None)); m.open()
-    n = len(calls['cover']); m.tick(); m.tick(10000)
-    expect(m.bmp() is None and len(calls['cover']) == n and not [c for c in m.calls if c[0] == 'cc_build_open'],
-           'bigcover: a NetEase track with no cover gives up without touching the worker')
-
-    # -- 4. queuepage: NetEase rows/header use ne_rec_thumb, never the library album cache file
-    NT = '/mnt/mmc/.m1plus/ne-art/qq-250.jpg'
-    qid = 0x60000040
-    m = qpmod.queue_machine(n=3, pos=0)
-    ids3 = [qid + i for i in range(3)]
-    for i, r in enumerate(m.songs):
-        m.setword(r + O['REC_ID'], ids3[i]); m.setword(r + O['REC_PATH'], m.cstr(f'https://m7.music.126.net/q{i}.flac'))
-    m.ptype = O['CLASS_ARTISTS']; m.top_main = m.window
-    iso, state, calls = ne_stubs(m, set(ids3), thumb=(1, NT))
-    m.present.add(NT); m.images['file://' + NT] = (8, 8, bytes((40, 80, 120, 255)) * 64); m.load_image = 0
-    r, ocalls = qpmod.open_queue(m)
-    expect(r == 0, f'queue page opens on a NetEase queue ({r})')
-    m.calls = []; qpmod.paint(m); qpmod.finish_loading(m); qpmod.tick(m)
-    loaded = [u for u in m.loads if u.startswith('file://')]
-    expect(loaded and 'file://' + NT in loaded and ('file://' + m.cover_paths[0]) not in loaded
-           and not [c for c in m.calls if c[0] == 'sba_rec_cover'] and calls['thumb'],
-           f'queuepage: NetEase covers come from ne_rec_thumb, never the library album cache ({sorted(set(loaded))}, {calls["thumb"][:3]})')
-    qpmod.destroy(m)
-    # pending thumb stays placeholder then loads
-    m = qpmod.queue_machine(n=3, pos=0)
-    for i, r in enumerate(m.songs):
-        m.setword(r + O['REC_ID'], ids3[i]); m.setword(r + O['REC_PATH'], m.cstr(f'https://m7.music.126.net/q{i}.flac'))
-    m.ptype = O['CLASS_ARTISTS']; m.top_main = m.window
-    iso, state, calls = ne_stubs(m, set(ids3), thumb=(0, None))
-    r, _ = qpmod.open_queue(m); assert r == 0
-    m.loads = []; m.calls = []; qpmod.paint(m); qpmod.finish_loading(m); qpmod.tick(m)
-    expect(not [u for u in m.loads if u.startswith('file://')], 'queuepage: a pending NetEase thumb loads no library file (placeholder)')
-    state['thumb'] = (1, NT); m.present.add(NT); m.images['file://' + NT] = (8, 8, bytes((40, 80, 120, 255)) * 64); m.load_image = 0
-    n0 = len(calls['thumb']); m.calls = []; qpmod.tick(m); qpmod.paint(m); qpmod.finish_loading(m)
-    expect('file://' + NT in m.loads and len(calls['thumb']) > n0, 'queuepage: the tick asks ne_rec_thumb again and decodes it once it lands')
-    qpmod.destroy(m)
-
-    # -- 5. Control Center: NetEase hides the star and never writes myfav
+    # -- 3. Control Center: NetEase hides the favourite star and never writes stock myfav
     ccid = 0x60000050
-    m = ptmod.CC(); iso, state, calls = ne_stubs(m, {ccid}, cover=(-1, None))
-    m.open(); t = m.record(title='A', artist='B', path='https://m7.music.126.net/50.flac', rid=ccid); m.play([t], 0); m.play_status = 2
-    m.calls = []; m.swipe_to(1)
-    expect(m.hidden('pod_cc2_fav') and m.cimg('pod_cc2_fav') == 'drop_cc_fav_off'
-           and not [c for c in m.calls if c[0] in ('checkFavExist', 'addMyFav', 'deleteMusicFromFav')],
-           'Control Center: a NetEase row hides the star and asks no myfav')
-    m.calls = []; m.fire('pod_cc2_fav')
-    expect(not m.fav_rows, 'Control Center: a tap on the hidden star writes no favourite')
+    m = ccmod.LVCC(playing=True)
+    q = m.deques[m.word(pod.DATA['PLAY_QUEUE'][0])]
+    rec = q[0]
+    m.setword(rec + O['REC_ID'], ccid); m.setword(rec + O['REC_PATH'], m.cstr('https://m7.music.126.net/50.flac'))
+    iso, state, calls = ne_stubs(m, {ccid}, cover=(-1, None))
+    m.open_cc(); m.swipe(260, 40, 8, y=160); m.settle()
+    m.ops = []; m.calls = []; m.fav_rows = []
+    m.tap_at(276, 44); m.settle()
+    expect(not [o for o in m.ops if o[0] in ('addMyFav', 'deleteMusicFromFav')] and not m.fav_rows
+           and not [c for c in m.calls if c[0] in ('addMyFav', 'deleteMusicFromFav', 'checkFavExist')],
+           f'Control Center: a NetEase row refuses the favourite star and writes no myfav ({m.ops})')
+    m.destroy()
 
-    # -- 6. More sheet: NetEase disables Find Cover & Lyrics, Add to playlist and Delete
+    # -- 4. Now Playing More sheet: NetEase refuses Add to Playlist, Cover & Lyrics and Delete
     pmid = 0x60000060
-    m = pmmod.PM(); iso, state, calls = ne_stubs(m, {pmid})
-    m.play([m.record(path='https://m7.music.126.net/60.flac', title='T', artist='A', rid=pmid)], 0)
-    m.open(); m.calls = []; m.click_more()
-    dim = [c for c in m.calls if c[0] == 'widget_set_opacity' and c[1] in (m.rows[pmmod.ART], m.rows[pmmod.ADD], m.rows[pmmod.DELETE]) and c[2] == 100]
-    expect(not m.live(pmmod.ART) and not m.live(pmmod.ADD) and not m.live(pmmod.DELETE) and len(dim) >= 3,
-           f'More: NetEase dims and disables Find Cover & Lyrics, Add to playlist and Delete ({dim})')
-    m.calls = []; m.call(PSYMS['pm_on_art'], a0=m.dialog, a1=0, count=2_000_000)
-    expect('onlineart_open' not in [c[0] for c in m.calls] and ('window_close', m.dialog) not in m.calls, 'More: Find Cover & Lyrics opens nothing for NetEase')
-    m.calls = []; r = _s32(m.call(PSYMS['pm_on_addpl'], a0=m.dialog, a1=0, count=4_000_000))
-    expect(r == O['RET_STOP'] and not [c for c in m.calls if c[0] in ('player_addplayList', 'picker_open_rec', 'window_close')], 'More: Add to playlist is refused for a NetEase stream')
-    m.calls = []; r = _s32(m.call(PSYMS['pm_on_delete'], a0=m.dialog, a1=0, count=4_000_000))
-    expect(r == O['RET_STOP'] and not [c for c in m.calls if c[0] in ('delete_playqueue_file', 'confirm')], 'More: Delete is refused for a NetEase stream')
+    m = lvmod.playing(); m.install_libcstl()
+    q = m.deques[m.word(pod.DATA['PLAY_QUEUE'][0])]
+    rec = q[m.play_pos]
+    m.setword(rec + O['REC_ID'], pmid); m.setword(rec + O['REC_PATH'], m.cstr('https://m7.music.126.net/60.flac'))
+    iso, state, calls = ne_stubs(m, {pmid}, cover=(-1, None))
+    m.tick(60); m.settle(); m.did.clear(); m.calls = []
+    m.tap_at(276, 328); m.settle(); rows = lvmod.menu(m)
+    expect('Add to Playlist' in rows and 'player_albuminfo' in rows and 'player_songerinfo' in rows,
+           f'More: NetEase page 1 keeps its rows ({rows})')
+    m.calls = []; lvmod.pick(m, 'Add to Playlist'); m.settle()
+    expect(not [c for c in m.calls if c[0] in ('player_addplayList', 'picker_open_rec')],
+           f'More: Add to Playlist is refused for a NetEase stream ({m.calls[:6]})')
+    m.tick(5); m.tap_at(276, 328); m.settle(); m.swipe(270, 50, 5, y=300); m.settle(); rows2 = lvmod.menu(m)
+    expect('Cover & Lyrics' in rows2 and 'Get Info' in rows2 and 'Delete' in rows2,
+           f'More: NetEase page 2 keeps its rows ({rows2})')
+    m.calls = []; m.did.clear(); lvmod.pick(m, 'Cover & Lyrics'); m.settle()
+    expect(not [c for c in m.calls if c[0] in ('onlineart_open', 'window_open')] and 'm1plus_onlineart' not in m.names(),
+           f'More: Cover & Lyrics opens nothing for NetEase ({m.names()[:8]})')
+    m.tick(5); m.tap_at(276, 328); m.settle(); m.swipe(270, 50, 5, y=300); m.settle()
+    m.calls = []; m.did.clear(); lvmod.pick(m, 'Delete'); m.settle()
+    expect(not [c for c in m.calls if c[0] in ('delete_playqueue_file', 'confirm')] and 'delete_playqueue_file' not in m.names(),
+           f'More: Delete is refused for a NetEase stream ({m.names()[:8]})')
+    m.destroy()
 
-    # -- 7. Online Art refuses NetEase and generic HTTP stream paths
+    # -- 5. Online Art refuses NetEase and generic HTTP stream paths, but still serves a local file
     oaid = 0x60000070
-    m = oamod.AM(oamod.OA.Site()); iso, state, calls = ne_stubs(m, {oaid})
+    m = Machine(); iso, state, calls = ne_stubs(m, {oaid})
     m.play([m.record(path='https://m7.music.126.net/70.flac', title='T', artist='A', rid=oaid)], 0)
-    expect(m.call(PSYMS['onlineart_can'], count=2_000_000) == 0 and _s32(m.call(PSYMS['onlineart_open'], count=4_000_000)) == -1
-           and not [c for c in m.calls if c[0] == 'window_open'], 'Online Art refuses a NetEase track (no local file)')
-    m2 = oamod.AM(oamod.OA.Site()); iso2, st2, cl2 = ne_stubs(m2, set())
+    expect(m.call(PSYMS['onlineart_can'], count=2_000_000) == 0 and _s32(m.call(PSYMS['onlineart_open'], count=4_000_000)) == -1,
+           'Online Art refuses a NetEase track (no local file)')
+    m2 = Machine(); iso2, st2, cl2 = ne_stubs(m2, set())
     m2.play([m2.record(path='https://example.com/stream.mp3', title='T', artist='A', rid=5)], 0)
     expect(m2.call(PSYMS['onlineart_can'], count=2_000_000) == 0 and _s32(m2.call(PSYMS['onlineart_open'], count=4_000_000)) == -1,
            'Online Art refuses any HTTP stream path, not a local folder')
+    m3 = Machine()
+    m3.play([m3.record(path='/mnt/mmc/Music/a.flac', title='T', artist='A', rid=5)], 0)
+    expect(m3.call(PSYMS['onlineart_can'], count=2_000_000) == 1, 'Online Art still accepts a local file')
 
     # -- 8. hook 28 (play history): a NetEase stream writes no recent/often row, a local file does
     m = Machine(); iso = _Iso(m); pr = []

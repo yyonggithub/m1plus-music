@@ -9,7 +9,8 @@ brew install uv squashfs llvm lld ffmpeg
 make setup
 cp "M1 Plus Firmware V2.3.bin" firmware/
 uv run python -I tools/mod_font.py --fetch
-uv run python -I tools/mod_wpa.py --fetch   # hostap sources for the Wi-Fi supplicant ([wifi](modules/wifi.md))
+uv run python -I tools/mod_wpa.py --fetch   # hostap for the supplicant ([wifi](modules/wifi.md))
+uv run python -I tools/lvgl.py --fetch   # [LVGL](modules/lvgl.md)
 make doctor
 ```
 
@@ -25,25 +26,19 @@ make doctor
 
 ## Editing rules
 
-- Run builds and tests in the foreground; never background them and sleep-poll.
-- Edit with the editor tool. Other tools:
-  - `tools/sub.py --pairs` for checked mechanical replacements
-  - `tools/peek.py` to crop, zoom and diff images
-  - `tools/stock.py` to search the stock tree (`addr`, `sym`, `callers`, `strings`)
-- No heredoc scripts, `VAR=value cmd` prefixes or `cd X && …` chains. Use absolute paths and `git -C`.
+- `tools/sub.py --pairs` makes checked mechanical replacements, `tools/peek.py` crops, zooms and diffs
+  images, `tools/stock.py` searches the stock tree (`addr`, `sym`, `callers`, `strings`).
 - Stage explicit paths, never `-A`. Never commit `.venv`, packages or previews. Never run `ruff format`.
-- Start a UI bug fix with a failing emulation test or a device capture. A look-only tweak (size,
-  colour, spacing) needs only a preview.
 
 ## Development
 
 ```sh
 make test TEST=albums/toggle_tests   # selected sections; comma-separated, module or module/section
-make dev                       # dev tag, one tree, full tests, verified package; reuses an identical passing build
+make dev                       # dev tag, one tree, full tests, package; reuses a passing build
 make dev FRESH=1               # force a full run
-make dev PERF=1                # plus instruction budgets and stress-scale inputs
-make preview                   # approximate render of that dev tree
-make flash                     # verified SD copy, then eject
+make dev PERF=1                # plus instruction budgets, stress inputs
+make preview                   # stock Home, lock screen and status bar of that dev tree
+make flash                     # SD copy, then eject
 make ota                       # push that build to the local update server (make ota-serve; see update)
 ```
 
@@ -61,7 +56,7 @@ reach.
 | Branch done or squash merge | `make dev` once. An identical tree reuses the passing build in seconds. |
 | Payload instruction budgets or stress inputs touched | Add `PERF=1` to that one run. |
 
-- The user guides change only when the change is user-visible. Module docs change only when
+- The manual's chapters change only when the change is user-visible. Module docs change only when
   behaviour or interfaces change.
 
 Dev artifacts: `out/dev/<tag>/` (newest 10 per checkout, `DEV_KEEP`, plus `latest`): `tree/`, `update.bin`, logs, `results.json`.
@@ -79,10 +74,9 @@ use the same tree; About, the preview and the package use its tag.
   and older take only `V2.1`; later builds any `V<n>.<n>`.
 - `make test` and `make dev` skip the instruction budgets and stress-scale inputs unless `PERF=1`;
   `make check` always runs them.
-- `JOBS=4` limits workers (default one per CPU). Worktrees share one set of machine-wide test
-  slots, so their runs queue.
-- `make dev` reuses another worktree's passing tests on identical inputs (a squash of a rebased,
-  tested branch): it only builds and packs. `FRESH=1` reruns them.
+- `JOBS=4` limits workers. Worktrees share 2–14 slots (CPU count minus four).
+- `make dev` caches per-test results in `work/cache/test-results*.json` (never `docs`; bypassed by
+  `FRESH=1` or `M1_NO_CACHE`) and reuses peer worktrees' passing runs on identical inputs.
 - `make clean` removes `work/check` only.
 
 ```sh
@@ -91,7 +85,7 @@ uv run python -I tools/check.py --test albums/toggle_tests
 uv run python -I tools/check.py --tests-only --jobs 4 --timeout 300
 ```
 
-Previews: `tools/preview/preview*.py` write to `out/preview/` (gitignored). The release sheet: `uv run python -I tools/preview/preview.py WORKDIR`.
+Previews: see "Looking at a page" in [recipes](recipes.md#looking-at-a-page). Output goes to `out/preview/` (gitignored).
 
 ## Formatting and lint
 
@@ -101,6 +95,13 @@ Previews: `tools/preview/preview*.py` write to `out/preview/` (gitignored). The 
 - `make lint` runs pinned Ruff bug and syntax checks without formatting. Test, dev and check
   targets run it first. Star imports are allowed in `test/pod/*.py` and
   `tools/preview/preview_tape.py`.
+
+## Commits
+
+A short subject (`Area: what changed`, at most 72 characters), then one-line bullets under `What:`, `Why:`
+and `How:`. Leave out test counts, addresses and long reasoning. Don't name other products.
+A squash merge is one commit on `main` with that message, then `make dev` (docs only: `TEST=docs`),
+amended if it finds something.
 
 ## Integration and restore
 

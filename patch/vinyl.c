@@ -1,20 +1,16 @@
-/* M1+ Music Vinyl: a fullscreen turntable Now Playing page (portrait).
+/* M1+ Music Vinyl: a fullscreen turntable Now Playing page (portrait; docs/modules/vinyl.md). One LVGL host page (patch/lvhost.c,
+ * patch/lvgl/lvpix.c): this file composes a 320 x 480 RGBA frame and four text labels over it. No stock hook, nothing at boot.
  *
- * Copyright (c) 2026 Xin. MIT licence (see LICENSE).
- *
- * docs/modules/vinyl.md has the design. The page is ui/m1plus_vinyl.bin (tools/pod_ui.py build_vinyl_page): a fullscreen window (320 x 480, the stock status bar is not drawn)
- * holding one view vinyl_view (the whole window: the touch target, painted by this file in its own EVT_AFTER_PAINT) and the text as ordinary labels over it (the title, the artist, the times, the status line). Like the Tape page (patch/tape.c) it has no hook, no widget per thing drawn, one page-scoped
- * timer set in place with timer_modify, and nothing at boot.
- *
- *   picture   a 320 x 480 RGBA frame this file owns, composed from tools/vinyl_art.py's layers: vinyl_base (the plinth, the record with its static grooves and sheen,
- *             the keys at rest), the label (the playing track's cover reduced to 152 px, or vinyl_label) turned about the record's centre, vinyl_lid (the white rim, the
- *             spindle: they do not turn), the arm's shadow and the arm (one sprite each, turned about the pivot, bilinear, the arm premultiplied), vinyl_cap. Only what
- *             changed is composed again and invalidated: the label's square while it turns, the arm's old and new boxes when it moves, a key's cell.
+ *   picture   composed from tools/vinyl_art.py's layers: vinyl_base (the plinth, the record with its static grooves and sheen, the keys at rest),
+ *             the label (the playing track's cover reduced to 152 px, or vinyl_label) turned about the record's centre, vinyl_lid (the white rim,
+ *             the spindle: they do not turn), the arm's shadow and the arm (one sprite each, turned about the pivot, bilinear, the arm
+ *             premultiplied), vinyl_cap. Only what changed is composed again and invalidated: the label's square while it turns, the arm's old and
+ *             new boxes when it moves, a key's cell.
  *   record    the label turns at 33 1/3 rpm while playing, speeding up and slowing down over VN_SPINUP_MS / VN_SPINDOWN_MS; paused it stands still.
- *   arm       on the groove while playing (the outer groove at the start of the track to the inner one at its end: vn_groove), parked straight down beside the record
- *             otherwise; a change of more than a degree (play, pause, a new track) swings it there over a few ticks.
- *   touch     taps only: the chevron closes, the keys play / pause and skip (the stock functions the Now Playing buttons call), a tap on the record plays / pauses. The
- *             page registers pointer DOWN, UP and ABORT only: no MOVE, no grab, so the window manager's own touch hook (the pull-down from the top edge) sees every drag.
+ *   arm       on the groove while playing (the outer groove at the start of the track to the inner one at its end: vn_groove), parked straight down
+ *             beside the record otherwise; a change of more than a degree (play, pause, a new track) swings it there over a few ticks.
+ *   touch     taps only: the chevron closes, the keys play / pause and skip (the stock functions the Now Playing buttons call), a tap on the record
+ *             plays / pauses (closes, when Now Playing's idle timer opened the page).
  */
 #include "offsets.inc"
 #include "stock.h"
@@ -26,6 +22,7 @@
 #include "entries.h"
 #include "scrobble.h"
 #include "lyrics.h"
+#include "lvhost.h"
 
 enum { K_NONE, K_CLOSE, K_PREV, K_PLAY, K_NEXT, K_RECORD };
 
@@ -43,11 +40,13 @@ static const short vn_sin_t[91] = {
     16135, 16182, 16225, 16262, 16294, 16322, 16344, 16362, 16374, 16382, 16384};
 
 static struct {
-    void *win, *view, *title, *artist, *times, *status;
-    void *frame, *base, *keys, *arm, *sh, *lid, *cap, *fall,
-        *cover; /* RGBA8888 bitmaps: the frame, the layers, the fallback label, the decoded cover */
-    unsigned timer, ival;
-    int fg;
+    unsigned *frame; /* VN_W x VN_H RGBA8888 pixel buffer displayed by lvpix */
+    void *win;
+    lvpix_model lv;
+    char txt[4][96]; /* title, artist, times, status */
+    void *base, *keys, *arm, *sh, *lid, *cap, *fall,
+        *cover; /* RGBA8888 bitmaps: the layers, the fallback label, the decoded cover */
+    int first_done;
     unsigned key; /* the playing track (a hash), 0 none, ~0 not looked at yet */
     int playing, pos, len;
     char fmt[8];
@@ -57,8 +56,9 @@ static struct {
     int retint, tinted; /* Cover: the cover may have changed; the base holds a tinted record */
     int rim_saved; /* vr.rim holds the installed base's rim pixels */
     unsigned char tst[5][3]; /* the tint's ramp stops it holds */
-    int has_cover, settle; /* the label is the cover (else vinyl_label); /tmp looks left */
-    unsigned fkey, cover_t; /* the /tmp file's hash when decoded; the next look at it */
+    int has_cover; /* the label is the cover (else vinyl_label) */
+    np_art_t art; /* the looks at a cover that may still come */
+    unsigned cover_t; /* the next one */
     int spin; /* the label's speed, 0 .. 256 of 33 1/3 rpm */
     unsigned acc; /* the turn not yet drawn (ms x spin; 80 make 1/16 degree) */
     int ang, lc, ls; /* the label's turn and its cosine and sine */
@@ -73,9 +73,7 @@ static struct {
     int idle; /* opened by Now Playing's timer (vinyl_open_idle): a tap on the record closes the page; cleared with the rest at destroy */
 } vn __attribute__((section(".scratch")));
 
-/* ---------------------------------------------------------------------------
- * Fixed point
- */
+/* Fixed point */
 static int vn_q(unsigned t) { /* sin of t (1/16 degree, 0 .. 1440) x 16384 */
     unsigned i = t >> 4;
     return i >= 90 ? vn_sin_t[90] : vn_sin_t[i] + (((vn_sin_t[i + 1] - vn_sin_t[i]) * (int)(t & 15)) >> 4);
@@ -99,7 +97,7 @@ __attribute__((noinline)) int vn_groove_at(int pos, int len) {
 
 #define VN_HOT \
     static inline \
-        __attribute__((always_inline)) /* the per-pixel helpers: -Oz would call each (docs/modules/vinyl.md "Cost") */
+        __attribute__((always_inline)) /* the per-pixel helpers: -Oz would call each (docs/modules/vinyl.md) */
 
 VN_HOT unsigned vn_lerp(unsigned p, unsigned q, unsigned f) { /* p to q by f / 256, the four bytes */
     unsigned g = 256 - f;
@@ -154,15 +152,19 @@ VN_HOT unsigned vn_label(const unsigned *src, int px, int py) {
     return 0xff000000u | vn_lerp(vn_lerp(r[0], r[1], ax), vn_lerp(r[VN_LAB_PX], r[VN_LAB_PX + 1], ax), ay);
 }
 
-/* ---------------------------------------------------------------------------
- * Pictures
- */
-/* The pictures a plinth theme changes, in the order base, lid, arm, armsh, cap, keys (tools/vinyl_art.py tname: Graphite's keep their names), and the page asset of each theme. */
+/* Pictures */
+/* The pictures a plinth theme changes, in the order base, lid, arm, armsh, cap, keys (tools/vinyl_art.py tname: Graphite's keep their names). */
 static const char *const vn_names[VN_THEMES][6] = {
     {"vinyl_base", "vinyl_lid", "vinyl_arm", "vinyl_armsh", "vinyl_cap", "vinyl_keys"},
     {"vinyl_base_white", "vinyl_lid_white", "vinyl_arm_white", "vinyl_armsh_white", "vinyl_cap_white",
      "vinyl_keys_white"}};
-static const char *const vn_pages[VN_THEMES] = {"m1plus_vinyl", "m1plus_vinyl_white"};
+/* tools/vinyl_art.py TEXT & THEMES: title, artist, times, status */
+static const struct {
+    short x, y, w, h;
+    unsigned char px;
+} vn_lab_geo[4] = {{16, 379, 280, 26, 22}, {16, 407, 280, 19, 15}, {16, 441, 140, 16, 12}, {34, 5, 200, 14, 10}};
+static const unsigned vn_lab_rgb[VN_THEMES][4] = {{0xF4F4F6u, 0xC8C8CEu, 0xB4B4BAu, 0xBCBCC2u},
+                                                  {0x1C1C1Eu, 0x444448u, 0x56565Au, 0x56565Au}};
 /* The film grain of each theme: its amplitude and the picture of its weight (tools/vinyl_art.py GRAIN, GRAINED); Snow has none. */
 static const unsigned char vn_grain_amp[VN_THEMES] = {VN_GRAIN, 0};
 static const char *const vn_grain_name[VN_THEMES] = {"vinyl_grain", (const char *)0};
@@ -217,15 +219,14 @@ static void vn_grain(void *bmp, int x0, int y0, int w, int h) {
 }
 
 static void vn_free(void) {
-    void **b[9] = {&vn.frame, &vn.base, &vn.keys, &vn.arm, &vn.sh, &vn.lid, &vn.cap, &vn.fall, &vn.cover};
+    void **b[8] = {&vn.base, &vn.keys, &vn.arm, &vn.sh, &vn.lid, &vn.cap, &vn.fall, &vn.cover};
     int i;
-    for (i = 0; i < 9; ++i)
+    if (vn.frame) free(vn.frame), vn.frame = (unsigned *)0;
+    for (i = 0; i < 8; ++i)
         if (*b[i]) bitmap_destroy(*b[i]), *b[i] = (void *)0;
 }
 
-/* ---------------------------------------------------------------------------
- * Composing: what changed is drawn again into the frame and its rectangle marked to invalidate
- */
+/* Composing: what changed is drawn again into the frame and its rectangle marked to invalidate */
 static void vn_dirty(int x0, int y0, int x1, int y1) {
     if (vn.dx1 <= vn.dx0)
         vn.dx0 = x0, vn.dy0 = y0, vn.dx1 = x1, vn.dy1 = y1;
@@ -237,12 +238,23 @@ static void vn_dirty(int x0, int y0, int x1, int y1) {
     }
 }
 
-static void vn_flush(void) {
-    int r[4];
-    if (vn.dx1 <= vn.dx0 || !vn.view) return;
-    r[0] = vn.dx0, r[1] = vn.dy0, r[2] = vn.dx1 - vn.dx0, r[3] = vn.dy1 - vn.dy0;
+static int vn_flush(void) {
+    int x, y, w, h;
+    if (vn.dx1 <= vn.dx0) return 0;
+    x = vn.dx0, y = vn.dy0, w = vn.dx1 - vn.dx0, h = vn.dy1 - vn.dy0;
     vn.dx0 = vn.dy0 = vn.dx1 = vn.dy1 = 0;
-    widget_invalidate_force(vn.view, r);
+    lvpix_dirty(x, y, w, h);
+    return 1;
+}
+
+__attribute__((noinline)) static void vn_set_label(int i, const char *s, int bold) {
+    lvpix_label *lab = &vn.lv.label[i];
+    unsigned n = 0;
+    while (s[n] && n + 1 < sizeof vn.txt[i]) vn.txt[i][n] = s[n], ++n;
+    while (n && ((unsigned char)s[n] & 0xc0) == 0x80 && s[n]) --n;
+    vn.txt[i][n] = 0;
+    lab->bold = (unsigned char)(bold != 0);
+    vn_dirty(lab->x, lab->y, lab->x + lab->w, lab->y + lab->h);
 }
 
 /* The layers a compose reads and the frame it writes, locked once for a whole look (vn_lock .. vn_unlock). */
@@ -253,7 +265,7 @@ static struct {
 
 static int vn_lock(void) {
     vl.labmap = vn.has_cover ? vn.cover : vn.fall;
-    vl.f = (unsigned *)bitmap_lock_buffer_for_write(vn.frame);
+    vl.f = vn.frame;
     vl.base = (unsigned *)bitmap_lock_buffer_for_read(vn.base);
     vl.lab = (unsigned *)bitmap_lock_buffer_for_read(vl.labmap);
     vl.lid = (unsigned *)bitmap_lock_buffer_for_read(vn.lid);
@@ -264,7 +276,6 @@ static int vn_lock(void) {
 }
 
 static void vn_unlock(void) {
-    if (vl.f) bitmap_unlock_buffer(vn.frame);
     if (vl.base) bitmap_unlock_buffer(vn.base);
     if (vl.lab) bitmap_unlock_buffer(vl.labmap);
     if (vl.lid) bitmap_unlock_buffer(vn.lid);
@@ -437,8 +448,7 @@ static void vn_arm_draw(int a) {
 
 /* A key's cell of the band: the play key in its look (the glyph, pressed), previous and next pressed from vinyl_keys, at rest from the base. */
 static void vn_key(int k) {
-    unsigned *f = (unsigned *)bitmap_lock_buffer_for_write(vn.frame),
-             *base = (unsigned *)bitmap_lock_buffer_for_read(vn.base),
+    unsigned *f = vn.frame, *base = (unsigned *)bitmap_lock_buffer_for_read(vn.base),
              *keys = (unsigned *)bitmap_lock_buffer_for_read(vn.keys);
     int x0 = k == K_PREV   ? VN_PREV_X0
              : k == K_PLAY ? VN_PLAY_X0
@@ -457,24 +467,11 @@ static void vn_key(int k) {
                 f[y * VN_W + x] = cell < 0 ? base[y * VN_W + x] : keys[(y - VN_BAND_Y0) * VN_KEYS_W + cell + x - x0];
         vn_dirty(x0, VN_BAND_Y0, x1, VN_BAND_Y1);
     }
-    if (f) bitmap_unlock_buffer(vn.frame);
     if (base) bitmap_unlock_buffer(vn.base);
     if (keys) bitmap_unlock_buffer(vn.keys);
 }
 
-static int vn_on_paint(void *ctx, void *e) {
-    void *canvas = e ? *(void **)((char *)e + EVENT_PAINT_CANVAS) : (void *)0;
-    int src[4];
-    (void)ctx;
-    if (!canvas || !vn.win || !vn.frame) return RET_OK;
-    src[0] = 0, src[1] = 0, src[2] = VN_W, src[3] = VN_H;
-    canvas_draw_image(canvas, vn.frame, src, src);
-    return RET_OK;
-}
-
-/* ---------------------------------------------------------------------------
- * What the page shows: the player, the cover, the status bar and the clock, looked at on the timer
- */
+/* What the page shows: the player, the cover, the status bar and the clock, looked at on the timer */
 static int vn_volume(void) { /* the status bar's label_volume text, read only (never set) */
     void *bar = *(void **)SYSTEM_BAR, *lab = bar ? widget_lookup(bar, "label_volume", 1) : (void *)0;
     char buf[16];
@@ -503,69 +500,18 @@ static unsigned vn_track_key(void *t) {
     return h | !h;
 }
 
-/* A server track's cover (ls_rec_cover: the file Now Playing shows, asked for when missing); *server 1 when the track is one, -1 when it is not or there is no track. */
-static int vn_server_cover(void *t, char *url, unsigned cap, int *server) {
-    *server = 0;
-    return t ? ls_rec_cover(t, url, cap, server) : -1;
-}
-
-/* The label: a server track's cover (the source's file, never the library's album of the same name; a placeholder until it lands, vn_settle looks again), else the album's cached cover
- * (/mnt/mmc/.m1plus/covers), else the playing track's /tmp cover once demo has made it, reduced to VN_LAB_PX; else vinyl_label.
- * first: a new track (the /tmp file is looked at again VN_SETTLE times: demo writes it a little after the change). */
+/* The label: the playing track's cover (np_art_load) reduced to VN_LAB_PX, else vinyl_label. first: a new track. */
 static void vn_cover(void *t, int first) {
-    char url[80], tmp[NP_COVER_URL], srv[120];
-    const char *file = (const char *)0, *path;
-    unsigned album = t && *cc_str(t, REC_ALBUM) ? cc_album_key(t) : 0, *px;
-    int busy = 0, ok = 0, server, sc = vn_server_cover(t, srv, sizeof srv, &server);
-    if (first) vn.settle = VN_SETTLE;
-    vn.fkey = 0;
-    if (sc == 1 && (vn.fkey = np_file_key(srv + 7)) != 0) {
-        file = srv;
-        if (first) vn.settle = 0; /* the server's file is the track's own, and does not change */
-    } else if (sc == 0) {
-        vn.settle = VN_SETTLE; /* on its way: vinyl_label, and vn_settle looks again */
-    } else {
-        file = !server && album ? cc_url(url, album) : (const char *)0;
-        if (file) {
-            if (first) vn.settle = 0; /* the cache file is the album's: nothing to wait for */
-        } else if (t && (path = np_cover_file(&busy)) != (const char *)0 && !busy) {
-            vn.fkey = np_file_key(path);
-            if (vn.fkey) {
-                snprintf(tmp, sizeof tmp, "file://%s", path);
-                file = tmp;
-            }
-        }
-    }
-    px = file ? (unsigned *)bitmap_lock_buffer_for_write(vn.cover) : (unsigned *)0;
-    if (px) {
-        ok = cc_decode(vn.win, file, 1, VN_LAB_PX, 1, px);
-        bitmap_unlock_buffer(vn.cover);
-    }
-    vn.has_cover = ok;
+    unsigned *px = (unsigned *)bitmap_lock_buffer_for_write(vn.cover);
+    vn.has_cover = px && np_art_load(&vn.art, vn.win, t, first, VN_LAB_PX, px);
+    if (px) bitmap_unlock_buffer(vn.cover);
     vn.retint = vn.rec == VN_REC_COVER;
-    vn.cover_t = time_now_ms() + VN_COVER_MS;
+    vn.cover_t = time_now_ms() + NP_ART_MS;
 }
 
 static int vn_settle(void *t) { /* 1 when the label changed */
-    int busy = 0, server, sc;
-    char srv[120];
-    const char *path;
-    unsigned k;
-    vn.cover_t = time_now_ms() + VN_COVER_MS;
-    sc = vn_server_cover(t, srv, sizeof srv, &server);
-    if (sc == 0) return 0; /* a server cover on its way: nothing is counted off while it is asked for */
-    if (sc == 1) { /* it landed: shown once */
-        vn.settle = 0;
-        k = np_file_key(srv + 7);
-        if (!k || k == vn.fkey) return 0;
-        vn_cover(t, 0);
-        return 1;
-    }
-    path = np_cover_file(&busy);
-    if (busy) return 0; /* being replaced: not counted */
-    vn.settle--;
-    k = path ? np_file_key(path) : 0;
-    if (!k || k == vn.fkey) return 0;
+    vn.cover_t = time_now_ms() + NP_ART_MS;
+    if (!np_art_settle(&vn.art, t)) return 0;
     vn_cover(t, 0);
     return 1;
 }
@@ -613,7 +559,7 @@ static int vn_moving(void) {
 }
 
 /* One look at everything: the text, the cover, the label's turn, the arm, the keys; draws what changed and invalidates it. */
-static void vn_update(int force) {
+static int vn_update(int force) {
     void *t = cc_playing();
     int pos = 0, len = 0, vol, playing = mclGetPlayStatus() == 2, label = force, to, d, i;
     unsigned key = t ? vn_track_key(t) : 0, now = time_now_ms(), dt = now - vn.t_last, step;
@@ -634,26 +580,25 @@ static void vn_update(int force) {
         if (t && !*s) s = cc_str(t, REC_NAME);
         vn.key = key;
         vn_copy(line, sizeof line, t ? s : TR("Not Playing"));
-        ly_title_face(vn.title, line);
-        widget_set_text_utf8(vn.title, line);
+        vn_set_label(0, line, ly_latin(line));
         vn_copy(line, sizeof line, t ? cc_str(t, REC_ARTIST) : "");
-        widget_set_text_utf8(vn.artist, line);
+        vn_set_label(1, line, 0);
         vn_format(vn.fmt, t ? cc_str(t, REC_PATH) : "");
         vn.pos = -1, status = 1, label = 1;
         vn_cover(t, 1);
-    } else if (vn.settle > 0 && (int)(now - vn.cover_t) >= 0 && vn_settle(t))
+    } else if (vn.art.settle > 0 && (int)(now - vn.cover_t) >= 0 && vn_settle(t))
         label = 1;
     if (vn.retint) vn.retint = 0, tinted = vn_retint(); /* Cover: before the layers are locked */
     if (pos != vn.pos || len != vn.len) {
         vn.pos = pos, vn.len = len;
         snprintf(line, sizeof line, "%d:%02d  -%d:%02d", pos / 60, pos % 60, (len - pos) / 60, (len - pos) % 60);
-        widget_set_text_utf8(vn.times, line);
+        vn_set_label(2, line, 0);
     }
     vol = vn_volume();
     if (status || vol != vn.vol || hh != vn.hh || mm != vn.mm) {
         vn.vol = vol, vn.hh = hh, vn.mm = mm;
         vn_status(line, sizeof line);
-        widget_set_text_utf8(vn.status, line);
+        vn_set_label(3, line, 0);
     }
     vn.playing = playing;
     /* the record: speeds up to 33 1/3 rpm while playing, slows to a stop otherwise */
@@ -663,7 +608,7 @@ static void vn_update(int force) {
         vn.spin -= (int)(dt * 256 / VN_SPINDOWN_MS) + 1, vn.spin = vn.spin < 0 ? 0 : vn.spin;
     if (!vn.spin) vn.acc = 0;
     vn.acc += dt * (unsigned)vn.spin;
-    step = vn.acc / 80, vn.acc %= 80; /* VN_SPEED x spin / 256 a second */
+    step = vn.acc / 80, vn.acc %= 80; /* 200 degrees x spin / 256 a second, in 1/16 degree */
     if (step) vn.ang = (int)(((unsigned)vn.ang + step) % 5760u), label = 1;
     /* the arm: on the groove while playing; paused, it stays where it is until the record has stopped, then parks (its swing never shares a tick with the
      * label's, and comes well after stock's pause stall); nothing playing: parked. A jump of more than VN_ARM_SNAP swings there */
@@ -687,95 +632,14 @@ static void vn_update(int force) {
         vn.playkey = playing;
         for (i = force ? K_PREV : K_PLAY; i <= (force ? K_NEXT : K_PLAY); ++i) vn_key(i);
     }
-    vn_flush();
+    return vn_flush();
 }
 
-/* ---------------------------------------------------------------------------
- * The timer, the window's events
- */
-static unsigned vn_want_ms(void) {
-    return !m1_screen_lit() ? POD_DARK_MS : vn_moving() ? VN_PLAY_MS : VN_IDLE_MS;
-} /* screen off: a slow check, no visual work (docs/modules/vinyl.md "Idle power") */
-
-static void vn_retime(void) {
-    unsigned want = vn_want_ms();
-    if (vn.timer && want != vn.ival) {
-        timer_modify(vn.timer, want);
-        vn.ival = want;
-    }
-}
-
-static int vn_tick(const void *timer) {
-    (void)timer;
-    if (!vn.win || !vn.fg) {
-        vn.timer = 0;
-        return RET_OK;
-    }
-    scrobble_note(cc_playing()); /* lit or dark (patch/scrobble.c) */
-    if (m1_screen_lit()) {
-        vn_update(0); /* dark: nothing drawn, nothing read; the first lit tick catches up (dt is capped) */
-        idle_keep_awake();
-    }
-    vn_retime();
-    return RET_REPEAT;
-}
-
-static int vn_first(const void *timer) {
-    (void)timer;
-    vn.timer = 0;
-    if (!vn.win || !vn.fg) return RET_OK;
-    if (!m1_screen_lit()) { /* opened with the screen off: the first full draw waits for the light */
-        vn.timer = timer_add(vn_first, (void *)0, POD_DARK_MS);
-        return RET_OK;
-    }
-    vn_update(1);
-    vn.ival = vn_want_ms();
-    vn.timer = timer_add(vn_tick, (void *)0, vn.ival);
-    return RET_OK;
-}
-
-static void vn_unarm(void) { m1_timer_stop(&vn.timer); }
-
+/* LVGL host callbacks (patch/lvhost.c, patch/lvgl/lvpix.c) */
 static void vn_release(void) { /* the touch is over (or never was): a key held is let go */
     int was = vn.pressed;
     vn.touch = 0, vn.down = K_NONE, vn.pressed = K_NONE;
     if (was && vn.frame) vn_key(was), vn_flush();
-}
-
-static int vn_on_background(void *ctx, void *e) {
-    (void)e;
-    if (!vn.win || ctx != vn.win) return RET_OK;
-    vn.fg = 0;
-    vn_unarm();
-    vn_release();
-    return RET_OK;
-}
-
-static int vn_on_foreground(void *ctx, void *e) {
-    (void)e;
-    if (!vn.win || ctx != vn.win) return RET_OK;
-    vn.fg = 1;
-    if (!vn.timer) vn.timer = timer_add(vn_first, (void *)0, VN_FIRST_MS);
-    return RET_OK;
-}
-
-static int vn_on_destroy(void *ctx, void *e) {
-    (void)e;
-    if (ctx != vn.win) return RET_OK; /* an earlier window's end leaves a newer page alone */
-    vn_unarm();
-    vn_free();
-    memset(&vn, 0, sizeof vn);
-    return RET_OK;
-}
-
-/* ---------------------------------------------------------------------------
- * Touch
- */
-static void vn_local(void *e, int *x, int *y) {
-    int pt[2];
-    pt[0] = *(int *)((char *)e + PE_X), pt[1] = *(int *)((char *)e + PE_Y);
-    widget_to_local(vn.view, pt);
-    *x = pt[0], *y = pt[1];
 }
 
 __attribute__((noinline)) int vn_hit(int x, int y) {
@@ -787,58 +651,84 @@ __attribute__((noinline)) int vn_hit(int x, int y) {
     return K_NONE;
 }
 
-/* DOWN, UP and ABORT of the view; nothing else is bound and nothing is grabbed (a MOVE is never consumed here: the stock pull-down from the top edge reads the drag itself). */
-static int vn_on_touch(void *ctx, void *e) {
-    int type, x, y;
-    (void)ctx;
-    if (!e || !vn.win) return RET_OK;
-    type = *(int *)e;
-    if (type == EVT_POINTER_DOWN) {
+static unsigned vn_next_ms __attribute__((section(".scratch")));
+
+static void vn_act(int what, int arg) {
+    int x = (short)(arg & 0xffff), y = (short)((arg >> 16) & 0xffff);
+    if (!vn.win) return;
+    if (what == LVPIX_DOWN) {
         vn_release();
-        vn_local(e, &x, &y);
         vn.touch = 1, vn.sx = x, vn.sy = y, vn.down = vn_hit(x, y);
         if (vn.down >= K_PREV && vn.down <= K_NEXT) vn.pressed = vn.down, vn_key(vn.down), vn_flush();
-    } else if (type == EVT_POINTER_UP && vn.touch) {
-        int dx, dy, down = vn.down, hit;
-        vn_local(e, &x, &y);
-        dx = x - vn.sx, dy = y - vn.sy, hit = vn_hit(x, y);
+    } else if (what == LVPIX_UP && vn.touch) {
+        int dx = x - vn.sx, dy = y - vn.sy, down = vn.down, hit = vn_hit(x, y);
+        unsigned ev[4] = {0, 0, time_now_ms(), 0};
         vn_release();
-        if (hit != down) return RET_OK; /* the finger left what it began on: nothing */
+        if (hit != down) return; /* the finger left what it began on: nothing */
         if (down == K_CLOSE) {
-            navigator_back();
-            return RET_OK;
+            lvh_back();
+            return;
         }
-        if (down == K_RECORD && ((dx < 0 ? -dx : dx) >= VN_TAP_PX || (dy < 0 ? -dy : dy) >= VN_TAP_PX)) return RET_OK;
+        if (down == K_RECORD && ((dx < 0 ? -dx : dx) >= VN_TAP_PX || (dy < 0 ? -dy : dy) >= VN_TAP_PX)) return;
         if (down == K_RECORD && vn.idle) {
-            navigator_back();
-            return RET_OK;
+            lvh_back();
+            return;
         }
         if (down == K_PLAY || down == K_RECORD)
             playpause_quick_click();
         else if (down == K_NEXT)
-            next_quick_click(
-                e, 0); /* the click's own event: stock reads its time and ignores a click within 1 s of the last */
+            next_quick_click(ev, 0);
         else if (down == K_PREV)
-            prev_quick_click(e, 0);
+            prev_quick_click(ev, 0);
         else
-            return RET_OK;
-        vn_update(
-            0); /* the page looks again at once: the key's glyph, the arm and the record follow without waiting a tick */
-        vn_retime();
-    } else if (type == EVT_POINTER_ABORT) {
+            return;
+        vn_update(0); /* the key's glyph, the arm and the record follow without waiting a tick */
+        vn_next_ms = time_now_ms() + (vn_moving() ? VN_PLAY_MS : VN_IDLE_MS);
+    } else if (what == LVPIX_ABORT) {
         vn_release();
     }
-    return RET_OK;
 }
 
-/* ---------------------------------------------------------------------------
- * The record's colour (Settings > Now Playing > Record: 0 Black, 1 Cover; docs/modules/vinyl.md "Record colours"). Black is the installed base as it is. Cover is composed into the page's own
+static int vn_work(void) {
+    unsigned now = time_now_ms();
+    int drew;
+    if (!vn.win) return 0;
+    if (!vn.first_done) {
+        vn.first_done = 1;
+        vn_update(1);
+        vn_next_ms = now + (vn_moving() ? VN_PLAY_MS : VN_IDLE_MS);
+        return 1;
+    }
+    if ((int)(now - vn_next_ms) < 0) return vn_moving();
+    scrobble_note(cc_playing());
+    drew = vn_update(0);
+    idle_keep_awake();
+    vn_next_ms = now + (vn_moving() ? VN_PLAY_MS : VN_IDLE_MS);
+    return vn_moving() || drew;
+}
+
+static void vn_dark(void) { scrobble_note(cc_playing()); }
+
+static void vn_front(void) {
+    vn.first_done = 0;
+    vn_next_ms = time_now_ms();
+}
+
+static void vn_suspend(void) { vn_release(); }
+
+static void vn_wake(void) { lvpix_give(&vn.lv); }
+
+static void vn_end(void) {
+    vn_free();
+    memset(&vn, 0, sizeof vn);
+}
+
+/* The record's colour (Settings > Now Playing > Record: 0 Black, 1 Cover; docs/modules/vinyl.md "Record colours"). Black is the installed base as it is. Cover is composed into the page's own
  * copy of the base (vn.base is a copy m1_asset_rgba made: never the image manager's bitmap) when the page opens and on each track change, so every look reads that base exactly as it reads the black
  * one and costs the same. vinyl_rec holds the record map t in its red channel (0 where the base stays); the colour is five stops (r, g, b) at t = 0, 118, 190, 235, 255 made into a 256 entry
  * table by vn_ramp. Inside the rim a pixel is the table's colour (opaque); a pixel of the rim (the disc's coverage under 1) is the installed base's (kept at the first recolour: vr.rim) plus the colour's difference from the black record's
  * rim (VN_REC_K) by the coverage: the base already holds the plinth and the record's shadow there (whatever the theme), so the picture carries none of it. tools/vinyl_art.py ramp_table,
- * rec_in_map and test/pod/vinyl.py rec_base are the same arithmetic.
- */
+ * rec_in_map and test/pod/vinyl.py rec_base are the same arithmetic. */
 #define VN_RIM_MAX 1536 /* the map's rim pixels (1020 measured; test/pod/vinyl.py checks the margin) */
 
 static struct {
@@ -1019,76 +909,75 @@ static int vn_retint(void) {
     return 0;
 }
 
-/* ---------------------------------------------------------------------------
- * Open: the More dialog's Vinyl Mode row. 0 once the page is up (or already open); -1 when it could not open (nothing is left of it).
- */
-int vinyl_open(void) {
-    if (vn.win) return 0;
+static int vn_want_idle __attribute__((section(".scratch")));
+
+static int vn_begin(void *win) {
+    const unsigned *b;
+    int i;
     memset(&vn, 0, sizeof vn);
+    vn.win = win;
+    vn.idle = vn_want_idle;
     vn.theme = vinyl_theme(); /* read once: a change in Settings shows the next time the page opens */
-    vn.win = window_open(vn_pages[vn.theme]);
-    if (!vn.win) {
-        memset(&vn, 0, sizeof vn);
+    vn.base = m1_asset_rgba(vn.win, vn_names[vn.theme][0], VN_W, VN_H, 0);
+    if (vn.base) vn_grain(vn.base, 0, 0, VN_W, VN_H);
+    vn.keys = m1_asset_rgba(vn.win, vn_names[vn.theme][5], VN_KEYS_W, VN_BAND_Y1 - VN_BAND_Y0, 0);
+    vn.arm = m1_asset_rgba(vn.win, vn_names[vn.theme][2], VN_ARM_W, VN_ARM_H, 1);
+    vn.sh = m1_asset_rgba(vn.win, vn_names[vn.theme][3], VN_ARM_W, VN_ARM_H, 0);
+    vn.lid = m1_asset_rgba(vn.win, vn_names[vn.theme][1], VN_LID_PX, VN_LID_PX, 0);
+    vn.cap = m1_asset_rgba(vn.win, vn_names[vn.theme][4], VN_CAP_PX, VN_CAP_PX, 0);
+    vn.fall = m1_asset_rgba(vn.win, "vinyl_label", VN_LAB_PX, VN_LAB_PX, 0);
+    vn.cover = bitmap_create_ex(VN_LAB_PX, VN_LAB_PX, VN_LAB_PX * 4, BITMAP_RGBA8888);
+    vn.frame = (unsigned *)calloc((unsigned)VN_W * VN_H, 4);
+    vn.rec = vinyl_record();
+    if (!vn.frame || !vn.base || !vn.keys || !vn.arm || !vn.sh || !vn.lid || !vn.cap || !vn.fall || !vn.cover)
         return -1;
+    b = (const unsigned *)bitmap_lock_buffer_for_read(vn.base);
+    if (!b) return -1;
+    memcpy(vn.frame, b, (unsigned)VN_W * VN_H * 4);
+    bitmap_unlock_buffer(vn.base);
+    vn.key = ~0u;
+    vn.playkey = -1;
+    vn.arm_at = vn.arm_to = VN_PARK;
+    vn.lv.frame = vn.frame, vn.lv.w = VN_W, vn.lv.h = VN_H, vn.lv.n_labels = 4;
+    for (i = 0; i < 4; ++i) {
+        vn.lv.label[i].x = vn_lab_geo[i].x, vn.lv.label[i].y = vn_lab_geo[i].y;
+        vn.lv.label[i].w = vn_lab_geo[i].w, vn.lv.label[i].h = vn_lab_geo[i].h;
+        vn.lv.label[i].px = vn_lab_geo[i].px, vn.lv.label[i].rgb = vn_lab_rgb[vn.theme][i];
+        vn.lv.label[i].text = vn.txt[i];
     }
-    widget_on(vn.win, EVT_DESTROY, vn_on_destroy, vn.win);
-    vn.view = widget_lookup(vn.win, "vinyl_view", 1);
-    vn.title = widget_lookup(vn.win, "vn_title", 1);
-    vn.artist = widget_lookup(vn.win, "vn_artist", 1);
-    vn.times = widget_lookup(vn.win, "vn_times", 1);
-    vn.status = widget_lookup(vn.win, "vn_status", 1);
-    if (vn.view && vn.title && vn.artist && vn.times && vn.status) {
-        unsigned *f;
-        vn.base = m1_asset_rgba(vn.win, vn_names[vn.theme][0], VN_W, VN_H, 0);
-        if (vn.base) vn_grain(vn.base, 0, 0, VN_W, VN_H);
-        vn.keys = m1_asset_rgba(vn.win, vn_names[vn.theme][5], VN_KEYS_W, VN_BAND_Y1 - VN_BAND_Y0, 0);
-        vn.arm = m1_asset_rgba(vn.win, vn_names[vn.theme][2], VN_ARM_W, VN_ARM_H, 1);
-        vn.sh = m1_asset_rgba(vn.win, vn_names[vn.theme][3], VN_ARM_W, VN_ARM_H, 0);
-        vn.lid = m1_asset_rgba(vn.win, vn_names[vn.theme][1], VN_LID_PX, VN_LID_PX, 0);
-        vn.cap = m1_asset_rgba(vn.win, vn_names[vn.theme][4], VN_CAP_PX, VN_CAP_PX, 0);
-        vn.fall = m1_asset_rgba(vn.win, "vinyl_label", VN_LAB_PX, VN_LAB_PX, 0);
-        vn.cover = bitmap_create_ex(VN_LAB_PX, VN_LAB_PX, VN_LAB_PX * 4, BITMAP_RGBA8888);
-        vn.frame = bitmap_create_ex(VN_W, VN_H, VN_W * 4, BITMAP_RGBA8888);
-        vn.rec =
-            vinyl_record(); /* read once (a change in Settings shows the next time the page opens); Cover is composed into vn.base at the first look, once the cover is decoded (vn_retint) */
-        f = vn.frame && vn.base && vn.keys && vn.arm && vn.sh && vn.lid && vn.cap && vn.fall && vn.cover
-                ? (unsigned *)bitmap_lock_buffer_for_write(vn.frame)
-                : (unsigned *)0;
-        if (f) {
-            const unsigned *b = (const unsigned *)bitmap_lock_buffer_for_read(vn.base);
-            if (b) {
-                memcpy(f, b, (unsigned)VN_W * VN_H * 4);
-                bitmap_unlock_buffer(vn.base);
-            }
-            bitmap_unlock_buffer(vn.frame);
-            if (!b) f = (unsigned *)0;
-        }
-        if (f) {
-            vn.fg = 1;
-            vn.key = ~0u;
-            vn.playkey = -1;
-            vn.arm_at = vn.arm_to = VN_PARK;
-            widget_on(vn.win, EVT_WINDOW_TO_BG, vn_on_background, vn.win);
-            widget_on(vn.win, EVT_WINDOW_TO_FG, vn_on_foreground, vn.win);
-            widget_on(vn.view, EVT_POINTER_DOWN, vn_on_touch, (void *)0);
-            widget_on(vn.view, EVT_POINTER_UP, vn_on_touch, (void *)0);
-            widget_on(vn.view, EVT_POINTER_ABORT, vn_on_touch, (void *)0);
-            widget_on(vn.view, EVT_AFTER_PAINT, vn_on_paint, (void *)0);
-            vn.timer = timer_add(vn_first, (void *)0, VN_FIRST_MS);
-            return 0;
-        }
-    }
-    vn_free(); /* an asset that is not ours, or no memory: the window goes again */
-    vn.win = (void *)0; /* (its destroy handler leaves a newer page alone) */
-    navigator_back();
-    memset(&vn, 0, sizeof vn);
-    return -1;
+    vn_next_ms = 0;
+    lvpix_give(&vn.lv);
+    return 0;
 }
 
-/* Open for Now Playing's idle timer (patch/bigcover.c bc_timed_open): as vinyl_open, and a tap on the record then closes the page like the chevron (as stock's Album Cover page closes on a tap)
- * instead of pausing. A page that is already open is left as it is, flag included. The flag lives in the page's state, which destroy clears. */
+static const lvh_page vn_page = {
+    .name = "vinyl",
+    .view = &lvpix_view,
+    .begin = vn_begin,
+    .act = vn_act,
+    .work = vn_work,
+    .front = vn_front,
+    .leave = (void *)0,
+    .log = (void *)0,
+    .end = vn_end,
+    .menu = (void *)0,
+    .dark = vn_dark,
+    .suspend = vn_suspend,
+    .wake = vn_wake,
+    .lost = (void *)0,
+    .data = (void *)0,
+};
+
+/* Open: the More sheet's Vinyl Mode row. 0 once the page is up (or already open); -1 when it could not open (nothing is left of it). */
+int vinyl_open(void) {
+    vn_want_idle = 0;
+    return lvh_open_fullscreen(&vn_page);
+}
+
+/* Open for Now Playing's idle timer: as vinyl_open, and a tap on the record then closes the page like the chevron (as stock's Album Cover page closes on a tap)
+ * instead of pausing. A page that is already open is left as it is, flag included. The flag lives in the page's state, which end clears. */
 int vinyl_open_idle(void) {
-    int was = vn.win != (void *)0, r = vinyl_open();
-    if (!was && r == 0) vn.idle = 1;
-    return r;
+    if (vn.win) return 0;
+    vn_want_idle = 1;
+    return lvh_open_fullscreen(&vn_page);
 }

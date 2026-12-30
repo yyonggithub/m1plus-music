@@ -97,7 +97,7 @@ LOCKSCREEN_PINS = (   # (address, stock word, what it proves)
     (0x4e6650, 0x8f84b00c, 'config_init: lw a0, GOT screensaver_picture (memset, then toolsReadConfig SCREENSAVERPATH into a buffer, copied when readable)'),
     (0x540e28, 0x8f84b00c, 'lock screen visitor: strcmp(screensaver_picture, "screensaver_default")'), (0x540e30, 0x2625ee80, 'lock screen visitor: a1 = "screensaver_default"'),
     (0x540e58, 0x24050004, 'lock screen visitor: access(screensaver_picture, R_OK)'), (0x540e9c, 0x24c6859c, 'lock screen visitor: "file://%s"'),
-    # Show Time (docs/modules/lockscreen.md "Show Time"): stock's img_timeswitch click handler 0x4ac3e4 stores the byte screensaver_timeshow (0xa0a1c2) xor 1 in the delay slot of write_int_config(new, "SYSSET",
+    # Show Time (docs/modules/lockscreen.md): stock's img_timeswitch click handler 0x4ac3e4 stores the byte screensaver_timeshow (0xa0a1c2) xor 1 in the delay slot of write_int_config(new, "SYSSET",
     # "SSAVERTIMESHOW"), so the byte is written first and then the save; config_init loads the key once at boot (atoi, 0 or 1: anything above 1 becomes 0) and the lock screen's visitor shows view_timeinfo from the byte
     (0x4ac428, 0x8f91b004, 'show time handler 0x4ac3e4: lw s1, GOT screensaver_timeshow (0xa0a1c2)'), (0x4ac438, 0x92240000, 'show time handler: lbu a0, (s1): the current state'),
     (0x4ac444, 0x38840001, 'show time handler: xori a0, a0, 1: the new state'), (0x4ac43c, 0x24c6cafc, 'show time handler: a2 = "SSAVERTIMESHOW"'), (0x4ac440, 0x24a58810, 'show time handler: a1 = "SYSSET"'),
@@ -165,7 +165,7 @@ LOCKSCREEN_PINS = (   # (address, stock word, what it proves)
     (0x4cce7c, 0x10400002, 'awtk_configinit 0x4ccdfc: beqz rotate_mode: 0 keeps orientation 0'), (0x4cce84, 0x240400b4, 'awtk_configinit: a0 = 180 for a non-zero word, then tk_set_lcd_orientation'),
     (0x540f2c, 0x8f82b004, 'lock screen visitor: lw v0, GOT screensaver_timeshow'), (0x540f30, 0x90420000, 'lock screen visitor: lbu v0, (v0): view_timeinfo is shown (and enabled) from the byte'), (0x540f34, 0x1040000b, 'lock screen visitor: beqz v0: hidden'),
 )
-# The Display page's Lock Screen row (docs/modules/lockscreen.md "The Display row"): systemset_display_page_init (0x4a69b8) installs the row click handler 0x4a6670 (atoi of the row's name: 0 brightness, 1 light time,
+# The Display page's Lock Screen row (docs/modules/lockscreen.md): systemset_display_page_init (0x4a69b8) installs the row click handler 0x4a6670 (atoi of the row's name: 0 brightness, 1 light time,
 # 2 lock screen, 3 atmosphere LED; each a navigator_to). The case for 2 (lw a0, GOT; b 0x4a66e8; addiu a0, "systemset/screensaver_page", reached by the beq v0, 2 at 0x4a6698) is that string's only caller. Its first two
 # words become `j pod_lock_site; nop`: the stub calls lk_redirect (our Lock Screen page; 0 on the kill switch or a page that will not open) and then either resumes at the handler's epilogue (0x4a66f4) or does stock's two
 # words and jumps to the shared navigator_to call (0x4a66e8). The only other reference to the string, 0x4d17dc, is the navigator's page-init dispatcher (a strcmp), not a caller. Not reachable at boot (a list click).
@@ -596,7 +596,7 @@ TEXTGAMMA_PINS = (   # (address, stock word, what it proves): the glyph path pat
     (0x684a64, 0x70432002, 'font_stb_get_glyph: mul a0, v0, v1: the bitmap is w * h bytes, stride w (tk_alloc at 0x684a68)'),
     (0x6847e0, 0x10400253, 'font_stb_get_glyph: beqz v0 after glyph_cache_add: 0 is success; the out copy keeps the bitmap pointer (GLYPH_DATA)'),
 )
-ID3_SITE = 0x4e07b8   # get_id3info's jalr strcpy of the parsed path, replaced by jal pc_id3_path (docs/modules/podcasts.md); q2-pod's ID3_PATH is the same site in its demo
+ID3_SITE = 0x4e07b8   # get_id3info's jalr strcpy of the parsed path, replaced by jal pc_id3_path (docs/modules/podcasts.md)
 PODCAST_PINS = (   # (address, stock word, what it proves)
     (0x4e0db0, 0x3c1c0052, 'seek_time prologue'), (0x4e0db4, 0x279c77a0, 'seek_time prologue'), (0x4e0db8, 0x0399e021, 'seek_time prologue'),
     (0x4e0dcc, 0x00808025, 'seek_time: move s0, a0: the target in seconds'),
@@ -607,6 +607,7 @@ PODCAST_PINS = (   # (address, stock word, what it proves)
     (0x4e05c4, 0x3c1c0052, 'get_id3info prologue'), (0x4e05c8, 0x279c7f8c, 'get_id3info prologue'), (0x4e05cc, 0x0399e021, 'get_id3info prologue'),
     (0x4e0864, 0x26250404, 'get_id3info: addiu a1, s1, 0x404: toolsGetMusicInfo(0, id3 + 0x404, path) fills album / artist / title from the tags'),
     (0x4e086c, 0x0320f809, 'get_id3info: jalr toolsGetMusicInfo'),
+    (0x53ba20, 0x80430604, 'the information page: lb v1, 0x604(v0): the genre in playsong_id3info (patch/lvinfo.c)'), (0x53baa4, 0x8c420a84, 'the information page: lw v0, 0xa84(v0): the year'),
     (0x4e07ac, 0x8f99f384, 'get_id3info: lw t9, GOT strcpy (the call site the tag hook replaces)'), (0x4e07b0, 0x8f84aa5c, 'get_id3info: lw a0, GOT playsong_id3info'),
     (0x4e07b4, 0xae220400, 'get_id3info: sw v0, 0x400(s1): the CUE start into the struct'), (ID3_SITE, 0x0320f809, 'get_id3info: jalr strcpy(info, path): every fresh parse passes it, after toolsGetMusicInfo and the fallbacks of the fields'),
     (0x4e07bc, 0x8e05000c, 'get_id3info: lw a1, 0xc(s0) (delay slot): the record\'s path; s0 = the record, s1 = the struct'), (0x4e07c4, 0x8f99f58c, 'get_id3info: lw t9, GOT memset: song_name / song_artist are built after the site'),
@@ -685,7 +686,13 @@ TAPE_PINS = (   # (address, stock word, what it proves): the Tape page invalidat
     (0x66d014, 0x24060010, 'widget_invalidate: the rectangle is 16 bytes (rect_init, copied with memcpy 0x10): four 32 bit words x, y, w, h'),
 )
 LYRICS_PINS = (   # (address, stock word, what it proves): the stock lyric rows patch/lyrics.c reads (docs/modules/lyrics.md)
+    # the local lyric deque as patch/lvlyr.c reads it, through stock's own locked readers: entries of (second, text) at *0xa0f254
+    (0x5d4ae4, 0x3c1c0043, 'mclGetLyricSize prologue'), (0x5d4b24, 0x8c44f254, 'mclGetLyricSize: deque_size(*0xa0f254), between a lock and an unlock of 0xa0f260'),
+    (0x5d4978, 0x3c1c0043, 'mclGetLyricBuffer(i, buf, size) prologue'), (0x5d49b8, 0x0320f809, 'mclGetLyricBuffer: jalr pthread_mutex_lock'), (0x5d4a00, 0x8c470004, 'mclGetLyricBuffer: the text is the entry\'s word +4, snprintf "%s" into buf'),
+    (0x5d4a40, 0x3c1c0043, 'mclGetLyricTime(i) prologue'), (0x5d4a70, 0x0320f809, 'mclGetLyricTime: jalr pthread_mutex_lock'), (0x5d4ae0, 0x8c500000, 'mclGetLyricTime: the second is the entry\'s word 0'),
+    (0x5d7b2c, 0x0411f409, 'mclStartPlayer: bal mclLoadExLyric: the deque holds the started track\'s lines'), (0x5d7ef4, 0x0411f317, 'mclNextSong: bal mclLoadExLyric'),
     (0x4e0b50, 0x3c1c0052, 'get_playtime prologue'), (0x4e0b54, 0x279c7a00, 'get_playtime prologue'), (0x4e0b58, 0x0399e021, 'get_playtime prologue'),
+    (0x5d3404, 0x3c040003, 'mclSyncPlayerStatus asks the player for its whole second ("media-info") every 200 ms (LY_LATE_MS): lui a0, 3 ...'), (0x5d340c, 0x0320f809, '... jalr usleep'), (0x5d3410, 0x24840d40, '... addiu a0, a0, 0xd40: 200000'),
     (0x7564ec, 0x6f726373, 'the string "scroll_lrc" (the list the stock timers fill)'), (0x7564f0, 0x6c5f6c6c, '"scroll_lrc"'), (0x7564f4, 0x00006372, '"scroll_lrc"'),
     (0x756530, 0x5f63726c, 'the string "lrc_time" (the int property of every lyric row)'), (0x756534, 0x656d6974, '"lrc_time"'),
     (0x53a0bc, 0x24456530, 'the online row builder 0x539bec: widget_set_prop(row, "lrc_time", time)'),
@@ -701,7 +708,7 @@ LYRICS_PINS = (   # (address, stock word, what it proves): the stock lyric rows 
     (0x66a9a8, 0x10c00008, 'widget_update_style: beqz on the need_update_style bit: nothing to do once the style is resolved'),
     (0x67adb8, 0x24020002, 'window_base_on_event, EVT_WINDOW_WILL_OPEN: v0 = 2 (WINDOW_STAGE_CREATED) ...'), (0x67adc8, 0xae220094, '... stored as the window\'s stage'),
     (0x67add4, 0x0411beff, 'window_base_on_event, EVT_WINDOW_WILL_OPEN: bal widget_update_style_recursive (every widget\'s style resolved, after the window theme is loaded): from stage 2 a measure is in the asked style'),
-    # the idle lyrics page (patch/idlelyrics.c, docs/modules/idlelyrics.md) reads Now Playing's scroll_lrc rows while another window covers it: stock keeps rebuilding them
+    # the idle lyrics page (patch/idlelyrics.c, docs/modules/bigcover.md) reads Now Playing's scroll_lrc rows while another window covers it: stock keeps rebuilding them
     (0x53eb68, 0x8c900024, 'Now Playing\'s 500 ms timer callback 0x53eb48 (player_timer_start 0x53de10): lw s0, 0x24(a0): the window it was registered with'), (0x53eb6c, 0x1200006e, 'the callback: beqz s0, end: only a callback without its window does nothing; no test of the top window before the next call'),
     (0x53ebfc, 0x0411faad, 'the callback: bal show_player_face (0x53d6b4) with a1 = 0 on every tick, before the Cover mode / playing_page test (0x53ec08..) that only guards the idle countdown'),
     (0x53d768, 0x92a20000, 'show_player_face: lbu autochange_refresh (0xa0a182; set by the main loop\'s song change 0x4cec00)'), (0x53d76c, 0x14400006, 'show_player_face: a set autochange_refresh takes the full refresh'),
@@ -767,7 +774,7 @@ QUERY_PINS = (   # (address, stock word, what it proves): the first word after t
     (0x4eaa9c, 0x0320f809, 'getAllAlbum: jalr toolsQueryDbTable(db, sql, cb, 1)'),
     (0x4e9a08, 0x3c1c0052, 'album row callback prologue'), (0x4e9a0c, 0x279ceb48, 'album row callback prologue'), (0x4e9a10, 0x0399e021, 'album row callback prologue'),
     (0x4e9a14, 0x24020004, 'album row callback: v0 = 4'), (0x4e9a18, 0x14a20075, 'album row callback: bne a1, 4 (the column count): a row of any other width is skipped'),
-    # The Favourites list and Saved (patch/pcmodel.c pq_filter, docs/modules/podcasts.md "Saved"): getAllFav runs sprintf(buf, "select * from %s", "myfav") and toolsQueryDbTable on it; the three myfav
+    # The Favourites list and Saved (patch/pcmodel.c pq_filter, docs/modules/podcasts.md): getAllFav runs sprintf(buf, "select * from %s", "myfav") and toolsQueryDbTable on it; the three myfav
     # wrappers the star button (manage_myfav 0x4eff4c) uses are thin calls on the same table, keyed by filename / fileurl / the cue times of the record.
     (0x4eca9c, 0x3c1c0052, 'getAllFav prologue'), (0x4ecaa0, 0x279cbab4, 'getAllFav prologue'), (0x4ecaa4, 0x0399e021, 'getAllFav prologue'), (0x4ecb10, 0x0320f809, 'getAllFav: jalr toolsQueryDbTable'),
     (0x4ee8d8, 0x3c1c0052, 'checkFavExist prologue'), (0x4ee8dc, 0x279c9c78, 'checkFavExist prologue'), (0x4ee8e0, 0x0399e021, 'checkFavExist prologue'),
@@ -825,7 +832,7 @@ BACKLIGHT_PINS = (
 # (the pull-down's own bar copy and timer) strcpy "LO" instead of the volume number into a buffer (s6) and join the number path at one call, widget_set_text_utf8(label_volume = s7, buffer): `lw t9, GOT` /
 # `move a1, s6` / `jalr t9` / delay slot `move a0, s7`. Each jalr becomes `jal lo_set_text` (the delay slot stays stock's). Both functions set label_volume visible (`jalr widget_set_visible`, a1 = 1, a0 = s7)
 # earlier in the same call, so the hook's hide wins. Not on the boot path (tools/reach.py: the same page-init dispatcher as the battery hook).
-# Play history (patch/sbsrc.c sbs_play_record, docs/modules/payload.md hook 28, docs/modules/subsonic.md "Stock's play history"): on_wm_idle_status (0x4ceae0) calls add_playrecord (0x4f01d0) once per
+# Play history (patch/sbsrc.c sbs_play_record, docs/modules/payload.md hook 28, docs/modules/subsonic.md): on_wm_idle_status (0x4ceae0) calls add_playrecord (0x4f01d0) once per
 # track start (mclGetPlayRecord set), its only caller. For a list play type (& 0xf000) that writes the queue record into recentplay and oftenplay of /mnt/data/database.db; a Subsonic stream's record
 # holds the stream address with the login token. The `jalr` becomes `jal sbs_play_record` (the delay slot is a nop, the result is not read): a stream address is not written, everything else is stock's call.
 PLAYREC_SITE = 0x4cec38
@@ -864,7 +871,7 @@ SYNCLINK_PINS = tuple(p for s, f in zip(SYNCLINK_SITES, ('show_sysbar_face', 'dr
 # `lw t9, GOT mclGetPlayMode` that loads it (0x8f99aaa8). change_music @0x4e41ac and autochange_updateplayqueue @0x4e0274 keep the raw getter: they run the stock Shuffle branches for mode 2.
 SETMODE, SETMODE_PROLOGUE = 0x5d5150, (0x3c1c0043, 0x279c3400, 0x0399e021)
 LOADPL, LOADPL_PROLOGUE = 0x5d4798, (0x3c1c0043, 0x279c3db8, 0x0399e021)
-# Song dates (patch/filetime.c, docs/modules/songs.md "Recently Added dates", payload hook 19): toolsGetFileCreateTime (0x5e85d4) returns st_ctime from stat(), but st_atime
+# Song dates (patch/filetime.c, docs/modules/songs.md, payload hook 19): toolsGetFileCreateTime (0x5e85d4) returns st_ctime from stat(), but st_atime
 # (stat buffer at sp+0x18: atime +0x40, ctime +0x50) when the format byte 0xa0f3ec is 1 or 2 (exFAT, NTFS). The hook asks statx for the creation stamp first.
 FILETIME, FILETIME_PROLOGUE = 0x5e85d4, (0x3c1c0042, 0x279cff7c, 0x0399e021)
 FILETIME_PINS = (   # (address, stock word, what it proves)
@@ -897,7 +904,7 @@ LCL_TABLES = (
 )
 # The classes whose old list ll_load frees before the query: the local ones that end at the show list (LCL_TABLES). patch/libload.c ll_local names the same set.
 LCL_LOCAL = tuple(range(0xf001, 0xf00b)) + (0xff01, 0xff02, 0xff09, 0xff10, 0xff11, 0xff12, 0xff13, 0xff14)
-# Stock's slider page (docs/modules/peq.md "10-Band EQ"): its one caller is the All Playback Settings Equalizer row, a case of on_playsetback_onclick (`lw a0 "playset/equalizer_page"; b 0x4a0ac4` into the shared navigator_to
+# Stock's slider page (docs/modules/peq.md): its one caller is the All Playback Settings Equalizer row, a case of on_playsetback_onclick (`lw a0 "playset/equalizer_page"; b 0x4a0ac4` into the shared navigator_to
 # call). The case's first two words become `j pod_eq_site; nop`: the stub opens our Equalizer page and resumes at the function's epilogue (0x4a0ad0). Not reachable at boot (a list click).
 EQ_ROW = 0x4a0c70
 EQ_PINS = (   # (address, stock word, what it proves)
@@ -1014,9 +1021,9 @@ PLAYLIST_PINS = (   # (address, stock word, what it proves)
     (0x53f8f0, 0x0320f809, 'delete handler: jalr batch_delete_file (a0 = the browsing class *0x981160)'),
     (0x74fdc0, 0xffada600, 'batch_delete_file jump table: the class 0xf00b word (+ gp 0xa08550 = 0x4e2b50, the playlist loop\'s test)'),
     # Clean Up Playlist (patch/songops.c so_relink / so_clean, from a playlist's "..." card, patch/songs.c sg_clean; docs/modules/playlists.md). A playlist's songs are read with
-    # `select * from %s where id > 100 and cd_num=%d` (getMusicByPlayList), so a record's id (column 0, the row callback's atoi into +0) is its row's own id in the `playlist` table.
+    # `select * from %s where cd_num=%d and id<>cd_num` (getMusicByPlayList, tools/plrows.py), so a record's id (column 0, the row callback's atoi into +0) is its row's own id in the `playlist` table.
     # toolsUpdateDbTable(db, sql) opens the shared handle and runs sqlite3_exec(sql, no callback); toolsDeleteItemById(table, db, id) runs `delete from %s where id=%d`
-    (0x4ee4d4, 0x24a50b40, 'getMusicByPlayList: a1 = "select * from %s where id > 100 and cd_num=%d" 0x750b40'),
+    (0x4ee4d4, 0x24a50b40, 'getMusicByPlayList: a1 = its statement 0x750b40'),
     (0x5f31d8, 0x3c1c0041, 'toolsUpdateDbTable prologue'), (0x5f31dc, 0x279c5378, 'toolsUpdateDbTable prologue'), (0x5f31e0, 0x0399e021, 'toolsUpdateDbTable prologue'),
     (0x5f3230, 0x0320f809, 'toolsUpdateDbTable: jalr sqlite3_exec(db handle, sql = the second argument, 0, 0, &err)'),
     # Reorder (patch/songops.c so_reorder_rows): a failed statement closes the shared handle (rolling back what is open on it) and clears it; stock's scan insert sends BEGIN only while
@@ -1036,6 +1043,21 @@ PLAYLIST_PINS = (   # (address, stock word, what it proves)
     (0x5f286c, 0xafbe0014, 'toolsInsertDbTable: the second value (filename) is the rec+8 copy'), (0x5f287c, 0xafb50028, 'toolsInsertDbTable: the seventh value (name) is the rec+0x10 copy'),
     (0x5f28a4, 0x24c6ca28, 'toolsInsertDbTable: a2 = "insert into %s values(%d,\'%s\',..." 0x75ca28'),
 )
+# The id of a new playlist (patch/playlists.c pl_new_id, docs/modules/playlists.md "Create", payload hook 54): createPlayListItem has the lowest free id in s0 and the number of playlists in s1 at
+# PLID_SITE and refuses either at 100. The first two of its four words become `j pod_plid_site; nop`: the stub passes both to pl_new_id, puts the answer in s0 and resumes at PLID_RESUME, or at
+# PLID_FULL (-1) for a negative one. $v0, $v1, $a0 .. $a3 and $t9 are set again before they are read on both paths, $ra is saved in the frame, $gp is set again.
+PLID_SITE, PLID_RESUME, PLID_FULL = 0x4ef430, 0x4ef440, 0x4ef3c0
+PLID_PINS = (   # (address, stock word, what it proves)
+    (0x4ef3f0, 0x00008025, 'createPlayListItem: s0 = 0 before the name loop'), (0x4ef3f8, 0x00408825, 'createPlayListItem: s1 = deque_size(the playlists)'),
+    (0x4ef408, 0x00008025, 'createPlayListItem: s0 = 0 before the id loop'), (0x4ef410, 0x10400007, 'createPlayListItem: beqz v0, the site (every row looked at)'),
+    (0x4ef428, 0x1050004e, 'createPlayListItem: beq row.id, s0: that id is taken, the next one'), (0x4ef42c, 0x8fbc0010, 'its delay slot: lw gp (the site follows)'),
+    (PLID_SITE, 0x2a310064, 'createPlayListItem: slti s1, s1, 100 (the hook replaces it)'), (PLID_SITE + 4, 0x1220ffe2, 'createPlayListItem: beqz s1, full (a nop)'),
+    (0x4ef438, 0x2a020064, 'createPlayListItem: slti v0, s0, 100 (skipped)'), (0x4ef43c, 0x1040ffe0, 'createPlayListItem: beqz v0, full (skipped)'),
+    (PLID_RESUME, 0x8f99f58c, 'createPlayListItem: lw t9, GOT memset (the resume point; it was the delay slot)'), (0x4ef444, 0x24060054, 'createPlayListItem: a2 = 0x54'),
+    (0x4ef460, 0xafb00018, 'createPlayListItem: rec.id (REC_ID) = s0'), (0x4ef468, 0xafb00058, 'createPlayListItem: rec.cd_num (REC_DISC) = s0: a playlist is the row whose cd_num is its id'),
+    (PLID_FULL, 0x2410ffff, 'createPlayListItem: s0 = -1, full'), (PLID_FULL + 4, 0x02001025, 'createPlayListItem: v0 = s0, the epilogue'),
+    (0x4efbd4, 0x2402ffff, 'importPlayList: v0 = -1'), (0x4efbd8, 0x16a20017, 'importPlayList: bne s5, v0: only -1 ends the import'),
+)
 PICKER_PINS = (
     (0x4db048, 0x3c1c0053, 'batch_add_file prologue'), (0x4db04c, 0x279cd508, 'batch_add_file prologue'), (0x4db050, 0x0399e021, 'batch_add_file prologue'),
     (0x53f0b8, 0x3405f00b, 'picker row handler: a1 = 0xf00b (the playlist class), a0 = the context\'s class'), (0x53f0d4, 0x0320f809, 'picker row handler: jalr batch_add_file'),
@@ -1045,7 +1067,7 @@ PICKER_PINS = (
     (0x529df4, 0x8c440000, 'stock Add button, Favourites: a0 = g_class_type'),
     (0x529e34, 0x248456f8, 'stock Add button, Favourites: msg_addfavsuccess'),
 )
-# ---- List gestures (patch/scroll.c, docs/modules/gestures.md) --------------------------------------------
+# List gestures (patch/scroll.c, docs/modules/gestures.md)
 # Not a code hook: widget_on_event_before_children (0x66ae34) calls vtable[0x98] of a widget with every pointer event
 # before its children see it, and g_scroll_view_vtable's slot is zero in stock (a no-op). The build writes
 # m1plus_scroll_event into that one data word. The stock functions and fields the payload relies on are pinned below.
@@ -1207,7 +1229,7 @@ PULLDOWN_FLAG_PINS = (   # (address, stock word, what it proves)
     (0x4d00ec, 0x8f99b494, 'on_wm_timer_networkstatus 0x4d009c: lw t9, GOT airplay_start (0x507dac), which starts or stops shairport to match the byte'), (0x4d00f0, 0x0320f809, 'on_wm_timer_networkstatus: jalr airplay_start'),
     (0x4d0120, 0x8f99b498, 'on_wm_timer_networkstatus: lw t9, GOT dmr_serverstart (0x508a24), which starts or stops the DLNA renderer to match the byte'), (0x4d0124, 0x0320f809, 'on_wm_timer_networkstatus: jalr dmr_serverstart'),
 )
-# Hook 38: on_wm_idle_status's check_usb_status call (`lw t9, GOT; bal`, nop, `lw gp` after; the result is not read) becomes `jal pd_usb_poll` (patch/pulldown.c, docs/modules/pulldown.md "The USB gate").
+# Hook 38: on_wm_idle_status's check_usb_status call (`lw t9, GOT; bal`, nop, `lw gp` after; the result is not read) becomes `jal pd_usb_poll` (patch/pulldown.c, docs/modules/pulldown.md).
 # With state 2, no cable and no usbmode_page in the stack it drops the USB page's pending byte and stores 1, so the same call's unplug branch resets it. Every idle pass, from boot: one load, then stock.
 USBPOLL_SITE = 0x4cf210
 USBPOLL_PINS = (
@@ -1404,6 +1426,21 @@ NETSERVICE_PINS = (   # (address, stock word, what it proves)
 LIBUPDATE_SITE = 0x47c0fc   # the dialog timer's `bal 0x47bc14` (done = 1) becomes jal lu_scan_finish (patch/libupdate.c, docs/modules/payload.md hook 34)
 LIBUPDATE_COMMIT_SITES = (0x4ea4b0, 0x4ea5dc)   # scanAllMusicFile's and scanSpecFolder's `jalr t9` (toolsDatabaseCommit) become jal lu_commit (docs/modules/payload.md hook 34)
 LIBUPDATE_BATCH_SITE = 0x5f2280   # toolsInsertDbTable's batch COMMIT (every 100 rows inside a scan): its `jalr t9` (sqlite3_exec) becomes jal lu_batch_exec (docs/modules/payload.md hook 34)
+LIBUPDATE_PATH_SITE = 0x47bda8   # the refresh's `jalr t9` (widget_set_text_utf8) on label_scanfolder (the folder being scanned, "" at the finish) becomes jal lu_scan_path (docs/modules/payload.md hook 34)
+# Sort tags (patch/sorttags.c, docs/modules/sorttags.md): the scan's call of toolsGetMusicInfo in toolsInsertDbTable (a CUE track skips it), and the taglib_file_free at the end of toolsGetMusicInfo, where the
+# record already holds the names (album 0, artist 0x100, album artist 0x580 from s1 = the record) and the file (s3) is still open
+SORTTAGS_SITE = 0x5f1d9c        # `bal toolsGetMusicInfo` becomes jal st_scan_info (docs/modules/payload.md hook 58)
+SORTTAGS_CLOSE_SITE = 0x5f0dcc  # `jalr t9` (taglib_file_free) becomes jal st_tag_close
+SORTTAGS_PINS = (
+    (0x5f0828, 0x3c1c0041, 'toolsGetMusicInfo 0x5f0828: prologue'), (0x5f084c, 0x00a08825, 'toolsGetMusicInfo: s1 = a1, the record'), (0x5f0940, 0x0320f809, 'toolsGetMusicInfo: jalr taglib_file_new'),
+    (0x5f0a88, 0x26240100, 'toolsGetMusicInfo: the artist goes to the record + 0x100'), (0x5f0b2c, 0x0320f809, 'toolsGetMusicInfo: jalr strcpy (the album)'),
+    (0x5f0b30, 0x02202025, 'toolsGetMusicInfo: the album goes to the record + 0'), (0x5f0ce8, 0x26240580, 'toolsGetMusicInfo: the album artist goes to the record + 0x580'),
+    (0x5f0dc8, 0x8f99f5f0, 'toolsGetMusicInfo: t9 = taglib_file_free (GOT)'), (SORTTAGS_CLOSE_SITE, 0x0320f809, 'toolsGetMusicInfo: jalr taglib_file_free (the site)'),
+    (0x5f0dd0, 0x02602025, 'toolsGetMusicInfo: a0 = the file (delay slot)'),
+    (0x5f1d80, 0x1440015e, 'toolsInsertDbTable: a CUE track skips the tags'), (0x5f1d8c, 0x1440015b, 'toolsInsertDbTable: the same'), (0x5f1d94, 0x24040001, 'toolsInsertDbTable: a0 = 1 (audio properties)'),
+    (0x5f1d98, 0x8e06000c, 'toolsInsertDbTable: a2 = the path'), (SORTTAGS_SITE, 0x0411faa2, 'toolsInsertDbTable: bal toolsGetMusicInfo (the site)'), (0x5f1da0, 0x02c02825, 'toolsInsertDbTable: a1 = the record (delay slot)'),
+    (0x5f1da4, 0x8fa214ec, 'toolsInsertDbTable: the result is not used'), (0x5f1da8, 0x8fbc0058, 'toolsInsertDbTable: gp is loaded again after the call'),
+)
 LIBUPDATE_PINS = (   # (address, stock word, what it proves)
     (0x4afad0, 0x3c1c0056, 'Update Now 0x4afad0: prologue'), (0x4afaf0, 0x2484cc24, 'Update Now: a0 = "dialog/scanmusic_dialog"'), (0x4afaf8, 0xafa00018, 'Update Now: context word 0 = 0'),
     (0x4afafc, 0xafa0001c, 'Update Now: context word 1 = 0'), (0x4afb00, 0xafa00020, 'Update Now: context word 2 = 0'), (0x4afb04, 0x0320f809, 'Update Now: jalr navigator_to_with_context'),
@@ -1419,6 +1456,10 @@ LIBUPDATE_PINS = (   # (address, stock word, what it proves)
     (0x47c104, 0x8e228150, 'scan timer: lw v0, state'), (0x47c10c, 0x24420001, 'scan timer: state + 1'), (0x47c110, 0xae228150, 'scan timer: sw state'), (0x47c114, 0x28420003, 'scan timer: slti v0, 3'),
     (0x47c190, 0x0411fea0, 'scan timer: bal 0x47bc14 with a1 = 0 (still scanning; not hooked)'), (0x47bc14, 0x3c1c0059, 'refresh 0x47bc14: prologue'), (0x47bc18, 0x279cc93c, 'refresh: prologue'),
     (0x47bc1c, 0x0399e021, 'refresh: prologue'), (0x47bce4, 0x0320f809, 'refresh: jalr widget_set_tr_text("scaning_finish") when done'),
+    (0x47bc9c, 0x24a59144, 'refresh: a1 = "label_scanfolder" (widget_lookup)'), (0x47bca0, 0x0040a025, 'refresh: s4 = label_scanfolder (may be NULL: only the two message labels are checked)'),
+    (0x47bda0, 0x8f99a864, 'refresh: t9 = widget_set_text_utf8 (GOT)'), (0x47bda4, 0x02002825, 'refresh: a1 = s0 (the folder text, or "" at the finish)'),
+    (LIBUPDATE_PATH_SITE, 0x0320f809, 'refresh: jalr widget_set_text_utf8 on label_scanfolder (the site)'), (0x47bdac, 0x02802025, 'refresh: a0 = s4, label_scanfolder (delay slot)'),
+    (0x47bdb0, 0x00001025, 'refresh: v0 = 0 after the call (no gp reload needed)'), (0x47bee4, 0x1000ffae, 'refresh: the "SD:/" path joins the call (b 0x47bda0)'),
     (0x47ba70, 0xac438150, 'full-scan worker 0x47ba20: state = 1 when scanAllMusicFile returns'), (0x47bad0, 0xac438150, 'folder-scan worker 0x47ba80: state = 1 when scanSpecFolder returns'),
     (0x47ba3c, 0x0320f809, 'full-scan worker: jalr toolsGetUserStop'), (0x47ba58, 0x0320f809, 'full-scan worker: jalr scanAllMusicFile("/mnt/mmc", 1)'), (0x47bab8, 0x0320f809, 'folder-scan worker: jalr scanSpecFolder(list, 0)'),
     (0x47bbd8, 0x8c428150, 'Cancel 0x47bbbc: lw v0, state'), (0x47bbdc, 0x28420003, 'Cancel: slti v0, 3'), (0x47bbe0, 0x14400008, 'Cancel: below 3 stops the scan, else quits'),
@@ -1686,6 +1727,16 @@ TAPWAKE_PINS = (   # (address, stock word, what it proves)
     (0x658588, 0x3c1c003b, 'idle_queue prologue (1/3)'), (0x65858c, 0x279cffc8, 'idle_queue prologue (2/3)'), (0x658590, 0x0399e021, 'idle_queue prologue (3/3)'), (0x65859c, 0x1000ffe4, 'idle_queue: b idle_queue_ex'),
 )
 
+# Swipe Up for Home (patch/keyspower.c kp_home_boot, docs/modules/keyspower.md "Swipe Up for Home"): the word the two stock handlers test, their events, and the emitter's order (the last handler added runs first).
+HOMESWIPE_PINS = (   # (address, stock word, what it proves)
+    (0x4cd88c, 0x8f82b35c, 'on_wm_before_tsmove_fun: lw v0, GOT beforechild_pressdown_y (0xa0a148)'), (0x4cd898, 0x284201c2, 'on_wm_before_tsmove_fun: slti v0, v0, 450 (450 or more answers RET_STOP)'),
+    (0x4cd94c, 0x8f83b35c, 'on_wm_before_tsup_fun: lw v1, GOT beforechild_pressdown_y'), (0x4cd954, 0x288201c2, 'on_wm_before_tsup_fun: slti v0, a0, 450 (less never goes Home)'),
+    (0x536bf4, 0x24050102, 'home_page_init: widget_on(wm, 0x102 POINTER_MOVE_BEFORE, ...) (1/2)'), (0x536bfc, 0x8f86c210, 'home_page_init: ... handler on_wm_before_tsmove_fun (2/2)'),
+    (0x536c2c, 0x24050104, 'home_page_init: widget_on(wm, 0x104 POINTER_UP_BEFORE, ...) (1/2)'), (0x536c30, 0x8f86c218, 'home_page_init: ... handler on_wm_before_tsup_fun (2/2)'),
+    (0x6f8868, 0x8e030000, 'emitter_on_with_tag: lw v1, (s0): the list head'), (0x6f886c, 0xac430020, 'emitter_on_with_tag: sw v1, 0x20(v0): the new item\'s next is the old head'),
+    (0x6f8870, 0xae020000, 'emitter_on_with_tag: sw v0, (s0): the new item is the head'),
+)
+
 # Hold to Seek (patch/keyspower.c kp_seek_boot, docs/modules/keyspower.md "Hold to Seek"): AWTK key event ids in widget_on_keydown / widget_on_keyup and playing_page's long-press flag byte (0xa0b6b0).
 HOLDSEEK_PINS = (   # (address, stock word, what it proves)
     (0x674b74, 0x2403010f, 'widget_on_keydown: EVT_KEY_DOWN = 0x10f'),
@@ -1783,6 +1834,57 @@ NOTICE_SITES = (0x4cf8b8, 0x4cfbd8)
 NOTICE_PINS = (
     (0x4cf8b4, 0x8f99f84c, 'on_wm_timer_dialogresponse: lw t9, GOT access'), (0x4cf8b8, 0x0320f809, 'jalr access (the hook replaces it)'), (0x4cf8bc, 0x2604e160, 'delay slot: a0 = "/tmp/notfile"'),
     (0x4cfbd4, 0x8f99f84c, 'on_wm_timer_dialogresponse: lw t9, GOT access'), (0x4cfbd8, 0x0320f809, 'jalr access (the hook replaces it)'), (0x4cfbdc, 0x2604e1a8, 'delay slot: a0 = "/tmp/notsupport"'),
+)
+# Persisted play queue (patch/qsave.c, docs/modules/queue-restore.md, payload hooks 51..53):
+#   - memeory_startplayer (0x4e390c, boot resume from home_page_init): restores /mnt/mmc/.m1plus/queue (+ queue-pos) into out, sets g_memory_info[0] and mclSetStartSeekTime, arms sh_load_playlist
+#   - save_memoryplay_info (0x4e3770, into_poweroff): flushes the queue snapshot/checkpoint before stock writes /mnt/data/memoryfile
+#   - device_reboot (0x4e78c8, Restart): saves before stop_player + reboot (stock's reboot skips save_memoryplay_info)
+QSAVE_MEM, QSAVE_MEM_PROLOGUE = 0x4e390c, (0x3c1c0052, 0x279c4c44, 0x0399e021)
+QSAVE_SAVE, QSAVE_SAVE_PROLOGUE = 0x4e3770, (0x3c1c0052, 0x279c4de0, 0x0399e021)
+QSAVE_REBOOT, QSAVE_REBOOT_PROLOGUE = 0x4e78c8, (0x3c1c0052, 0x279c0c88, 0x0399e021)
+QSAVE_PINS = (   # (address, stock word, what it proves)
+    (QSAVE_MEM + 12, 0x27bdf1d0, 'memeory_startplayer: addiu sp, sp, -0xe30 (the trampoline resumes here)'),
+    (0x536aa4, 0x8f99c1f8, 'home_page_init: lw t9, GOT memeory_startplayer'), (0x536aa8, 0x0320f809, 'home_page_init: jalr memeory_startplayer'),
+    (0x536ad0, 0x8f82b764, 'home_page_init: lw v0, GOT g_memory_info (0xa11268)'), (0x536ae4, 0x8c420000, 'home_page_init: lw v0, (g_memory_info): play type into playing_page context'),
+    (0x536b04, 0x0320f809, 'home_page_init: jalr navigator_to_with_context("playing_page", &ctx)'),
+    (QSAVE_SAVE + 12, 0x27bdffd0, 'save_memoryplay_info: addiu sp, sp, -0x30 (the trampoline resumes here)'),
+    (0x4e774c, 0x8f99b9f8, 'into_poweroff: lw t9, GOT save_memoryplay_info'), (0x4e7750, 0x0411f007, 'into_poweroff: bal save_memoryplay_info'),
+    (QSAVE_REBOOT + 12, 0x27bdffe0, 'device_reboot: addiu sp, sp, -0x20 (the trampoline resumes here)'),
+    (0x4e78e4, 0x0411e612, 'device_reboot: bal stop_player'),
+    (0x5d6254, 0x3c1c0043, 'mclSetStartSeekTime prologue (1/3)'), (0x5d6258, 0x279c22fc, 'mclSetStartSeekTime prologue (2/3)'), (0x5d625c, 0x0399e021, 'mclSetStartSeekTime prologue (3/3)'),
+    (0x4e36b0, 0x3c1c0052, 'read_memory_from_file prologue (1/3)'), (0x4e36b4, 0x279c4ea0, 'read_memory_from_file prologue (2/3)'), (0x4e36b8, 0x0399e021, 'read_memory_from_file prologue (3/3)'),
+    (0x4e39e8, 0x24060d94, 'memeory_startplayer: addiu a2, 0xd94 (the record size copied into g_memory_info)'),
+)
+# Bluetooth AVRCP metadata (patch/btavrcp.c, docs/modules/btavrcp.md, payload hooks 55..56):
+#   - sendBtHeadsetPlayInfo (0x4d3774): emits MPRIS PropertiesChanged(Metadata) + Peer.Ping barrier before stock's btctl_notify_track_changed
+#   - sendBtHeadsetPlayStatus (0x4d36f8): runs stock's btctl_notify_playback_status_changed first (GetPlayStatus reads g_play_status), then updates MPRIS PlaybackStatus
+BTPLAYINFO, BTPLAYINFO_PROLOGUE = 0x4d3774, (0x3c1c0053, 0x279c4ddc, 0x0399e021)
+BTPLAYSTATUS, BTPLAYSTATUS_PROLOGUE = 0x4d36f8, (0x3c1c0053, 0x279c4e58, 0x0399e021)
+BTAVRCP_PINS = (   # (address, stock word, what it proves)
+    (BTPLAYINFO + 12, 0x27bdffc8, 'sendBtHeadsetPlayInfo: addiu sp, sp, -0x38 (the trampoline resumes here)'),
+    (0x4d3784, 0x8f82a9cc, 'sendBtHeadsetPlayInfo: lw v0, GOT bt_linkstatus (0xa07fa0)'),
+    (0x4d399c, 0x8f99f67c, 'sendBtHeadsetPlayInfo: lw t9, GOT btctl_notify_track_changed'),
+    (0x4d39a0, 0x0320f809, 'sendBtHeadsetPlayInfo: jalr btctl_notify_track_changed'),
+    (BTPLAYSTATUS + 12, 0x27bdffe0, 'sendBtHeadsetPlayStatus: addiu sp, sp, -0x20 (the trampoline resumes here)'),
+    (0x4d3708, 0x8f82a9cc, 'sendBtHeadsetPlayStatus: lw v0, GOT bt_linkstatus (0xa07fa0)'),
+    (0x4d3758, 0x8f99f180, 'sendBtHeadsetPlayStatus: lw t9, GOT btctl_notify_playback_status_changed'),
+    (0x4d375c, 0x0320f809, 'sendBtHeadsetPlayStatus: jalr btctl_notify_playback_status_changed'),
+)
+# Shared Liquid Glass confirmation dialog (patch/lvconfirm.c, payload hook 57):
+#   - dialog_confirminfo_dialog_init (0x4732fc): replaces stock confirminfo_dialog with concentric pill-button Liquid Glass modal; falls back to stock on /mnt/mmc/m1plus-off or error.
+CONFIRMINFO_INIT = 0x4732fc
+CONFIRMINFO_INIT_PROLOGUE = (0x3c1c0059, 0x279c5254, 0x0399e021)
+CONFIRMINFO_PINS = (   # (address, stock word, what it proves)
+    (0x473308, 0x27bdff80, 'dialog_confirminfo_dialog_init: addiu sp, sp, -0x80 (the trampoline resumes here)'),
+    (0x473324, 0x10800039, 'dialog_confirminfo_dialog_init: beqz a0'),
+    (0x473338, 0x0320f809, 'dialog_confirminfo_dialog_init: jalr set_dialog_highlight'),
+    (0x473164, 0x24050004, 'btn_cancel click handler: dialog_quit(dlg, 4)'),
+    (0x4732dc, 0x24050014, 'btn_enter click handler: dialog_quit(dlg, 0x14) when checked'),
+    (0x4732e0, 0x2405000a, 'btn_enter click handler: dialog_quit(dlg, 0xa)'),
+    (0x4d1d20, 0x0320f809, 'page-init dispatcher: jalr strcmp(name, "dialog/confirminfo_dialog")'),
+    (0x4d1d24, 0x24a58840, 'its delay slot: a1 = "dialog/confirminfo_dialog"'),
+    (0x4d1d30, 0x8f99b690, 'page-init dispatcher: lw t9, GOT dialog_confirminfo_dialog_init'),
+    (0x4d1d38, 0x0320f809, 'page-init dispatcher: jalr dialog_confirminfo_dialog_init(window, ctx)'),
 )
 
 # NetEase Cloud Music Hook 51 (patch/neplay.c ne_start_playqueue): stock start_playqueue (0x4e4c00) is replaced at its PIC prologue;

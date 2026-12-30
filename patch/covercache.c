@@ -1,7 +1,5 @@
 /* The cover cache and the album helpers Cover Flow and the Albums grid share.
  *
- * Copyright (c) 2026 Xin. MIT licence (see LICENSE). The cache design follows q2-pod's Cover Flow.
- *
  * One JPEG per album, /mnt/mmc/.m1plus/covers/r<key>-168.jpg, written by the one worker thread below (started by
  * Cover Flow's Preparing screen, its Rebuild Covers, or the Albums page in the background); key = FNV-1a of the artist then the album, so the same album has the same file
  * wherever it is listed. Readers decode through the stock image loader (JPEG and PNG to RGBA8888) and
@@ -23,11 +21,12 @@
 #include "artistphoto.h"
 #endif
 #include "covercache.h"
+#include "sorttags.h"
 #include "durations.h"
 #include "common.h"
 #include "fnv.h"
 
-/* FNV-1a over a string, with a separator so "ab"+"c" and "a"+"bc" differ (q2-pod). */
+/* FNV-1a over a string, with a separator so "ab"+"c" and "a"+"bc" differ. */
 unsigned cc_fnv(unsigned h, const char *s) { return m1_fnv(h, s ? s : "") * FNV_PRIME; }
 
 /* One source pixel over black (straight alpha; the offsets of r, g, b, a in the pixel), into the sums. The fully
@@ -132,6 +131,21 @@ static void cc_box_cut(const unsigned char *data, unsigned w, unsigned h, unsign
     const unsigned char *base = data + (h - side) / up * stride + (w - side) / 2 * 4;
     box_out_t o;
     o.out = out, o.size = size;
+    if (side == size && !at[0] && at[1] == 1 && at[2] == 2 && at[3] == 3) { /* already that size: its own pixels */
+        for (y = 0; y < side; ++y, base += stride) {
+            const unsigned *px = (const unsigned *)base, *end = px + side;
+            for (; px < end; ++px, ++out) {
+                unsigned r = 0, g = 0, b = 0;
+                if (*px >> 24 == 255)
+                    *out = *px;
+                else {
+                    over_black((const unsigned char *)px, 0, 1, 2, 3, &r, &g, &b);
+                    *out = 0xff000000u | r | g << 8 | b << 16;
+                }
+            }
+        }
+        return;
+    }
     if (!ar_init(&a, side, side, size, size)) {
         cc_sample(data, w, h, stride, at, size, out);
         return;
@@ -148,38 +162,6 @@ void cc_box(const unsigned char *data, unsigned w, unsigned h, unsigned stride, 
 static void cc_box_top(const unsigned char *data, unsigned w, unsigned h, unsigned stride, const unsigned char *at,
                        unsigned size, unsigned *out) {
     cc_box_cut(data, w, h, stride, at, size, out, 3);
-}
-
-typedef struct {
-    unsigned *out, size, tw, ox, oy, ty;
-} fit_out_t;
-
-static void fit_emit(void *user, const unsigned char *rgb) {
-    fit_out_t *o = user;
-    unsigned *d = o->out + (o->oy + o->ty++) * o->size + o->ox, x, n = o->tw;
-    for (x = 0; x < n; ++x, rgb += 3) *d++ = 0xff000000u | rgb[0] | rgb[1] << 8 | rgb[2] << 16;
-}
-
-/* The whole picture w x h fitted inside size x size, never cropped, centred over bg (a word 0xAABBGGRR) in out (size x size words): its longer side becomes size, the other follows
- * (at least 1), by the exact area average of ar_push, so a picture of exactly size on its longer side is copied pixel for pixel and any other ratio is filtered, up and down. The
- * pixels around a non-square picture are bg. 1; 0 (out untouched) when the sizes are over ar_init's limits (size over AR_MAX, a picture over 8192 or AR_LIMIT pixels). */
-int cc_fit(const unsigned char *data, unsigned w, unsigned h, unsigned stride, const unsigned char *at, unsigned size,
-           unsigned bg, unsigned *out) {
-    ar_t a;
-    fit_out_t o;
-    unsigned tw, th, y;
-    if (!w || !h || !size) return 0;
-    if (w >= h)
-        tw = size, th = h * size / w;
-    else
-        th = size, tw = w * size / h;
-    if (!th) th = 1;
-    if (!tw) tw = 1;
-    if (!ar_init(&a, w, h, tw, th)) return 0;
-    for (y = 0; y < size * size; ++y) out[y] = bg;
-    o.out = out, o.size = size, o.tw = tw, o.ox = (size - tw) / 2, o.oy = (size - th) / 2, o.ty = 0;
-    for (y = 0; y < h; ++y) ar_push(&a, data + y * stride, 4, at[0], at[1], at[2], at[3], fit_emit, &o);
-    return 1;
 }
 
 /* Stock's resize 0x5e15d8 (toolsGetAlbumCover / toolsGetExternCover) with the picture decoded to w x h and t the requested size on both sides. The wider side (the
@@ -269,18 +251,40 @@ const char *cc_url(char *out, unsigned key) {
 
 /* A song's or an album's cover: the cache is keyed by the library's album record, which lists an album once under the artist of
  * one of its tracks, so a track of a compilation (its own artist) finds no file under its own key, and the album of that name has it. */
-unsigned cc_cover_key(void *albums, unsigned key, const char *album, char *url) {
+unsigned cc_page_cover(cc_recent_t *recent, void *albums, unsigned key, const char *album, char *url) {
     char tmp[80];
-    unsigned n = albums ? deque_size(albums) : 0, i;
+    unsigned n, i, rep = 0;
     if (!url) url = tmp;
     if (cc_url(url, key)) return key;
-    for (i = 0; album && *album && i < n; ++i) {
+    url[0] = 0;
+    if (!albums || !album || !*album) return key;
+    if (recent)
+        for (i = 0; i < CC_RECENT_ALBUMS; ++i)
+            if (!cc_nocase(recent->name[i], album)) {
+                rep = recent->key[i];
+                if (rep && rep != key && cc_url(url, rep)) return rep;
+                url[0] = 0;
+                return key;
+            }
+    n = deque_size(albums);
+    for (i = 0; i < n; ++i) {
         void *r = deque_at(albums, i);
-        if (I(r, REC_ID) != -1 && !cc_nocase(cc_str(r, REC_ALBUM), album) && cc_url(url, cc_album_key(r)))
-            return cc_album_key(r);
+        if (I(r, REC_ID) == -1 || cc_nocase(cc_str(r, REC_ALBUM), album)) continue;
+        if (rep) recent = (cc_recent_t *)0; /* ambiguous name: keep scanning as before */
+        rep = cc_album_key(r);
+        if (rep != key && cc_url(url, rep)) return rep;
+    }
+    if (recent && (n = strlen(album)) < sizeof recent->name[0]) {
+        i = recent->next++ % CC_RECENT_ALBUMS;
+        memcpy(recent->name[i], album, n + 1);
+        recent->key[i] = rep;
     }
     url[0] = 0;
     return key;
+}
+
+unsigned cc_cover_key(void *albums, unsigned key, const char *album, char *url) {
+    return cc_page_cover((cc_recent_t *)0, albums, key, album, url);
 }
 
 /* The cache key of the library album record named album (ASCII case folded): the key of the row getAllAlbum lists for that name, which the cover files of the Albums page,
@@ -311,11 +315,28 @@ unsigned cc_album_rep_key(const char *album) {
     return key;
 }
 
+static void cc_fit(const unsigned char *data, unsigned w, unsigned h, unsigned stride, const unsigned char *at,
+                   unsigned size, cc_picture_t *pic) {
+    ar_t a;
+    box_out_t o;
+    unsigned y, long_side = w > h ? w : h;
+    pic->w = (w * size + long_side / 2) / long_side;
+    pic->h = (h * size + long_side / 2) / long_side;
+    if (!pic->w) pic->w = 1;
+    if (!pic->h) pic->h = 1;
+    if (!ar_init(&a, w, h, pic->w, pic->h)) return;
+    pic->pixels = calloc(pic->w * pic->h, 4);
+    if (!pic->pixels) return;
+    o.out = pic->pixels, o.size = pic->w;
+    for (y = 0; y < h; ++y) ar_push(&a, data + y * stride, 4, at[0], at[1], at[2], at[3], box_emit, &o);
+}
+
 /* A decoded image reduced to size x size over black. Only the four 32-bit formats; the stock loader
  * decodes JPEG and PNG to RGBA8888 with straight alpha. The image manager's copy is only read, and a
  * cover's load is dropped again at once (unload), as the stock cover rows do; w is any widget (the
  * loader needs one). */
-int cc_decode(void *w, const char *url, int unload, unsigned size, int box, unsigned *out) {
+static int cc_read(void *w, const char *url, int unload, unsigned size, int box, unsigned *out, unsigned fit,
+                   cc_picture_t *pic) {
     static const unsigned char at[4][4] = BITMAP_RGBA_AT;
     unsigned bitmap[32]; /* bitmap_t is 0x48 bytes */
     unsigned iw, ih, format;
@@ -327,34 +348,29 @@ int cc_decode(void *w, const char *url, int unload, unsigned size, int box, unsi
     data = format < 4 && iw && ih && iw <= 4096 && ih <= 4096 ? bitmap_lock_buffer_for_read(bitmap)
                                                               : (const unsigned char *)0;
     if (data) {
-        (box == 2 ? cc_box_top
-         : box    ? cc_box
-                  : cc_sample)(data, iw, ih, bitmap_get_line_length(bitmap), at[format], size, out);
+        const unsigned char a = at[format][3], mask[4] = {a, a, a, 4}; /* (4: past the pixel, so taken as opaque) */
+        unsigned stride = bitmap_get_line_length(bitmap);
+        if (out)
+            (box == 2 ? cc_box_top
+             : box    ? cc_box
+                      : cc_sample)(data, iw, ih, stride, box == 3 ? mask : at[format], size, out);
+        if (pic && iw != ih) {
+            pic->w = iw, pic->h = ih;
+            if (fit && fit <= AR_MAX) cc_fit(data, iw, ih, stride, at[format], fit, pic);
+        }
         bitmap_unlock_buffer(bitmap);
     }
     if (unload) widget_unload_image(w, bitmap);
     return data != (const unsigned char *)0;
 }
 
-/* cc_decode's twin for a picture that must not be cropped: the whole picture fitted inside size x size over bg (cc_fit). 1 when out was written. */
-int cc_decode_fit(void *w, const char *url, int unload, unsigned size, unsigned bg, unsigned *out) {
-    static const unsigned char at[4][4] = BITMAP_RGBA_AT;
-    unsigned bitmap[32]; /* bitmap_t is 0x48 bytes */
-    unsigned iw, ih, format;
-    const unsigned char *data;
-    int ok = 0;
-    memset(bitmap, 0, sizeof bitmap);
-    if (widget_load_image(w, url, bitmap)) return 0;
-    iw = bitmap[0], ih = bitmap[1];
-    format = (unsigned)(*(unsigned short *)((char *)bitmap + BITMAP_FORMAT)) - 1u;
-    data = format < 4 && iw && ih && iw <= 4096 && ih <= 4096 ? bitmap_lock_buffer_for_read(bitmap)
-                                                              : (const unsigned char *)0;
-    if (data) {
-        ok = cc_fit(data, iw, ih, bitmap_get_line_length(bitmap), at[format], size, bg, out);
-        bitmap_unlock_buffer(bitmap);
-    }
-    if (unload) widget_unload_image(w, bitmap);
-    return ok;
+int cc_decode(void *w, const char *url, int unload, unsigned size, int box, unsigned *out) {
+    return cc_read(w, url, unload, size, box, out, 0, (cc_picture_t *)0);
+}
+
+int cc_decode_cover(void *w, const char *url, unsigned size, unsigned *square, unsigned fit, cc_picture_t *pic) {
+    memset(pic, 0, sizeof *pic);
+    return cc_read(w, url, 1, size, 1, square, fit, pic);
 }
 
 /* A stock list copied into a deque of our own, so later stock queries cannot pull it away. */
@@ -416,15 +432,15 @@ void *cc_songs(void) { return cc_class_copy(CLASS_ALL_SONGS); }
 int cc_list_failed(void) { return cc_lfail; }
 
 /* The stock album list the album page is opened from (the Albums rows, or an artist's / composer's): into *pdeq_showlist, the browsing record set. */
-static void cc_album_list(void *artist_row, unsigned scope) {
+void cc_album_list(void *artist_row, unsigned scope) {
     if (artist_row)
         loadAlbumList(scope == CLASS_COMPOSERS ? CLASS_COMPOSERS : CLASS_ARTISTS, deque_at(artist_row, 0));
     else
         loadAlbumList(CLASS_ALBUMS, (void *)0);
 }
 
-/* Open the album page on row `index` of the album list the page was built from, the way a stock Albums row does. Ours first (patch/albumpage.c: album_open takes the album row,
- * runs loadAlbumdetailList on it and opens ui/m1plus_album.bin); when it cannot (the All albums card, a window that will not open) the plain stock albuminfo_page, below:
+/* Open the album page on row `index` of the album list the page was built from, the way a stock Albums row does. Ours first (patch/lvalbum.c: album_open takes the album row,
+ * runs loadAlbumdetailList on it); when it cannot (the All albums card, a window that will not open) the plain stock albuminfo_page, below:
  * the stock list the page's own copy was made from goes back into
  * *pdeq_showlist (albuminfo_page_init reads the album row from it), the cover-task list is rebuilt
  * from it (album_page_init's albumcoverinfo_init, which add_albumcover_task indexes) and released, and
@@ -451,7 +467,7 @@ int cc_open_album(void *artist_row, unsigned scope, int index) {
     cc_album_list(artist_row, scope);
     list = *(void **)PDEQ_SHOWLIST;
     if (!list || (unsigned)index >= deque_size(list)) return -1;
-    r = album_open(cls, deque_at(list, (unsigned)index)); /* our page (patch/albumpage.c) */
+    r = album_open(cls, deque_at(list, (unsigned)index)); /* our page (patch/lvalbum.c) */
     if (r == 0) return 0;
     if (r < -1) { /* it queried the tracks: the album list again for the stock page */
         cc_album_list(artist_row, scope);
@@ -482,8 +498,7 @@ int cc_find_album(const char *album) {
     return -1;
 }
 
-/* ---------------------------------------------------------------------------
- * The album order (Settings > Library > Album Order), shared by Cover Flow and the Albums page.
+/* The album order (Settings > Library > Album Order), shared by Cover Flow and the Albums page.
  *
  * Album: the stock list as it is (getAllAlbum: group by album COLLATE NOCASE, then toolsQueryDbTable's in-memory title sort, comparator
  * 0x5e44d8). Artist (the default, iPod style): by the album row's artist, then by album title, each compared as the stock title sort
@@ -493,8 +508,7 @@ int cc_find_album(const char *album) {
  * row carries only the artist of the album's representative track (`select id,album,songer,fileurl`; the album artist is a separate
  * column the Albums query does not fetch), so that is the artist sorted by. The "Unknown Album" row (id -1) stays last. The stock
  * deque is never touched: the sorted view is an array of the rows' stock numbers (a heapsort, no libc callback into the payload), and
- * cc_open_album gets the stock number. The Artist Cover Flow keeps the stock order of an artist's albums.
- */
+ * cc_open_album gets the stock number. The Artist Cover Flow keeps the stock order of an artist's albums. */
 static int fold(int c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
 
 int cc_nocase(const char *a, const char *b) {
@@ -502,8 +516,7 @@ int cc_nocase(const char *a, const char *b) {
     return fold((unsigned char)*a) - fold((unsigned char)*b);
 }
 
-/* ---------------------------------------------------------------------------
- * The cover map: album name -> the Cover Flow cache key whose file holds that album's cover, for a page that asks about many tracks (the Queue page) and must not load the
+/* The cover map: album name -> the Cover Flow cache key whose file holds that album's cover, for a page that asks about many tracks (the Queue page) and must not load the
  * album list (cc_albums replaces *pdeq_showlist) or query once per track. ONE query builds it: getAllAlbum's own statement and row callback (STOCK_ALBUM_SQL, STOCK_ALBUM_ROW,
  * pinned in tools/pod.py QUERY_PINS) through the hooked toolsQueryDbTable, so the Library filter and the "album = its first track" rule apply and every record is exactly the
  * Albums page's row; cc_album_key of that record is the name the cache file was built under (the Albums page, Cover Flow, Home and the builder all key by these rows), so no
@@ -516,8 +529,7 @@ int cc_nocase(const char *a, const char *b) {
  * with one hash are told apart by nothing but their keys: a hash with two different keys is a collision of two names (or one name under two artists), it cannot be said which cover is
  * right, so every entry of that hash is dropped (a lookup finds nothing: the placeholder); the same key twice is one album. That holds across the cap too: the albums past CC_CMAP_MAX
  * are not kept, but their rows are still in the scratch deque, so each is hashed and looked up in the sorted array, and an entry whose hash a later album shares with a different key
- * is dropped as well (no memory beyond the loop's, only the rows already there are read). The array is sorted by hash (Shell sort: no qsort among the imports), lookup is a binary search.
- */
+ * is dropped as well (no memory beyond the loop's, only the rows already there are read). The array is sorted by hash (Shell sort: no qsort among the imports), lookup is a binary search. */
 typedef struct {
     unsigned hash, key;
 } cc_cmap_e;
@@ -737,20 +749,67 @@ int cc_key_cmp(const char *a, const char *b) {
 int cc_name_cmp(const char *a, const char *b) { return cc_key_cmp(so_name(a), so_name(b)); }
 const char *cc_name_key(const char *s) { return so_name(s); }
 
-/* The Hepburn initial of each kana: hiragana U+3041..U+3096 (a small kana with its row: ぁ A, っ T, ゃ Y, ゎ W; ゔ V); katakana U+30A1..U+30F6 is
- * the same table (hiragana + 0x60) and U+30F7..U+30FA (ヷ..ヺ) are V. The prolonged mark ー, the iteration marks and the voicing marks have
- * none. Hepburn: し S, ち C, つ T, ふ F, じ ぢ J, づ Z, を O, ゐ I, ゑ E. */
-static const char kc_kana[] = "AAIIUUEEOO"
-                              "KGKGKGKGKG"
-                              "SZSJSZSZSZ"
-                              "TDCJTTZTDTD"
-                              "NNNNN"
-                              "HBPHBPFBPHBPHBP"
-                              "MMMMM"
-                              "YYYYYY"
-                              "RRRRR"
-                              "WWIEON"
-                              "VKK";
+/* The Hepburn syllable of each kana, three bytes padded with spaces: hiragana U+3041..U+3096 (a small kana as the large one; っ T);
+ * katakana U+30A1..U+30F6 is the same table (hiragana + 0x60), then U+30F7..U+30FA (ヷ..ヺ). The prolonged mark ー, the iteration marks and the
+ * voicing marks have none. Hepburn: し SHI, ち CHI, つ TSU, ふ FU, じ ぢ JI, づ ZU, を O, ゐ I, ゑ E. */
+static const char kc_kana[] = "A  A  I  I  U  U  E  E  O  O  "
+                              "KA GA KI GI KU GU KE GE KO GO "
+                              "SA ZA SHIJI SU ZU SE ZE SO ZO "
+                              "TA DA CHIJI T  TSUZU TE DE TO DO "
+                              "NA NI NU NE NO "
+                              "HA BA PA HI BI PI FU BU PU HE BE PE HO BO PO "
+                              "MA MI MU ME MO "
+                              "YA YA YU YU YO YO "
+                              "RA RI RU RE RO "
+                              "WA WA I  E  O  N  "
+                              "VU KA KE "
+                              "VA VI VE VO ";
+#define KC_TSU 34 /* っ */
+#define KC_YA 66 /* ゃ, ゅ + 2, ょ + 4 */
+
+/* The kana at s (3 bytes) as its place in kc_kana, else -1 (a string's end too). */
+static int kc_kana_at(const unsigned char *s) {
+    unsigned cp;
+    if (s[0] != 0xe3 || (s[1] & 0xc0) != 0x80 || (s[2] & 0xc0) != 0x80) return -1;
+    cp = (unsigned)(s[1] & 0x3f) << 6 | (s[2] & 0x3f); /* the code point - 0x3000 */
+    if (cp >= 0x41 && cp <= 0x96) return (int)cp - 0x41;
+    return cp >= 0xa1 && cp <= 0xfa ? (int)cp - 0xa1 : -1;
+}
+
+/* A run of kana from *ps as romaji at o (never more bytes than it reads); *ps moves past it, the end of the text is returned. Hepburn, for an order close to the reading's: a small ya / yu / yo
+ * joins the syllable before it (きゃ KYA, しゃ SHA), a small vowel replaces its vowel (ファ FA, ティ TI), っ doubles the consonant after it (T before CH), ー adds nothing. The first letter is always
+ * kc_initial's, so a name's section and its place agree. */
+static char *kc_romaji(char *o, const unsigned char **ps) {
+    const unsigned char *s = *ps;
+    int k, prev = -1; /* the syllable just written, when a small kana can join it */
+    for (;; s += 3) {
+        const char *y;
+        unsigned n;
+        if ((k = kc_kana_at(s)) < 0) {
+            if (s != *ps && s[0] == 0xe3 && s[1] == 0x83 && s[2] == 0xbc) continue; /* ー */
+            break;
+        }
+        y = kc_kana + 3 * k, n = y[1] == ' ' ? 1 : y[2] == ' ' ? 2 : 3;
+        if (k == KC_TSU) {
+            int next = s != *ps ? kc_kana_at(s + 3) : -1;
+            *o++ = next < 0 || kc_kana[3 * next] == 'C' ? 'T' : kc_kana[3 * next];
+            prev = -1;
+        } else if (prev >= 0 && k < 10 && !(k & 1)) {
+            o[-1] = y[0], prev = -1;
+        } else if (prev >= 0 && o[-1] == 'I' && (k == KC_YA || k == KC_YA + 2 || k == KC_YA + 4)) {
+            if (kc_kana[3 * prev + 2] != ' ' || o[-2] == 'J')
+                --o; /* SHI, CHI, JI */
+            else
+                o[-1] = 'Y';
+            *o++ = y[1], prev = -1;
+        } else {
+            memcpy(o, y, n);
+            o += n, prev = n > 1 ? k : -1;
+        }
+    }
+    *ps = s;
+    return o;
+}
 
 /* The base letter (lower case) of each Latin-1 Supplement and Latin Extended-A letter, U+00C0..U+017F, one byte per code point, ' ' = none
  * (the symbols x and / at U+00D7 and U+00F7): from the Unicode decomposition (Ó O, ç c), and by hand for a letter with none: ß s, æ Æ a,
@@ -784,10 +843,8 @@ static int kc_initial(const unsigned char *s, unsigned *len) {
     if (s[0] < 0xe3 || s[0] > 0xe9 || (s[1] & 0xc0) != 0x80 || (s[2] & 0xc0) != 0x80) return 0;
     *len = 3;
     if (s[0] == 0xe3) {
-        unsigned cp = (unsigned)(s[1] & 0x3f) << 6 | (s[2] & 0x3f); /* the code point - 0x3000 */
-        if (cp >= 0x41 && cp <= 0x96) return kc_kana[cp - 0x41];
-        if (cp >= 0xa1 && cp <= 0xf6) return kc_kana[cp - 0xa1];
-        return cp >= 0xf7 && cp <= 0xfa ? 'V' : 0;
+        int k = kc_kana_at(s);
+        return k >= 0 ? kc_kana[3 * k] : 0;
     }
     in[0] = (char)s[0], in[1] = (char)s[1], in[2] = (char)s[2], in[3] = 0;
     utf8_to_pinyin(in, out);
@@ -802,8 +859,8 @@ int cc_name_initial(const char *name) {
 }
 
 /* The keys of n names: key[i] is name(ctx, i) without white space and "The ", the text cc_key_cmp compares. A name with a kana, CJK or
- * accented Latin character has its own copy in which each such character is its initial (kc_initial: romaji for kana, pinyin for CJK, the base letter
- * for an accented one, 2 bytes to 1, so a copy never grows; other bytes as they
+ * accented Latin character has its own copy in which a run of kana is its romaji (kc_romaji) and each other such character its initial (kc_initial: pinyin for CJK, the base letter
+ * for an accented one, 2 bytes to 1; at most 3 letters for a kana's 3 bytes, so a copy never grows; other bytes as they
  * are, a character with no initial being a symbol to cc_key_cmp, so a name in another script leads the list under "#"); every other key
  * points into the name. One block (the pointers, then the copies), free()d by
  * the caller; NULL when n is 0 or there is no memory (the caller keeps the stock order). */
@@ -835,7 +892,10 @@ const char **cc_name_keys(unsigned n, const char *(*name)(const void *, unsigned
             for (; *s;) {
                 int c;
                 unsigned len = 0;
-                if ((c = kc_initial((const unsigned char *)s, &len)))
+                const unsigned char *u = (const unsigned char *)s;
+                if (kc_kana_at(u) >= 0)
+                    o = kc_romaji(o, &u), s = (const char *)u;
+                else if ((c = kc_initial((const unsigned char *)s, &len)))
                     *o++ = (char)c, s += len;
                 else
                     *o++ = *s++;
@@ -908,14 +968,18 @@ static int so_tkey_cmp(unsigned a, unsigned b) {
     return d ? (so_rev ? -d : d) : a < b ? -1 : a > b;
 }
 
-/* The key texts of the albums being sorted: even i the artist of row i / 2, odd i its title. */
+/* The key texts of the albums being sorted: even i the artist of row i / 2, odd i its title; the library's by their sort tags when Use Sort Tags is on (patch/sorttags.c). */
 static const char *so_text(const void *ctx, unsigned i) {
     void *r = ((void *const *)ctx)[i / 2];
-    return cc_str(r, i & 1 ? REC_ALBUM : REC_ARTIST);
+    const char *s = cc_str(r, i & 1 ? REC_ALBUM : REC_ARTIST);
+    return so_src ? s : i & 1 ? st_album(s) : st_person(s);
 }
 
 /* The album titles being sorted: i the title of row i. */
-static const char *so_title(const void *ctx, unsigned i) { return cc_str(((void *const *)ctx)[i], REC_ALBUM); }
+static const char *so_title(const void *ctx, unsigned i) {
+    const char *s = cc_str(((void *const *)ctx)[i], REC_ALBUM);
+    return so_src ? s : st_album(s);
+}
 
 /* One-off: the retired Settings > Library > Album Order file. When ALBUMS_SORT_FILE is missing its meaning moves there ("0" Title, anything else Artist), then
  * the old file (and its .tmp) is deleted, whether or not that write worked (a failed write leaves the default, Artist). Nothing else reads it. */
@@ -1098,6 +1162,7 @@ static unsigned *so_order(void *albums, int mode, int rev, int src, unsigned **y
     unsigned *v;
     if (!n) return (unsigned *)0;
     so_rev = rev, so_src = src;
+    if (!src && (mode == CC_SORT_ARTIST || mode == CC_SORT_TITLE)) st_begin();
     v = calloc(n, sizeof *v);
     so_rec = calloc(n, sizeof *so_rec);
     so_key = (const char **)0;
@@ -1153,13 +1218,11 @@ void *cc_playing(void) {
     return pos >= 0 && queue && (unsigned)pos < deque_size(queue) ? deque_at(queue, (unsigned)pos) : (void *)0;
 }
 
-/* ---------------------------------------------------------------------------
- * The cache builder (see covercache.h): the one worker thread of the app. Moved from Cover Flow unchanged in behaviour.
+/* The cache builder (see covercache.h): the one worker thread of the app. Moved from Cover Flow unchanged in behaviour.
  *
  * The thread touches only: its own job array (built before it started), the volatile counters below, files under
  * ART_DIR, and the art calls (art_make: taglib_album_picture and our resize, with the two stock art functions as the fallback) under parse_cover_mutex, which is the lock every stock caller holds
- * (parse_albumcovertask_thd 0x4ddef8, parseplaycover_thd 0x4dfa30). It never touches a widget, a deque or the image manager.
- */
+ * (parse_albumcovertask_thd 0x4ddef8, parseplaycover_thd 0x4dfa30). It never touches a widget, a deque or the image manager. */
 #define CC_STALL_MS 10000 /* a job that takes longer is taken to be hung */
 #define MIN_FREE_MB 16 /* no new cache files below this much free space on the card */
 
@@ -1188,8 +1251,6 @@ typedef struct {
 static struct {
     char dst[80];
     unsigned px;
-    int aspect; /* 1: the picture keeps its aspect ratio at exactly px too, and stock's own resize is never the fallback (cc_build_add_aspect) */
-    int only; /* with aspect: 1 the embedded picture only, 2 the folder's only (the source stock's page shows); 0 both (cc_build_add_file) */
 } xf __attribute__((section(".scratch")));
 
 static struct {
@@ -1319,7 +1380,7 @@ static void at(int phase, const char *img, unsigned w, unsigned h, unsigned kind
     pthread_mutex_unlock(cb_mutex);
 }
 
-/* Whether dir's file system has MIN_FREE_MB free, as q2-pod's card_space. */
+/* Whether dir's file system has MIN_FREE_MB free. */
 static int card_space(const char *dir) {
     unsigned kb;
     return m1_free_kb(dir, &kb) && kb >= MIN_FREE_MB << 10;
@@ -1401,7 +1462,7 @@ static int art_lock(int phase, const char *track) {
 
 /* The embedded picture, as toolsGetAlbumCover finds it (taglib_album_picture: 2 a JPEG, 1 a PNG, saved to TAG_TMP, moved to TAG_COPY under the lock), shrunk by pv_cover. No picture, or
  * one pv_cover refuses (PV_REFUSED): 0, and stock's call is not made (it would ask taglib the same, or decode it). */
-static int art_embedded(const char *track, const char *dst, unsigned px, int aspect) {
+static int art_embedded(const char *track, const char *dst, unsigned px) {
     int kind, r = 0;
     if (!art_lock(PH_EMB_TAGS, track)) return 0;
     kind = taglib_album_picture(track, (char *)dst, TAG_LIMIT_A, TAG_LIMIT_B);
@@ -1410,9 +1471,8 @@ static int art_embedded(const char *track, const char *dst, unsigned px, int asp
     pthread_mutex_unlock((void *)PARSE_COVER_MUTEX);
     if (kind != 1 && kind != 2) return 0;
     at(PH_EMB_SHRINK, "embedded", 0, 0, kind == 2 ? 1 : 2, 0); /* (the picture is not opened again to say more) */
-    if (!access(TAG_COPY, 4)) r = aspect ? pv_cover_aspect(TAG_COPY, dst, px) : pv_cover(TAG_COPY, dst, px);
+    if (!access(TAG_COPY, 4)) r = pv_cover(TAG_COPY, dst, px);
     unlink(TAG_COPY);
-    if (aspect) return r == 1; /* (stock's resize would stretch an exact-size picture) */
     if (r != 0 && r != -1) return r == 1; /* done, or refused */
     if (!art_lock(PH_EMB_STOCK, track)) return 0;
     r = toolsGetAlbumCover(track, dst, px, px) == 1;
@@ -1437,7 +1497,7 @@ static int fl_ext(const char *name) { /* the last extension is .jpg, .png or .jp
  * folder.jpeg, cover.png, cover.jpg, cover.jpeg, <track>.png, <track>.jpg, <track>.jpeg in that order the file of that name (any case) moves to the front, so the order tried is the
  * reverse of that list for the files that exist (<track>.jpeg first, folder.png last of them), then the others as listed. The first whose header is a picture within stock's
  * file size limit goes to pv_cover. 1 when the cover was made; any other outcome is stock's own call (which does the same walk again and handles what is left). */
-static int art_folder(const char *track, const char *dst, unsigned px, int aspect) {
+static int art_folder(const char *track, const char *dst, unsigned px) {
     static const char *const pri[6] = {"folder.png", "folder.jpg", "folder.jpeg",
                                        "cover.png",  "cover.jpg",  "cover.jpeg"};
     static const char *const ext[3] = {".png", ".jpg", ".jpeg"};
@@ -1488,13 +1548,12 @@ static int art_folder(const char *track, const char *dst, unsigned px, int aspec
                 !(kind == 2 && size > 0 && size <= FL_STOCK_PNG))
                 continue;
             at(PH_FOLDER_SHRINK, path, w, h, (unsigned)kind, sof);
-            r = aspect ? pv_cover_aspect(path, dst, px) : pv_cover(path, dst, px), done = 1;
+            r = pv_cover(path, dst, px), done = 1;
         }
     free(names);
     if (r == 1) return 1;
     if (r == PV_REFUSED) return 0; /* no art, as for an embedded one */
 stock:
-    if (aspect) return 0;
     if (!art_lock(PH_FOLDER_STOCK, track)) return 0;
     r = toolsGetExternCover(track, dst, px, px) == 1;
     pthread_mutex_unlock((void *)PARSE_COVER_MUTEX);
@@ -1502,11 +1561,8 @@ stock:
 }
 
 /* The album's art at px x px into dst: the embedded picture, else the folder's. Takes the lock itself, around the stock calls only. */
-static int art_make(const char *track, const char *dst, unsigned px, int aspect, int only) {
-    if (only)
-        return only == 1 ? art_embedded(track, dst, px, aspect)
-                         : art_folder(track, dst, px, aspect); /* (the other source is never a substitute) */
-    return art_embedded(track, dst, px, aspect) || (!cb.cancelled && art_folder(track, dst, px, aspect));
+static int art_make(const char *track, const char *dst, unsigned px) {
+    return art_embedded(track, dst, px) || (!cb.cancelled && art_folder(track, dst, px));
 }
 
 /* A transient extraction (the Pod's cover pane, docs/modules/ipod.md): the album's art, fitted inside px x px by art_make (never upscaled), into xf.dst through
@@ -1516,7 +1572,7 @@ static void build_file(const job_t *j) {
     int ok;
     snprintf(tmp, sizeof tmp, "%s.tmp", xf.dst);
     if (access(j->track, F_OK)) return;
-    ok = art_make(j->track, tmp, xf.px, xf.aspect, xf.only);
+    ok = art_make(j->track, tmp, xf.px);
     if (cb.cancelled) { /* the pane has gone (and removed xf.dst): publish nothing */
         unlink(tmp);
         return;
@@ -1642,7 +1698,7 @@ static void build_art(const job_t *j) {
     cb.cur = j->key, cb.began = 0, ++cb.seq;
     cb.phase = PH_NONE, cb.img.path[0] = 0, cb.img.w = cb.img.h = cb.img.kind = cb.img.sof = 0;
     pthread_mutex_unlock(cb_mutex);
-    ok = art_make(j->track, tmp, ART_SIZE, 0, 0);
+    ok = art_make(j->track, tmp, ART_SIZE);
     pthread_mutex_lock(cb_mutex);
     cb.cur = 0;
     pthread_mutex_unlock(cb_mutex);
@@ -1735,6 +1791,10 @@ int cc_build_add(const char *track, unsigned key) {
     if ((cb.mode == CC_MISSING && !access(cc_path(path, sizeof path, key, ""), F_OK)) ||
         !access(cc_path(path, sizeof path, key, ".bad"), F_OK))
         return 0;
+    if (cb.mode == CC_MISSING && cb.cap <= 2 * SG_BUILD_N + 1) /* (a list of songs names an album at many of its rows;
+                                                                * its set is small, a list of albums needs no look) */
+        for (int i = 0; i < cb.total; ++i)
+            if (cb.jobs[i].key == key) return 0;
     if ((unsigned)cb.total >= cb.cap) return -1;
     j = &cb.jobs[cb.total];
     j->track = strdup(track);
@@ -1803,7 +1863,7 @@ int cc_build_dur(int i, unsigned *key, unsigned *size, unsigned *sec) {
     return 1;
 }
 
-static int build_add_file(const char *track, const char *dst, unsigned px, int aspect, int only) {
+int cc_build_add_file(const char *track, const char *dst, unsigned px) {
     unsigned n;
     job_t *j;
     if (!cb.jobs || cb.running || cb.total || !track || !*track || !dst || !*dst || !px) return 0;
@@ -1815,16 +1875,8 @@ static int build_add_file(const char *track, const char *dst, unsigned px, int a
         xf.dst[n] = dst[n]; /* (a path that does not fit is cut: the callers' is short) */
     xf.dst[n] = 0;
     xf.px = px;
-    xf.aspect = aspect;
-    xf.only = only;
     cb.total = 1;
     return 1;
-}
-
-int cc_build_add_file(const char *track, const char *dst, unsigned px) { return build_add_file(track, dst, px, 0, 0); }
-int cc_build_add_aspect(const char *track, const char *dst, unsigned px, int source) {
-    if (source != 2 && source != 3) return 0; /* (only the two sources the worker can search) */
-    return build_add_file(track, dst, px, 1, source == 2 ? 1 : 2);
 }
 
 void cc_build_stop(void) {

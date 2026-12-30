@@ -18,11 +18,12 @@ To launch a display mode automatically after 10 seconds of inactivity on Now Pla
 
 Cassette Mode displays a landscape cassette tape with animated reels and a status line showing the audio format.
 
-<!-- shots: cassette | Cassette Mode in landscape with format details. -->
+<!-- shots: cassette, cassette-cover | From left: the Chrome theme, and the Cover theme in the colours of the album. -->
 
 - Tap the cassette to pause or resume playback.
-- Tap the top-left screw to close Cassette Mode.
-- Pick a look under **Settings → Now Playing → Display Mode → Cassette Mode → Theme**: **Normal**, **Chrome**, **Metal** or **Auto**. Hi-Res and DSD tracks display a gold sticker in every theme.
+- Swipe left for the next track or right for the previous one. The reels wind until it starts.
+- Swipe down or tap the top-left screw to close Cassette Mode.
+- Pick a look under **Settings → Now Playing → Display Mode → Cassette Mode → Theme**: **Normal**, **Chrome**, **Metal**, **Cover** or **Auto**. **Cover** turns the cassette into clear plastic in the cover's colour and prints the cover on the label: blurred behind the text, sharp behind the reels, and whole as a small stamp. **Auto** picks the tape by sound quality. Hi-Res and DSD tracks display a gold sticker in every theme.
 
 ## Vinyl Mode
 

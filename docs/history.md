@@ -41,13 +41,11 @@ and [UI reference](ui.md).
   update check accepts any `V<n>.<n>` package prefix.
 - **1.13.0:** Listening Stats pages and a Home card, Edit-style Main Menu, Extras and Control Center
   settings with Home Sections, a weighted Daily Mix, tag lyrics and podcast Auto-Delete Played.
-- **1.14.0:** NetEase Cloud Music direct streaming, search, playlists, podcasts, synced lyrics,
-  cover cache and off-screen cache optimizations; Card Script and Wi-Fi Transfer fixes.
-- **1.15.0:** NetEase liked-song stars in lists and the queue, My Music Favorites with
-  liked-playlist resolution and unlike pruning.
-- **1.16.0:** NetEase search categories, list views and sorting with A–Z navigation, selection
-  mode with batch download, Play Next/Play After and playlist add/remove, and the view-sort card
-  on the top-right more button.
+- **1.14.0:** nearly all of our pages redrawn with LVGL, Light Mode, word-by-word lyrics, a Bass and
+  Treble equalizer with 64-band presets, a queue kept across restarts, Bluetooth track information,
+  Use Sort Tags and up to 500 playlists.
+- **1.14.1:** fixes for the Control Center shortcuts over Now Playing, taps during page transitions and the
+  volume keys on the Volume page.
 
 ## Device findings
 

@@ -1,4 +1,4 @@
-"""Podcast feeds on the network (patch/pcnet.c, docs/modules/podcasts.md "Feeds"): the guards, the import of subscriptions.txt, the refresh worker (one detached thread, one show at a
+"""Podcast feeds on the network (patch/pcnet.c, docs/modules/podcasts.md): the guards, the import of subscriptions.txt, the refresh worker (one detached thread, one show at a
 time) against a scripted libcurl: the request's options (verification never switched off), the files written (atomically; .episodes and .show), the first refresh naming the folder,
 every failure (certificate, network, 404, an HTML page, a feed too large, a card that cannot be written) and what the page reads (busy, generation, progress, current feed, status)."""
 import os, re
@@ -486,6 +486,13 @@ def run(ctx):
     titles = {s['title'] for s in m.shows()[0]}
     expect('The Headlines' in titles and 'WSJ Minute Briefing' in titles and 'two' in titles, 'the other feeds were written and named too; the failed one keeps its folder and title')
     expect(status(m, 'https://nothing.example/') is None and m.call(PSYMS['pn_current'], count=2000) == 0, 'a feed never fetched has no status; none is being fetched')
+    # one time for all the shows of a refresh, whatever each takes
+    m = machine()
+    def slow(url, o): m.wall += 50; return {'body': WSJ if 'wsj' in url else HEAD}
+    m.curl_site = slow; asked = m.wall
+    sub(m, 'one', F_WSJ); sub(m, 'three', F_HEAD)
+    r, th = start(m, ['one', 'three']); work(m, th)
+    expect([s['checked'] for s in m.shows()[0]] == [asked] * 2 and m.wall > asked, f'checked= is when the refresh was asked ({[s["checked"] for s in m.shows()[0]]}, {asked})')
     # a rename that would overwrite another folder is not done
     m = machine(site=lambda url, o: {'body': WSJ}); sub(m, 'imp', F_WSJ, title='imp'); m.folder(f'{ROOT_DIR}/WSJ Minute Briefing')
     r, th = start(m, ['imp']); work(m, th)
@@ -529,17 +536,18 @@ def run(ctx):
     shows, arr = m.shows()
     expect(m.call(PSYMS['pn_import'], a0=m.cstr(ROOT_DIR), a1=arr, a2=0, count=1 << 40) == 0, 'a show file that cannot be written: that url is not counted')
 
-    # 8. The cover picture (docs/modules/podcasts.md "Network and feeds"): downloaded after the feed, shrunk once to PV_SIZE, renamed into place
+    # 8. The cover picture (docs/modules/podcasts-data.md "Network and feeds"): downloaded after the feed, shrunk once to PV_SIZE, renamed into place
     import io
     from PIL import Image
 
     def picture(w, h, mode='RGB', fmt='JPEG', **kw):
         im = Image.new(mode, (w, h))
-        px = im.load()
-        for x in range(w):   # left half red, right half blue (gray: dark, light): the shrink must keep the picture, not only its size
-            c = (220, 30, 30) if x < w // 2 else (30, 30, 220)
-            for y in range(0, h, max(1, h // 64)):
-                for yy in range(y, min(h, y + max(1, h // 64))): px[x, yy] = c if mode == 'RGB' else (40 if x < w // 2 else 215) if mode == 'L' else (0, 0, 0, 0)
+        if mode == 'RGB':
+            im.paste((220, 30, 30), (0, 0, w // 2, h))
+            im.paste((30, 30, 220), (w // 2, 0, w, h))
+        elif mode == 'L':
+            im.paste(40, (0, 0, w // 2, h))
+            im.paste(215, (w // 2, 0, w, h))
         b = io.BytesIO(); im.save(b, fmt, **kw)
         return b.getvalue()
 

@@ -141,7 +141,7 @@ def tick(m, n=1):
 
 
 def tap(m, drag=False):
-    """A finger tap on the search bar, as stock delivers it (docs/modules/tidalkb.md "The tap"): widget_on_pointer_down 0x67546c / _up 0x675a7c go to kb_field (the target under the finger; nothing
+    """A finger tap on the search bar, as stock delivers it (docs/modules/tidalkb.md): widget_on_pointer_down 0x67546c / _up 0x675a7c go to kb_field (the target under the finger; nothing
     of ours listens), a view has no on_event so widget_dispatch goes to its emitter and answers RET_OK, and the parent list_item's widget_dispatch runs list_item_on_event 0x60fd80, which on the up
     (no drag over 10 px) sends EVT_CLICK 0x10c to the LIST_ITEM only. A drag (pointer move >= 11 px) sets the dragged flag: no click. While the pad is up the finger over the bar still lands on kb_field."""
     for ev in (O['EVT_POINTER_DOWN'], O['EVT_POINTER_UP']):
@@ -208,7 +208,7 @@ def asset_tests(ctx):
     print('  Search Tidal widths:', ws)
     expect(max(ws.values()) <= D['TK_TEXT_W'], f'"Search Tidal" fits TK_TEXT_W {D["TK_TEXT_W"]} px at {D["TK_PX"]} px in all 13 languages (widest {max(ws.items(), key=lambda kv: kv[1])}; {ws})')
     # the pad at the bottom of the window (the 450 px client area), the same widgets as the keyboard page's
-    kbt = {w.name: w for w in awtk_ui.parse(open(os.path.join(KB.RAW, 'ui', 'm1plus_keyboard.bin'), 'rb').read()).walk() if w.name}
+    kbt = {w.name: w for w in KB.tree().walk() if w.name}
     same = [n for n in kbt if n.startswith('kb_') and n not in ('kb_field', 'kb_capsule', 'kb_card', 'kb_mag', 'kb_hint', 'kb_text', 'kb_caret', 'kb_clear', 'kb_cats', 'kb_cat_on', 'kb_cat_off')]
     expect(all(n in by and (by[n].x, by[n].y, by[n].w, by[n].h) == (kbt[n].x, kbt[n].y, kbt[n].w, kbt[n].h) and by[n].props == kbt[n].props for n in same), 'the pad, the strip and the pop-up are the keyboard page\'s own widgets, byte for byte')
     pad = by['kb_pad']
@@ -302,7 +302,7 @@ def history_tests(ctx):
 
 
 def research_tests(ctx):
-    """A second search starts from nothing (docs/modules/tidalkb.md "Re-search"): stock's search threads only download and its timer parses the answer onto the struct's deque, so the old rows must be gone
+    """A second search starts from nothing (docs/modules/tidalkb.md): stock's search threads only download and its timer parses the answer onto the struct's deque, so the old rows must be gone
     (deque cleared, limit 50, offset 0, scroll 0) when stock's 0x4c2910 runs, as the tab buttons leave them. The machine records the state at that moment (m.snaps)."""
     expect = ctx.expect
     m = up(page())
@@ -351,7 +351,7 @@ def fallback_tests(ctx):
         m = page(); del m.widgets[gone]; bind(m)
         untouched(m, f'an asset without {gone}')
     # a keyboard already up: stock (the page does not take it over)
-    m = page(); assert KB.kopen(m, ph='x') == 0; bind(m)
+    m = page(); assert KB.attach(m, ph='x') == 0; bind(m)
     # (not ours_hidden: the mock looks widgets up by name, so this page's lookup is the other keyboard's pad; in AWTK it is this window's own)
     expect(t9(m) == [('t9', m.edit)] and (m.bar, EVT_CLICK) not in m.bound and not m.timers and m.props.get((m.edit, 'visible'), 1) == 1 and m.props.get((m.widgets['kb_pad'], 'visible')) == 0, 'another keyboard is up: stock\'s T9, that keyboard is left alone')
     # a handler that cannot be bound: the keyboard is let go again, stock

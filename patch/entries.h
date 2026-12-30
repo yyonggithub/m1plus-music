@@ -1,7 +1,5 @@
 /* Entry points of the pages and modules that have no header of their own: each function is declared here once, grouped by the
  * file that defines it. (Not pages.h: tools/pod.py generates a pages.h of that name into the build directory.)
- *
- * Copyright (c) 2026 Xin. MIT licence (see LICENSE).
  */
 #pragma once
 #include "libsrc.h"
@@ -17,6 +15,8 @@ void *songs_artist_list(
 int songs_play_artist(
     void *artist, unsigned scope,
     int how); /* Play (SO_IN_ORDER) / Shuffle (SO_SHUFFLE) on the artist's (or composer's) songs; -1 when nothing plays */
+int songs_play_artist_to(void *artist, unsigned scope, int how,
+                         void (*open)(void *queue, int idx, int cls)); /* the same, the queue handed to open */
 int songs_open_src(const lib_src_t *src, int which, const char *title);
 int songs_open_src_in(
     const lib_src_t *src, int which, void *scope,
@@ -34,57 +34,50 @@ int songs_open_playlist(int id, const char *name); /* our Songs page on a playli
 int folders_open(
     int home); /* Folders, the card's folders and audio files; a window that will not open leaves the stock folder_page through the Home tile home */
 
-/* patch/albumpage.c */
+/* patch/albums.c: the album page */
 int album_open_src(const lib_src_t *src, unsigned cls, void *row); /* the album page of a source's album */
 int album_open(
     unsigned cls,
     void *
         row); /* our album page on an album row; 0 opened, -1 not tried, -2 tried and left (the tracks' query replaced the list) */
-int album_page_up(void); /* its window is not destroyed yet */
-void ab_relight(
-    void); /* the open cover-tinted pages tint again (patch/albumpage.c, nowplaying.c, podcasts.c; the Daily Mix page, whose art is made once, keeps what it was opened with) */
-int ab_has_tone(
-    void); /* the page shows a cover's tone now (the album page when tinted; the Show page, not the shows list or an episode) */
 
 /* patch/nowplaying.c */
 /* "file://" and any path np_cover_file answers (a book's cover: the Audiobooks root, a folder and a file name of BK_FILE each) */
 #define NP_COVER_URL 320
 const char *
 np_cover_file(int *busy); /* demo's cover file of the playing track, NULL for none; busy while demo makes it */
+const char *np_cover_resolve(int *busy, const char *server_cover); /* with the server lookup already done */
+int np_cover_parsed(const char *path); /* demo is done with the playing track's cover; path: that track's */
+unsigned np_cover_sig(const char *path,
+                      int src); /* a cheap look at it: source, length and track; 0 when it cannot be opened */
 /* the book's cover file of the playing audiobook part (a plain path), NULL for another track or a book with none; np_cover_file answers it when stock has no picture */
 const char *np_book_cover(void);
 unsigned np_file_key(const char *path); /* a hash of the picture file, 0 if unreadable */
-void np_relight(void);
-void *np_window(void); /* Now Playing's window, 0 when it has none (patch/idlelyrics.c) */
+/* The playing track's cover for a page that keeps its own copy (patch/vinyl.c, patch/tape.c) */
+typedef struct {
+    int settle; /* looks left at a cover that may still come; 0: none will */
+    unsigned fkey; /* the /tmp or server file's hash when decoded */
+} np_art_t;
+int np_art_load(np_art_t *a, void *win, void *t, int first, unsigned size,
+                unsigned *px); /* t's cover (NULL: none) reduced to size x size; 1 when px was written */
+int np_art_settle(np_art_t *a, void *t); /* another look: 1 when there is a new file to load (first 0) */
 /* An episode's or a part's skip and speed buttons (the Control Center's page 2 uses them too): np_spoken_seek(fwd) seeks 30 s on / 15 s back as Now Playing's buttons do (1 when the player had a length to seek in); np_speed_step()
  * saves and applies the show's or the book's next speed (the player restarts at its place as stock's Multiple Speed handlers do), 0 when it could not be saved (the toast is shown) */
 int np_spoken_seek(int fwd);
+int np_speed_set(int mode);
 int np_speed_step(void);
-unsigned np_idle_color(void); /* the window's colour (a color_t word) after the cover's tone is looked at again */
-void np_on_dark(
-    void); /* screen off (patch/battery.c bp_light_off): pause stock's 500 ms timer and title/artist marquees */
-void np_on_wake(
-    void); /* screen on (patch/battery.c bp_light_on): refresh and resume stock's timer and marquees before paint */
-
-/* patch/idlelyrics.c */
-int idlelyrics_open_idle(
-    void); /* Now Playing's idle timer: 0 once the page is up (or already open), -1 when it could not open (nothing left of it) */
-int idlelyrics_up(void); /* 1 while the page is open */
 
 /* patch/playmore.c */
 int pm_goto(
     int artist); /* the Control Center's Go to Artist (1) / Go to Album (0) for the playing track: 1 once a page was opened or the Subsonic miss was told, 0 nothing opened */
-
-/* patch/queuepage.c */
-int queue_open(void); /* our Queue page; 0 once it is open, else the stock drawer should open */
+int pm_goto_names(const char *album, const char *artist_name,
+                  int go_artist); /* Go to Artist (1) / Album (0) for any local track by album/artist name */
 
 /* patch/bigcover.c */
 int idle_choice(
     void); /* Idle Display: 0 Off (stock's Cover mode byte off), 1 Album Cover, 2 Cassette, 3 Vinyl, 4 Lyrics, 5 VU Meter; read live */
 int idle_set(
     int choice); /* choose it, saved (the byte through stock's save, the destination atomically); the choice or -1 */
-void bc_on_dark(void); /* screen off (patch/battery.c bp_light_off): slow bigcover timer while dark */
-void bc_on_wake(void); /* screen on (patch/battery.c bp_light_on): refresh bigcover synchronously before paint */
 void idle_keep_awake(
     void); /* reset stock's screen-off countdown while Keep Screen On is enabled, the screen is lit and music is playing */
 
@@ -92,11 +85,13 @@ void idle_keep_awake(
 int tape_open(void);
 int tape_open_idle(
     void); /* 0 once the page is up (or already open), -1 when it could not open; a tap on a page it opened closes it */
-int tape_theme(void); /* the saved theme, 0 Normal (the default), 1 Chrome, 2 Metal, 3 Auto (by the track's quality) */
+int tape_theme(
+    void); /* the saved theme, 0 Normal, 1 Chrome, 2 Metal, 3 Auto (by the track's quality, the default), 4 Cover */
 int tape_theme_set(int theme); /* choose it, saved atomically; the theme or -1 */
-int tape_badge(
-    void *
-        rec); /* the sticker the playing record's quality earns (the cassette's rule, one mclGetInfo): 0 none, 1 HI-RES, 2 DSD; Now Playing's info page shows it too */
+/* Cassette sticker from a player snapshot with terminated codec name: 0 none, 1 HI-RES, 2 DSD. */
+int tape_badge(void *rec, const int *in);
+int np_resampled(const char *v, int out, char full[48],
+                 char alt[24]); /* patch/nowplaying.c: the rates of a converted track */
 int tape_lossless(const char *fmt); /* 1 for a lossless format name ("FLAC", "WAV", "DSF"...: the cassette's list) */
 
 /* patch/vinyl.c */
@@ -126,6 +121,9 @@ int ft_statx(int dirfd, const char *path, int flags, unsigned mask,
 /* patch/ipod.c */
 int ipod_open(void); /* the virtual iPod Classic, a fullscreen page with a touch click wheel */
 int books_open(void); /* patch/bkpage.c: the books in Audiobooks on the card and their parts */
+/* patch/lvbooks.c (docs/modules/lvgl.md): 0 up at the Library (key 0) or at that book, -1 not. */
+int lvbooks_open(unsigned key);
+int lvbooks_up(void);
 int books_goto(
     const char *
         path); /* the Control Center's shortcut: the Library (path 0) or the Book level of the book path is in; 0 once the page is up, -1 when it could not open */
@@ -167,7 +165,6 @@ m1plus_check_cpumem(void *arg); /* payload hook 41: disable stock's 6 s drop_cac
 /* patch/relnotes.c */
 int lockinfo_open(
     void); /* the Lock Screen's Custom Wallpaper instructions, a Release Notes page; -1 when it did not open */
-int relnotes_open(void); /* the offered release's notes, a page of their own */
 int cardsrc_open(
     void); /* Card Script > View Script: the first 16 KiB of the card's m1plus-run.sh, a Release Notes page; -1 when it did not open */
 int cardlog_open(
@@ -192,23 +189,8 @@ int update_open(void); /* Software Update, our page; -1 when it did not open */
 
 /* patch/wifipage.c */
 int wifipage_open(void); /* Settings > Wi-Fi, our page; -1 when it did not open (the stock page then opens) */
-/* The card list helpers of the Wi-Fi page, which the Bluetooth page (patch/btpage.c) uses as well. */
-enum { WP_P_NONE, WP_P_SINGLE, WP_P_TOP, WP_P_MID, WP_P_BOT }; /* the picture piece of a card row */
-void wp_put(void *row, int *y, int h,
-            int touch); /* a shown row or header at *y, then *y += h (a header is never a touch target) */
-void wp_vis(void *w, int on); /* a row child's visibility alone (it is insensitive in the asset) */
-void wp_piece(void *row, unsigned char *have, int p); /* the row's picture piece WP_P_*, set only when it changed */
-int wp_pos(int i, int n); /* the piece of the i-th of n rows of a card */
-void wp_clamp(void *sv, int content); /* the scroll offset back into range after the content shrank */
-int wf_on_scroll(
-    void *ctx,
-    void *e); /* the top fade of a page's scroll view; ctx is the page's struct, which starts with win, sv, fade */
 void wk_subst(char *out, unsigned size, const char *tpl,
               const char *name); /* tpl with its %s replaced by name (a template of the translation table) */
-int wf_name_lines(void *l0, void *l1,
-                  const char *u); /* the whole name above the cards for a title that was cut: the lines used (1 or 2) */
-void wf_name_put(void *nm[2], int lines,
-                 int *y); /* those lines' views at *y (the unused one hidden), then *y past them */
 
 /* patch/btpage.c */
 int btpage_open(void); /* Settings > Bluetooth, our page; -1 when it did not open (the stock page then opens) */
@@ -218,24 +200,18 @@ int bp_codec_set(
 
 /* patch/ndroot.c */
 int nd_root_open(void); /* the Navidrome root page; -1 when it did not open */
+int lvnd_root_open(void); /* LVGL Subsonic root page; -1 fallback */
 void nd_synced_line(char *out, unsigned size); /* "Synced 5m ago" / "Synced just now" / "Not synced yet" */
 
 /* patch/ndfolders.c */
 int nd_folders_open(void); /* the Subsonic Folders browser (the root's Folders row); -1 when it did not open */
+int lvnd_folders_open(void); /* LVGL Subsonic Folders page; -1 fallback */
 
 /* patch/ndserver.c */
 int nd_server_open(void);
 void nd_sync_now(void); /* asks first, then syncs */
 int nd_signin_open(void); /* the Sign In page on the Server URL row */
 
-/* patch/menu.c */
-void menu_custom_opened(void *win); /* the Main Menu page's switches and arrows */
-void menu_extras_opened(void *win); /* the Settings > Extras page's switches */
-void menu_sections_opened(void *win); /* the Settings > Home Screen > Sections page's rows */
-void menu_plain_paint(void *sv);
-
-/* patch/pulldown.c */
-void pulldown_page_opened(void *win); /* the Pull-down page's switches and arrows */
 /* patch/pulldown.c: our page by its window name: left alone in front, else restacked (its sub-pages closed), else open_it(); 1 when it is up */
 int pd_open_own(const char *window, int (*open_it)(void));
 /* the same for a page several routes open (the Volume page, Gain, Equalizer, Volume & Sound): only the windows it opened (the opener table) are closed before it is restacked; the windows of the route the user came
@@ -246,11 +222,11 @@ void *pd_front_window(void);
 void pd_note_opener(void *win, void *from);
 
 /* patch/volume.c */
-void volpage_opened(void *win); /* the Volume page's window is up: stock's volume handlers bound to its widgets */
 void volpage_go(
     int k); /* the Volume page's second card: row k (0 Max Volume, 1 Equalizer, 2 Volume & Sound) opens its page without a second window */
 int vol_tap_open(const char *name, int ctx); /* payload hook 33: the status bar tap's open of the volume dialog */
 int vol_key_open(void *event, int ctx); /* payload hook 46: a volume key's open of the volume dialog (the Key HUD) */
+void vol_relight(void); /* theme / accent changed (patch/palette.c): reload cached Key HUD bitmaps on next press */
 void *ly_lrc_open(const char *path, const char *mode); /* payload hook 43: the stock local .lrc reader's fopen */
 int ly_lrc_access(
     char *path,
@@ -272,7 +248,20 @@ int tidal_genres_parse(const char *path); /* payload hook 50: the Tidal Genres t
 int ne_start_playqueue(
     int idx); /* payload hook 51: stock start_playqueue (patch/neplay.c): a stale NetEase row defers its jump, else stock's trampoline */
 int nemusic_open(void); /* patch/nepage.c: the NetEase Cloud Music browse window */
+int ne_cards_open(int kind); /* patch/necompat.c: AWTK NetEase Settings (0), Quality (1) / Cache (2) pickers */
 int nemusic_active(void);
+
+/* patch/qsave.c */
+int qsave_restore(void *out); /* payload hook 51: memeory_startplayer's prologue (boot resume) */
+int qsave_poweroff(void); /* payload hook 52: save_memoryplay_info's prologue (into_poweroff) */
+int qsave_reboot(void); /* payload hook 53: device_reboot's prologue (Restart) */
+
+/* patch/btavrcp.c */
+int btavrcp_play_info(void); /* payload hook 55: sendBtHeadsetPlayInfo's prologue */
+int btavrcp_play_status(void); /* payload hook 56: sendBtHeadsetPlayStatus's prologue */
+
+/* patch/lvconfirm.c */
+int lvconfirm_init(void *dlg, void *info); /* payload hook 57: dialog_confirminfo_dialog_init's prologue */
 
 /* patch/lineout.c */
 int lo_link_show(
@@ -292,8 +281,6 @@ int disp_follow(void); /* stock's Follow Screen switch */
 int disp_follow_toggle(void);
 int disp_rotate(void); /* Screen Rotation, stock's word rotate_mode: 1 = 180 degrees */
 int disp_rotate_toggle(void);
-void disp_opened(void *win); /* the Display page's brightness card */
-void disp_refresh(void *win);
 
 /* patch/keyspower.c */
 int kp_lock(void); /* Button Lock, 0 off, else stock's mode 1 .. 3 */
@@ -317,18 +304,21 @@ int kp_swap(void); /* Swap Prev / Next, ours (SWAPKEYS_FILE): 1 on, 0 off (the d
 int kp_swap_toggle(void); /* flip it, saved atomically; the new state, or -1 when it could not be saved */
 int kp_seek_on(void); /* Hold to Seek, ours (SEEKKEYS_FILE): 1 on (the default), 0 off */
 int kp_seek_toggle(void); /* flip it, saved atomically; the new state, or -1 when it could not be saved */
+int kp_home_on(void); /* Swipe Up for Home, ours (HOMESWIPE_FILE): 1 on (the default), 0 off */
+int kp_home_toggle(void); /* flip it, saved atomically; the new state, or -1 when it could not be saved */
+void kp_home_boot(void); /* home_boot: binds the swipe's two handlers on window_manager once, after stock's */
 void kp_seek_boot(void); /* home_boot: binds the global prev/next hold-to-seek handlers on window_manager once */
 int kp_key_map(
     int key,
     int value); /* the pod_keys_site stub: an event1 key code after stock's table and the event's value; previous and next swapped while kp_swap, chosen at key down */
 
+/* payload hook 54 (patch/playlists.c, tools/pod_pins.py PLID_SITE, the pod_plid_site stub): the id of the playlist createPlayListItem makes; -1: full */
+int pl_new_id(int low, int count);
+
 /* patch/sleeptimer.c: the Sleep Timer page, stock's byte sleepflag and word sleep_time */
 int st_choice(void); /* the row to check: 0 Off, 1 .. 6 a time, -1 none of them */
 int st_set(int v);
 int st_left_text(char *buf, unsigned n); /* the Time Left value, H:MM rounded up; 0 (buf empty) while no timer runs */
-void st_opened(void *win, int page); /* the page's window is up: a refresh timer while it is in front */
-void st_front(void); /* back in front: the timer again */
-void st_gone(void); /* the window is destroyed: the timer is removed */
 
 /* patch/netservice.c: Settings > Network Services and Wi-Fi Transfer (stock's airplayflag, dlnaflag and the Wi-Fi file transfer page) */
 int ns_airplay(void);
@@ -338,9 +328,6 @@ int ns_dlna(void);
 int ns_dlna_toggle(void);
 int ns_transfer_ok(void); /* the Wi-Fi Transfer row: 1 when Wi-Fi is connected, else a toast and 0 */
 void wt_url_text(char *buf, unsigned n); /* "<ip>:8888", or "-" */
-void wt_opened(
-    void *win); /* the page's window is up: stop_player, switch_wifitransport(1), and the exits that stop it */
-void wt_front(void); /* back in front after the player: the server again */
 
 /* patch/qr.c: the QR code of the Wi-Fi Transfer page's address (version 2, level M, alphanumeric; tools/qr.py is its model) */
 #define QR_SIZE 25 /* modules per side */
@@ -354,15 +341,17 @@ int qr_make(
 int lu_auto(void);
 int lu_auto_toggle(void); /* stock's switch: the byte xor 1, then [SYSSET] AUTOSCAN; the new state */
 void lu_update_now(void); /* stock's Update Now: the scan dialog with a zero context */
-void lu_folders(void); /* stock's Choose Folders row: the card check, then the folder picker (lupick_open) */
-int lupick_open(
-    void); /* patch/lupick.c: the folder picker; 0 up, -1 would not open (stock's page is the fallback), -2 an asset that is not ours */
-void lp_scan_done(void); /* the picker's scan deque, freed once the scan's worker has returned (lu_scan_finish) */
+void lu_folders(void); /* stock's Choose Folders row: the card check, then the folder picker (lvlupick_open) */
 void lu_songs_text(char *buf, unsigned n); /* the songtable's row count with a comma; empty when the query fails */
 void lu_when_text(
     char *buf,
     unsigned n); /* the last completed scan (Today 09:41, Yesterday, Nov 14, a date); empty when none is recorded */
 int lu_scan_finish(void *win, int done); /* the hook at the scan dialog's finish branch (payload hook 34) */
+int lu_scan_path(void *label, const char *text); /* the scan dialog's folder line, in two lines (payload hook 34) */
+
+/* patch/sorttags.c: the sort tags read while the scan has a file open (payload hook 58) */
+int st_scan_info(int props, void *info, const char *path); /* stands in for the scan's toolsGetMusicInfo call */
+void st_tag_close(void *file); /* stands in for the taglib_file_free in toolsGetMusicInfo */
 
 /* patch/playset.c: Settings > Playback Settings. A getter answers the shown state, a setter 0 or -1 (refused), a toggle the new state. */
 enum {
@@ -409,8 +398,6 @@ enum {
     PS_VOL_BAL,
     PS_VOLS
 }; /* the loudness pages: stock's own handlers bound to our widgets */
-void ps_vol_opened(void *win, int which);
-void ps_vol_refresh(void *win, int which);
 int ps_bootmem(void); /* Volume Memory */
 int ps_bootmem_toggle(void);
 
@@ -438,7 +425,44 @@ void dt_field_text(int field, char *buf, int n);
 int dt_chosen(int arg);
 int dt_set(int arg);
 int dt_apply(int which); /* Set Date (0) / Set Time (1) */
-/* patch/lspage.c: the Listening Stats page loads the period it shows (page_refresh: as it opens and each time it is back in front) */
-void lspage_show(void *win);
-/* ... and its ranking page (a Most Played row's tap) shows the rankings that row's load held (open_page, once a window) */
-void lsrank_show(void *win);
+/* patch/lvstats.c: LVGL Listening Stats & Ranking page; -1 fallback */
+int lvstats_open(void);
+/* shared formatting and art helpers from patch/lspage.c */
+struct ls_rank;
+void lsp_dur(char *out, unsigned size, unsigned secs);
+void lsp_name(char *out, unsigned size, int kind, long first, int days);
+void lsp_dayname(char *out, unsigned size, long day);
+int lsp_art(void *win, const struct ls_rank *r, int k, const char *path, unsigned *out);
+
+/* patch/lvfolders.c (docs/modules/lvgl.md): folders_open's and the pins' way to the LVGL page. */
+int lvfolders_open(const char *pin); /* at the root, or walked to the pinned path; -1: not open, nothing changed */
+int lvfolders_play_pin(int shuffle); /* 1: it is in front, at the pin, and has done it */
+void lvfolders_relisted(void); /* the stock folder deque was used: the level is read again */
+/* patch/lvpods.c (docs/modules/lvgl.md). */
+int lvpods_open(unsigned show); /* at the shows, or at the show with that folder hash (a Home pin); -1: not open */
+void *lvpods_up(void); /* its window, NULL: not open */
+/* patch/lvalbums.c (docs/modules/lvgl.md): the library's Albums page. 0 once the page is up (or already open), -1 */
+int lvalbums_open(void);
+int lvplaylists_open(void); /* patch/lvplaylists.c: patch/playlists.c tries it first */
+int lvalbums_artist_open(void *artist_row, unsigned scope); /* one artist's albums; 0 up, -1 not (row is copied) */
+int lvextras_open(void); /* patch/lvextras.c: 0 up, -1 not */
+int lvartists_open(int home); /* patch/lvartists.c, artists_open's argument; 0 up, -1 not */
+/* patch/albums.c, for its LVGL form: an artist's photo file as "file://..." in url (80 bytes); whether Find Artist Photo
+ * and Pin Artist go with that artist; the cover worker's second look for its photo (1: a job set was started). */
+int albums_photo_url(void *artist_row, char *url);
+int albums_can_find(void *artist_row);
+int albums_recheck(void *albums, void *artist_row);
+int lvalbum_open(unsigned cls,
+                 void *row); /* patch/lvalbum.c: 0 up; -1 not tried; -2 did not open, the list is replaced */
+/* The same pages over a server's lists (patch/lvsrc.h): 0 up, -1 not. */
+int lvalbum_open_src(const lib_src_t *src, void *row);
+int lvalbums_open_src(const lib_src_t *src);
+int lvalbums_artist_open_src(const lib_src_t *src, void *artist_row);
+int lvartists_open_src(const lib_src_t *src);
+int lvplaylists_open_src(const lib_src_t *src);
+int lvsongs_open_src(const lib_src_t *src, int which, void *scope, const char *title);
+int lvh_player(void); /* patch/lvhost.c: LVGL Now Playing over the front LVGL page (1 opened, 0 fall back) */
+/* patch/lvcover.c (docs/modules/coverflow.md): LVGL Cover Flow (main and per-artist); -1: fall back to AWTK. */
+int lvcover_open(void);
+int lvcover_artist(void *artists, unsigned index, unsigned scope);
+void *lvcover_artist_page(void);

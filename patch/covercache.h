@@ -1,8 +1,6 @@
 /* Cover cache and album helpers shared by the pages that show album art (patch/coverflow.c, patch/albums.c).
- *
- * Copyright (c) 2026 Xin. MIT licence (see LICENSE).
  * The cache design (one JPEG per album, /mnt/mmc/.m1plus/covers/r<key>-168.jpg, an empty file marking "no
- * art") follows q2-pod's; see docs/modules/coverflow.md.
+ * art"): see docs/modules/coverflow.md.
  */
 #pragma once
 
@@ -38,16 +36,20 @@ void ar_push(ar_t *a, const unsigned char *px, unsigned step, unsigned ro, unsig
              ar_emit_t emit, void *user);
 /* The size stock's cover resize (0x5e15d8) gives a decoded w x h picture fitted inside t x t, never upscaled: 1 and the size, or 0 when stock keeps the picture as it is (it
  * is smaller than t in both ways). Stock's float arithmetic, quirks included: a picture exactly t wide (or tall) and shorter is stretched to t x t. */
-/* The whole w x h picture fitted inside size x size (never cropped, size at most AR_MAX), centred over the word bg, in out (size * size words): the longer side becomes size, the other follows, by the
- * exact area average (a longer side of exactly size is a pixel copy). 1; 0 and out untouched when the sizes are over ar_init's limits. */
-int cc_fit(const unsigned char *data, unsigned w, unsigned h, unsigned stride, const unsigned char *at, unsigned size,
-           unsigned bg, unsigned *out);
 int cc_stock_fit(unsigned w, unsigned h, unsigned t, unsigned *tw, unsigned *th);
 /* The size of the picture stock hands to that resize for a JPEG of w0 x h0 with ncomp components: whole when both sides are at most 1024 and it has three components,
  * else decoded at libjpeg's 1/d with d from the longer side (1 under 1024, 2 up to 2048, 4 up to 4096, else 8), each side rounded up. */
 void cc_stock_dims(unsigned w0, unsigned h0, unsigned ncomp, unsigned *w, unsigned *h);
 
 #ifndef CF_HOST
+#include "palette.h"
+
+/* No-cover placeholder theme state: COVER_REAL for real art, else the theme p_default was decoded in. */
+enum { COVER_REAL = 0, COVER_PLACE_DARK = 1, COVER_PLACE_LIGHT = 2 };
+
+static inline int cover_place_kind(void) { return pal_light() ? COVER_PLACE_LIGHT : COVER_PLACE_DARK; }
+static inline int cover_place_stale(int kind) { return kind != COVER_REAL && kind != cover_place_kind(); }
+
 const char *cc_str(void *rec, int field); /* a record's string field, "" if none */
 unsigned cc_album_key(void *rec); /* FNV-1a of artist then album, never 0 */
 unsigned cc_key_of(const char *artist, const char *album); /* the same key from the two names */
@@ -56,6 +58,13 @@ long cc_file_size(const char *path);
 void cc_size_text(char *buf, unsigned n,
                   unsigned bytes); /* "14.2 MB" (tenths below 10 MB, then whole MB): the Cache page's Size row */
 const char *cc_url(char *out, unsigned key); /* "file://<cache file>" (out holds 80), NULL: no art cached */
+/* One page's immutable cc_albums list. Cache the name lookup only, never a file's presence. */
+#define CC_RECENT_ALBUMS 8
+typedef struct {
+    char name[CC_RECENT_ALBUMS][64];
+    unsigned key[CC_RECENT_ALBUMS], next;
+} cc_recent_t;
+unsigned cc_page_cover(cc_recent_t *recent, void *albums, unsigned key, const char *album, char *url);
 unsigned cc_cover_key(
     void *albums, unsigned key, const char *album,
     char *
@@ -80,10 +89,15 @@ unsigned cc_cmap_key(cc_cmap_t *map, const char *album);
 void cc_cmap_free(cc_cmap_t *map);
 /* The album tag of the library's track at path (dir: of the first track under the folder path), copied to out (n bytes) by one targeted query (patch/folders.c); 0 when none. Never from a paint. */
 int fo_album_of(const char *path, int dir, char *out, unsigned n);
-/* box 0 nearest sampling, 1 the area average of the centred square, 2 the same square cut as an artist picture is (pv_square: landscape centred, portrait a third of the extra height from the top). */
+/* box 0 nearest sampling, 1 the area average of the centred square, 2 the same square cut as an artist picture is (pv_square: landscape centred, portrait a third of the extra height from the top),
+ * 3 the area average of the alpha alone, as a grey (a white glyph's coverage whatever colour Light Mode or the accent gave it). */
 int cc_decode(void *w, const char *url, int unload, unsigned size, int box, unsigned *out);
-/* cc_decode for a picture that must not be cropped: the whole picture fitted inside size x size over the word bg (cc_fit). 1 when out was written. */
-int cc_decode_fit(void *w, const char *url, int unload, unsigned size, unsigned bg, unsigned *out);
+/* Now Playing: also report non-square art. With fit > 0, return the whole picture inside fit x fit
+ * (caller frees pixels). A NULL square skips the centre crop on entry to Idle Display. */
+typedef struct {
+    unsigned *pixels, w, h;
+} cc_picture_t;
+int cc_decode_cover(void *w, const char *url, unsigned size, unsigned *square, unsigned fit, cc_picture_t *pic);
 void *cc_copy_list(void *list); /* a stock list copied into a deque of our own */
 void cc_drop_unknown_album(
     void *
@@ -120,7 +134,7 @@ int cc_name_initial(
 const char **cc_name_keys(
     unsigned n, const char *(*name)(const void *ctx, unsigned i),
     const void *
-        ctx); /* the keys of n names for cc_key_cmp, CJK characters as pinyin and kana as romaji initials; one block to free(); NULL: no names or no memory (keep the stock order) */
+        ctx); /* the keys of n names for cc_key_cmp, CJK characters as pinyin initials and kana as romaji; one block to free(); NULL: no names or no memory (keep the stock order) */
 void cc_heapsort(unsigned *v, unsigned n,
                  int (*cmp)(unsigned,
                             unsigned)); /* in place, no memory; cmp must be total (break ties by the row number) */
@@ -157,6 +171,8 @@ unsigned *cc_album_years(
     void *
         songs); /* one artist's albums' years: per row of `albums` the earliest year tag (1000..2999) among the songs of `songs` that name that album (the Year order's rule), 0 = none; heap, NULL without memory */
 void *cc_row(void *albums, const unsigned *order, unsigned i); /* display row i of the list */
+void cc_album_list(void *artist_row,
+                   unsigned scope); /* *pdeq_showlist = the albums of cc_open_album, the browsing record with them */
 void *cc_playing(void); /* the stSongInfo of the track the player is on, NULL if nothing is queued */
 
 /* The cache builder, shared by Cover Flow (its Preparing screen, and Settings > Library > Rebuild Covers) and the
@@ -206,9 +222,6 @@ int cc_build_add_file(
     const char *track, const char *dst,
     unsigned
         px); /* a transient job instead: the album's art fitted inside px x px (never upscaled; kept only when its longer side is px) into the file dst through dst.tmp, no cache file, no marker (the Pod's cover pane, docs/modules/ipod.md) */
-int cc_build_add_aspect(
-    const char *track, const char *dst, unsigned px,
-    int source); /* cc_build_add_file for a picture shown on its own (the timed cover page), from stock's cover source only (2 the embedded art, 3 the folder's; any other: 0, nothing added; the other source is never a substitute, so art that is small or unsupported makes no file): a picture whose longer side is exactly px keeps its aspect ratio (stock's resize stretches it to px x px), and stock's resize is never the fallback */
 int cc_build_start(
     void); /* 1: the worker runs. 0: nothing to build, card full (MIN_FREE_MB), or no thread: the set is freed */
 int cc_build_done(void); /* albums finished so far (advances as files appear) */

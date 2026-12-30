@@ -4,8 +4,8 @@
 
 Payload `PT_LOAD`: `0xb00000`; `$gp`: `0xa08550`. The `*_PINS` tables in `tools/` are the
 authoritative list and the build fails on a mismatch. Inspect the binary with `tools/stock.py` or
-`tools/disasm.py`. Behaviour belongs to the feature docs; hook numbers and fallbacks are in
-[payload](payload.md).
+`tools/disasm.py`. Behaviour belongs to the feature docs; hook numbers, payload functions and
+fallbacks are in [payload](payload.md).
 
 ## Hook prologues
 
@@ -41,7 +41,13 @@ Every prologue hook pins `$gp` and three words: `0x3c1c....`, `0x279c....` and `
 | 30 | `on_wm_tsdown_fun` | `0x4cd988` | `0x3c1c0054, 0x279cabc8` | `0x4cd994` |
 | 32 | Bluetooth hub row thunk | `0x4b1e68` | `0x3c1c0055, 0x279c66e8` | call site `0x4b1e88` |
 | 41 | `check_cpumem` | `0x50bee0` | `0x3c1c0050, 0x279cc670` | `0x50beec` |
-| 46 | `set_devicevolume` | `0x4d75f0` | `0x3c1c0053, 0x279c0f60` | `0x4d75fc`; callers by return address: key up `0x47e9c0`, down `0x47eb20`, slider `0x47ec8c`, connect `0x4d6630`, DLNA `0x50f5e4`, boot `0x4e6f54` |
+| 47 | `set_devicevolume` | `0x4d75f0` | `0x3c1c0053, 0x279c0f60` | `0x4d75fc`; callers by return address: key up `0x47e9c0`, down `0x47eb20`, slider `0x47ec8c`, connect `0x4d6630`, DLNA `0x50f5e4`, boot `0x4e6f54` |
+| 51 | `memeory_startplayer` | `0x4e390c` | `0x3c1c0052, 0x279c4c44` | `0x4e3918`; called by `home_page_init` at `0x536aa8` (`QSAVE_PINS`) |
+| 52 | `save_memoryplay_info` | `0x4e3770` | `0x3c1c0052, 0x279c4de0` | `0x4e377c`; called by `into_poweroff` at `0x4e7750` (`QSAVE_PINS`) |
+| 53 | `device_reboot` | `0x4e78c8` | `0x3c1c0052, 0x279c0c88` | `0x4e78d4`; Restart (`QSAVE_PINS`) |
+| 55 | `sendBtHeadsetPlayInfo` | `0x4d3774` | `0x3c1c0053, 0x279c4ddc` | `0x4d3780`; AVRCP metadata (`BTAVRCP_PINS`) |
+| 56 | `sendBtHeadsetPlayStatus` | `0x4d36f8` | `0x3c1c0053, 0x279c4e58` | `0x4d3704`; AVRCP play status (`BTAVRCP_PINS`) |
+| 57 | `dialog_confirminfo_dialog_init` | `0x4732fc` | `0x3c1c0059, 0x279c5254` | `0x473308`; confirm dialog (`CONFIRMINFO_PINS`) |
 
 Other hook sites (call-site words and two-word stubs):
 
@@ -68,6 +74,13 @@ Other hook sites (call-site words and two-word stubs):
 | 38 USB poll call | `0x4cf210` | `bal check_usb_status` `0x4ce488` in `on_wm_idle_status` (its only caller) |
 | 39 USB page request | `0x4cf55c` | `lbu v1, 0x41b1(v0)`; `beqz v1, 0x4cf5d4` in `on_wm_timer_dialogresponse` `0x4cf480`; resumes `0x4cf568` (open) or `0x4cf5d4` |
 | 34 scan dialog finish refresh | `0x47c0fc` | `bal 0x47bc14` (refresh with `done = 1`) in the dialog's timer callback `0x47c0c0`; state word `0xa08150`, stop byte `0xa0f7f8`, Auto Update byte `0xa0a1c9` ([libupdate](libupdate.md)) |
+| 34 scan commits | `0x4ea4b0`, `0x4ea5dc`; batch COMMIT `0x5f2280` | `toolsDatabaseCommit` calls and the insert path's batch COMMIT ([libupdate](libupdate.md)) |
+| 42 saved play type | `0x4e37b4` | `jalr mclGetPlayType` in `save_memoryplay_info` `0x4e3770`; the result goes to `s2` (`0x4e37bc`) and `g_memory_info[0]` (`0x4e3870`) |
+| 54 playlist id limit | `0x4ef430` (two words, asm stub `pod_plid_site`) | `createPlayListItem`'s two tests against 100 ([playlists](playlists.md#create)) |
+| Backlight calls | `0x4e7658` (on), `0x4e7688` (off) | in `screen_action` ([battery](battery.md)) |
+| `mclGetPlayMode` displays | `MODE_SITES` in `tools/pod.py` | 19 call-site words ([shuffle](shuffle.md)) |
+| 58 scan's tag read | `0x5f1d9c`, `0x5f0dcc` | `bal toolsGetMusicInfo` `0x5f0828` in `toolsInsertDbTable`; `jalr taglib_file_free` at its end (record: album `0`, artist `0x100`, album artist `0x580`) |
+| 34 scan dialog folder line | `0x47bda8` | the refresh's `jalr widget_set_text_utf8` on `label_scanfolder` (s4, set in the delay slot) ([libupdate](libupdate.md)) |
 | Display page Lock Screen row | `0x4a6708` (row handler `0x4a6670`) | resumes `0x4a66e8` or `0x4a66f4` |
 | Equalizer row | `0x4a0c70` | resumes epilogue `0x4a0ad0` |
 | Empty `scroll_view` event slot | `0x97e9c0` | data word |
@@ -113,7 +126,7 @@ hciplayer (`$gp` `0xb17950`, payload `0xe20000`): equalizer `af_info` `0x895058`
 | More sheet handlers | `0x479bdc` (Look up album), `0x4799bc` (Look up artist), `0x479f00` (Add to playlist: `player_addplayList` `0x4f0494`, then `playlist_page` `0x2f001`) | binder `0x479154`; `patch/playmore.c` replaces the album one |
 
 Pins by page: `LYRICS_PINS` (`scroll_lrc` `0x7564ec`, `lrc_time` `0x756530`, the online timer
-`0x539bec` and the lyric deque `*0xa0aa08`), `IDLE_PINS`, `TAPE_PINS`, `PLAYLIST_PINS`
+`0x539bec`, the local lyric deque `*0xa0f254` with its readers `mclGetLyricSize` `0x5d4ae4`, `mclGetLyricBuffer` `0x5d4978` and `mclGetLyricTime` `0x5d4a40`; `*0xa0aa08` is the online lyrics' deque), `IDLE_PINS`, `TAPE_PINS`, `PLAYLIST_PINS`
 (`createPlayListItem` `0x4ef370`, `getPlayListMaxId` `0x4ee84c`, `checkPlayListExist` `0x4ee870`,
 `addPlayList` `0x4ee894`, the name columns in `createPlayListItem` and `toolsInsertDbTable` `0x5f2524`, `nagvation_title` `0xa09a5c`, `navigation_status` `0xa0a144`, `*pdeq_playlist`
 `0xa08cf0`), `SHUFFLE_PINS`, `NEXTALBUM_PINS`, `TSDOWN_PINS`, `LOCKSCREEN_PINS`, `RADIO_PINS`,
@@ -124,7 +137,7 @@ Pins by page: `LYRICS_PINS` (`scroll_lrc` `0x7564ec`, `lrc_time` `0x756530`, the
 `home_page_init` -> the page builder `0x535c64` -> the icon builder `0x53598c` walks a deque of
 8-byte records `{int id; char shown; ...}` at `0xa08ce0`, six icons per slide page. Each icon's
 widget name is its decimal id, which the dispatcher `0x535780` `atoi`s; `get_homemenu_showinfo`
-`0x4da868` indexes the name table at `0x980fd0` (entries 0..17; the HiFi store, id 0, is no longer in `main_allmenu`).
+`0x4da868` indexes the name table at `0x980fd0` (entries 0..17; the HiFi store, id 0, is not in `main_allmenu`).
 
 | id | name | opens |
 |---|---|---|
@@ -139,7 +152,6 @@ widget name is its decimal id, which the dispatcher `0x535780` `atoi`s; `get_hom
 | 14 | `playlist` | `playlist_page` |
 | 15 | `cdripper` | `cdripper_page` (sets GPIO `PA11`; needs the CD drive) |
 | 16 / 17 | `playset` / `sysset` | `playset/playset_page` / `systemset/sysset_page` |
-| 42 saved play type | `0x4e37b4` | `jalr mclGetPlayType` in `save_memoryplay_info` `0x4e3770`; the result goes to `s2` (`0x4e37bc`) and `g_memory_info[0]` (`0x4e3870`) |
 
 - `reset_homemenu_index(0)` `0x4d89f4` pushes every id of `main_allmenu` (`0x981118`, `1..17`).
 - `reset_homemenu_index(non-zero)` loads `[MAIN] HOMEMENU`; if `change_lanflag` is set it moves ids
@@ -174,7 +186,7 @@ copy function `0x5dddbc` duplicates every string at `+0x04..+0x2c`, so `deque_as
 | an artist / composer row | tap branch `0x537904` -> `album_page` | |
 | a composer's albums | `loadAlbumList(0xf005, row)` -> `0xff02` -> `getAlbumByComposer` `0x4ebb54` | tracks: `loadAlbumdetailList(0xff02, row)` `0x4ef238` -> `0xff14`, `getMusicByAlbumAndComposer` `0x4ed914` |
 | Add button of `allmusic_page` | `0x529cc8`: `dialog/batchadd_dialog`, then `playlist_page` | `batch_add_file` takes the generic path for rows of type 8 |
-| the playlist table | `playlist` in `/mnt/data/database.db`, `songtable` columns | header: `id <= 100`, type 4, `cd_num` = its id; song: `id > 100`, `cd_num` = header id |
+| the playlist table | `playlist` in `/mnt/data/database.db`, `songtable` columns | header: `cd_num` = its own id, type 4 (stock asks for `id <= 100`, `tools/plrows.py`); song: `cd_num` = the header's id, `id > 100` |
 | stock import | `importPlayList` `0x4efa5c`, reads only `/mnt/mmc/_explaylist_data` | `toolsGetDirectoryM3u8` `0x5ed5e0` |
 | libjpeg | decoder `0x5dfcc4`, encoder `0x5e1008`, `error_exit` `0x5de7d0` | `JPEG_PINS`; `toolsGetExternCover` refuses JPEG above 1,048,576 pixels |
 | cover extraction | `taglib_album_picture` `(track, dst, 0x100000, 0x604200)`: 2 JPEG, 1 PNG, 0 none | `COVER_PINS`; loaders `0x5e12a8` (JPEG), `0x5e0c5c` (PNG), resize `0x5e15d8`, quality 90 |
@@ -187,8 +199,8 @@ playlist's id, `classinfo[8]` = 1 for an artist's All songs row, the artist or c
 
 The Memory Playback record `g_memory_info` (`0xa11268`, `0xd94` bytes) is saved by
 `save_memoryplay_info` `0x4e3770`. The boot resume `memeory_startplayer` `0x4e390c` re-runs the
-saved class's query and matches name and path; no match resumes nothing. The payload only avoids
-it: `so_play_own` queues as class `0xf001` ([artists](artists.md)).
+saved class's query and matches name and path; no match resumes nothing. Hook 51 restores the persisted
+queue first ([queue restore](queue-restore.md)); `so_play_own` queues as class `0xf001` ([artists](artists.md)).
 
 ## Deleting by class
 
@@ -252,7 +264,7 @@ jump tables `0x74fda0` (`0xf003..0xf00b`) and `0x74fdc4` (`0xff01..0xff14`); any
 
 | Name | Address | Use |
 |---|---|---|
-| `seek_time(sec)` | `0x4e0db0` | q2-pod's `player_seek_time` |
+| `seek_time(sec)` | `0x4e0db0` | adds the record's CUE start |
 | `reset_poweroptions_timer(standby, auto_off, screen)` | `0x4d816c` | a non-zero argument restarts that countdown; the download page timer calls `(1, 1, 0)` |
 | `mclSetSeek(sec)` | `0x5d50a0` | sends `{mcl-seek\%d}` (absolute s, CUE start included); no wait, no resume; -1 when hciplayer is not connected |
 | `mclSetPlaySpeed(mode)` | `0x5d51e0` | `{mcl-playspeed\%d}` string `0x75adbc` |
@@ -329,7 +341,7 @@ prologues pinned in `PINYIN_PINS`.
 
 ## Wi-Fi and Bluetooth together
 
-`tools/coex.py` `EDITS`, `PINS`; [overlays](overlays.md).
+`tools/coex.py` `EDITS`, `PINS`; [bluetooth](bluetooth.md).
 
 | Name | Address | Use |
 |---|---|---|

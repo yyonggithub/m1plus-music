@@ -35,7 +35,7 @@ class Side:
         font = font or self.font
         while font.width(text, px) > room and len(text) > 1: text = text[:-2] + '…' if text.endswith('…') else text[:-1] + '…'
         return text
-    def img(self, n): return Image.open(os.path.join(self.d, n + '.png')).convert('RGBA')
+    def img(self, n): return Image.open(os.path.join(M.PNG if n in M.PREVIEW_ONLY else self.d, n + '.png')).convert('RGBA')
     def text(self, im, x, y_mid, s, px, rgb=WHITE, anchor='l', font=None):
         font = font or self.font
         w = font.width(s, px)
@@ -70,7 +70,7 @@ def status_bar(s, im, y0=0, bg=(0, 0, 0), vol='50', pct='86%'):
     im.alpha_composite(s.img('bar_btcon'), (173, y0 + 5)); im.alpha_composite(s.img('bar_wifi3'), (224, y0 + 7))
     s.text(im, 292, y0 + BAR / 2, pct, 16, anchor='r'); im.alpha_composite(s.img('bar_power'), (296, y0 + 8))
 
-def asset_bar(s, bar, im, y0=0, vol='100', clock='12:59 PM', lo=False, eq=False, sleep=False):
+def asset_bar(s, bar, im, y0=0, vol='100', clock='12:59 PM', lo=False, eq=False, sleep=False, shuf=False):
     """A status bar drawn from its asset widgets (the system_bar window or the pull-down's view_sysbar): the left group
     stacked from its children_layout, the clock centred in its box, the right group right-aligned to its view's edge, the
     battery outline over its fill; the bar's own bg_color (black when it has none). Same images, fonts and offsets as the
@@ -80,12 +80,12 @@ def asset_bar(s, bar, im, y0=0, vol='100', clock='12:59 PM', lo=False, eq=False,
     ImageDraw.Draw(im).rectangle((0, y0, W - 1, y0 + BAR - 1), fill=tuple(int(bg[i:i + 2], 16) for i in (0, 2, 4)))
     def group(view, right):
         m = re.search(r'x=(\d+)', view.get('children_layout') or ''); sp = int(re.search(r's=(\d+)', view.get('children_layout')).group(1))
-        kids = [c for c in view.children if c.name not in ('img_synclink', 'pod_shot', 'pod_pct', 'pod_pct_dd', 'pod_sync', '' if sleep else 'pod_sleep', 'img_digital' if eq else 'pod_eq', 'pod_lo' if not lo else 'label_volume')]      # SyncLink is only drawn while connected; the Screenshot camera while it counts down, the Battery Percentage when it is on (preview.shot_bars), the sync icon while a build runs, the sleep icon while a Sleep Timer runs
+        kids = [c for c in view.children if c.name not in ('img_synclink', 'pod_shot', 'pod_pct', 'pod_pct_dd', 'pod_sync', '' if shuf else 'pod_shuf', '' if sleep else 'pod_sleep', 'img_digital' if eq else 'pod_eq', 'pod_lo' if not lo else 'label_volume')]      # SyncLink is only drawn while connected; the Screenshot camera while it counts down, the Battery Percentage when it is on (preview.shot_bars), the sync icon while a build runs, the shuffle icon while Shuffle is on, the sleep icon while a Sleep Timer runs
         total = sum(c.w for c in kids) + sp * (len(kids) - 1)
         x = view.x + view.w - total if right else view.x + int(m.group(1)) if m else view.x
         for c in kids:
             if c.type == 'image':
-                name = {'pod_lo': 'pod_bar_lo', 'pod_sleep': 'pod_bar_sleep', 'img_playstate': 'bar_play', 'img_volume': 'bar_vol3', 'img_digital': 'bar_digital', 'img_btclass': 'bar_btcon', 'img_wifi': 'bar_wifi3'}[c.name]
+                name = {'pod_lo': 'pod_bar_lo', 'pod_shuf': 'pod_bar_shuf', 'pod_sleep': 'pod_bar_sleep', 'img_playstate': 'bar_play', 'img_volume': 'bar_vol3', 'img_digital': 'bar_digital', 'img_btclass': 'bar_btcon', 'img_wifi': 'bar_wifi3'}[c.name]
                 ic = s.img(name); im.alpha_composite(ic, (x + (c.w - ic.width) // 2 if c.get('draw_type') in ('icon', 'center') else x, y0 + (BAR - ic.height) // 2))
             elif c.name == 'pod_eq':   # the EQ mark (patch/lineout.c lo_eq): shown while the Equalizer is on, the digital-out glyph hidden
                 s.text(im, x + c.w / 2, y0 + BAR / 2, c.get('text'), int(c.get('style:normal:font_size')), anchor='m')
@@ -258,7 +258,7 @@ def offsets():
     return cdefs.defines(os.path.join(M.ROOT, 'patch', 'offsets.inc'))
 
 def fav_star(s, im, x, title, px, box_y, box_h):
-    """A favourite's star (patch/favset.c fs_star_after): sg_star tinted FS_STAR_RGB, FS_STAR_GAP after the drawn title (x its left edge), centred FS_STAR_DY px from the middle of the title's box."""
+    """A favourite's star (patch/favset.h): sg_star tinted FS_STAR_RGB, FS_STAR_GAP after the drawn title (x its left edge), centred FS_STAR_DY px from the middle of the title's box."""
     o = offsets(); g = s.img('sg_star')
     star = Image.new('RGBA', g.size, (0x8E, 0x8E, 0x93, 0)); star.putalpha(g.getchannel('A'))
     im.alpha_composite(star, (int(x + s.font.width(title, px) + o['FS_STAR_GAP']), box_y + box_h // 2 - o['FS_STAR'] // 2 + o['FS_STAR_DY']))
@@ -319,7 +319,7 @@ def albums_big_title(s, im, scroll, text='Albums'):
     if y + t.height > 50: im.paste(t.crop((0, max(0, 50 - y), t.width, t.height)), (0, max(50, y)))
 
 def albums_card(s, list_mode=False, current=1, pressed=None, scoped=False, rev=False, cols=2):
-    """The Albums page with the "..." card open (patch/viewsort.c): the scrim's dim, the card fitted to the language as vs_fit does, its own glass (vs_glass7, the six-row vs_glass6 on one
+    """The Albums page with the "..." card open: the scrim's dim, the card fitted to the language as vs_fit does, its own glass (vs_glass7, the six-row vs_glass6 on one
     artist's page) stretched as patch3_x does, the Search Albums row (glyph, no tick), a hairline, the View group (Grid, List with their glyphs; a tick on the current view), one hairline, then the Sort group (Title, Artist, Recently Added, Year;
     a tick on `current` and its direction line under the label, `rev`: Z-A / Oldest First). `scoped`: one artist's page, no Artist row, `current` the sort row's number among Title,
     Recently Added, Year (0..2). `pressed`: the row's position from the top. `cols`: the grid's size, shown under the ticked Grid row ("N Columns")."""
@@ -334,7 +334,7 @@ def albums_card(s, list_mode=False, current=1, pressed=None, scoped=False, rev=F
     return view_card(s, im, rows, 'vs_glass6' if scoped else 'vs_glass7', (1, 3), pressed)
 
 def view_card(s, im, rows, glass_name, hairs, pressed=None):
-    """The shared "..." card (patch/viewsort.c) drawn on im: rows = [(key, glyph or None, ticked, direction line or None)] from the top, fitted to the language as vs_fit does, in the glass
+    """The shared "..." card drawn on im: rows = [(key, glyph or None, ticked, direction line or None)] from the top, fitted to the language as vs_fit does, in the glass
     `glass_name` (its height must be the rows' height), a hairline at the top of each row number in `hairs`."""
     import preview_songs as PS
     o = offsets()
@@ -397,7 +397,7 @@ def albums_grid(s, scroll=0, artist=False, cols=2):
         while s.font.width(text, px) > cover and len(text) > 1:      # the ellipsis cut, as al_fit
             text = text[:-2] + '…' if text.endswith('…') else text[:-1] + '…'
         return text
-    block = o['AL_PILLS_END'] if artist else o['SG_TITLE_H']
+    block = o['AL_PILLS_END'] - (0 if wall else rgap - o['LIST_ART_Y']) if artist else o['SG_TITLE_H']
     for a, (title, artist_line, rgb) in enumerate(ARTIST_ALBUMS if artist else ALBUMS * (3 if wall else 2)):
         x, top = m + (a % cols) * (cover + gap), 50 + block + rgap + (a // cols) * pitch - scroll
         if top >= H_ or top + cell <= 50: continue
@@ -436,7 +436,7 @@ def playlists_grid(s, menu=False, pressed=3, list_mode=False, row_pressed=1, sel
     """ui/m1plus_playlists.bin as patch/playlists.c paints it: the Albums grid's cells (a mosaic cover, the playlist's name in 18 px, "N tracks" in
     15 px #AAAAAA) under a navbar with the "..." button; menu=True: the popup card open (row `pressed` held down) under the button. select: the set of marked
     playlists (indexes into PLAYLISTS) in select mode (the menu's Delete Playlists): the glass x, "N Selected", Select All, a mark on every cell or row (the list's rows
-    and texts 30 px to the right), the bar with the Delete pill. The navbar is list-plus | "..." | Now Playing; menu=True (or 'more') opens the shared view-sort card (patch/viewsort.c) of the "...": Grid, List,
+    and texts 30 px to the right), the bar with the Delete pill. The navbar is list-plus | "..." | Now Playing; menu=True (or 'more') opens the shared view-sort card of the "...": Grid, List,
     Name; menu='actions' the list-plus button's: New Playlist, Import, Export, Delete Playlists (`pressed`: the row held down, from the top). order: the page's order, the firmware's default 'az' (Name A-Z) or 'za'; the card ticks Name with its direction line.
     have / partial / dirty (the picker): right-side checkboxes (selected / partial minus / unselect) on rows >= 1; dirty switches Back to × and shows ✓ (ah_nav_done)."""
     pls = sorted(PLAYLISTS, key=lambda p: p[0].casefold(), reverse=order == 'za')
@@ -546,7 +546,7 @@ def albums_list(s, pressed=1, scroll=0, artist=False):
     im = Image.new('RGBA', (W, H_), (0, 0, 0, 255)); d = ImageDraw.Draw(im); albums_big_title(s, im, scroll, ARTIST_NAME if artist else 'Albums')
     if artist: albums_artist_pills(s, im)
     rh = o['LIST_ROW_H']
-    top = 50 + (o['AL_PILLS_END'] + o['GRID_ROW_GAP'] if artist else o['SG_TITLE_H'])
+    top = 50 + (o['AL_PILLS_END'] if artist else o['SG_TITLE_H'])
     def cut(text, px):
         while s.font.width(text, px) > o['LIST_TEXT_W'] and len(text) > 1:      # the ellipsis cut, as al_fit
             text = text[:-2] + '…' if text.endswith('…') else text[:-1] + '…'
