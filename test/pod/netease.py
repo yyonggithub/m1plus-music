@@ -11365,8 +11365,16 @@ def view_sort_tests(ctx):
                           ('al', {}, ('My Music', 'Albums')), ('daily', {}, ('Recommendations', 'Daily Recommendations'))):
         m = open_page(cfg)
         enter(m, *nav); load(m)
-        expect(vis(m, 'btn_more') == (1, 1) and m.props.get((m.widgets['label_title'], 'w')) == O['NAV_VIEW_X'] - O['NAV_TITLE_X'] == 156,
-               f'{kind}: an applicable list keeps "..." and the 156 px small title room')
+        if kind == 'pl':
+            expect(vis(m, 'btn_more') == (1, 1) and vis(m, 'btn_listplus') == (1, 1)
+                   and m.props.get((m.widgets['btn_more'], 'style:normal:icon')) == 'pod_nav_moremid'
+                   and m.props.get((m.widgets['label_title'], 'w')) == O['NAV_CF_X'] - O['NAV_TITLE_X'] == 110,
+                   'Created Playlists shows list-plus, the middle "..." piece and the 110 px title room ending at x168')
+        else:
+            expect(vis(m, 'btn_more') == (1, 1) and vis(m, 'btn_listplus') == (0, 0)
+                   and m.props.get((m.widgets['btn_more'], 'style:normal:icon')) == 'pod_nav_more'
+                   and m.props.get((m.widgets['label_title'], 'w')) == O['NAV_VIEW_X'] - O['NAV_TITLE_X'] == 156,
+                   f'{kind}: an applicable list keeps "..." and the 156 px small title room')
     m = open_page({})
     m.traps[PSYMS['keyboard_open']] = 'kb'; m.handlers[PSYMS['keyboard_open']] = 'kb_trap'; m.trap_log = []
     page_tap(m, text_y(m, 'Search'))
@@ -12513,6 +12521,691 @@ def selection_tests(ctx):
            'a successful edit invalidates the Created and Recommended playlist list caches')
 
 
+def playlist_manage_tests(ctx):
+    """NetEase playlist list actions, New Playlist, picker row and Manage mode (patch/nepage.c): list-plus card, keyboard/privacy create, picker auto-add, marks/delete/uncollect and guards."""
+    expect = ctx.expect
+    SG_TOP, ROW, MARK, MARK_X, SEL_COL = (O[k] for k in ('SG_TOP', 'LIST_ROW_H', 'SG_MARK', 'SG_MARK_X', 'SG_SEL_COL'))
+    NAVT, CFX, SELALLX = O['NAV_TITLE_X'], O['NAV_CF_X'], O['SG_SELALL_X']
+    COVER, MARGIN = O['GRID_COVER'], O['GRID_MARGIN']
+    COL_PITCH = O['GRID_COVER'] + O['GRID_GAP']
+    GRID_ORIGIN = O['SG_TITLE_H'] + O['GRID_ROW_GAP']
+
+    def pl(i, name, owned=True, special=0):
+        return {'id': i, 'name': name, 'userId': 42 if owned else 7, 'subscribed': not owned,
+                'specialType': special, 'trackCount': 3, 'picUrl': f'https://p1.music.126.net/mp{i}'}
+
+    def song(i, name=None):
+        return {'id': 6000 + i, 'name': name or f'Song {i}', 'ar': [{'name': 'Artist'}],
+                'al': {'name': 'Album', 'picUrl': f'https://p1.music.126.net/ms{i}'}, 'dt': 1000, 'fee': 0}
+
+    def make_route(cfg):
+        base = _page_route(cfg.get('state', {}))
+        cfg.setdefault('created', [pl(9, 'Liked', special=5), pl(1, 'Created A'), pl(2, 'Created B')])
+        cfg.setdefault('subscribed', [pl(10, 'Sub A', owned=False), pl(11, 'Sub B', owned=False)])
+
+        def ans(req):
+            url, form = req['url'], form_dict(req)
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+            if url.endswith('/api/song/enhance/player/url/v1'):
+                return _url_answer(_url_ids(req))
+            if url.endswith('/api/user/playlist'):
+                cfg['list_reqs'] = cfg.get('list_reqs', 0) + 1
+                if cfg.get('list_fail'):
+                    return {'rc': 0, 'code': 500, 'body': b''}
+                return _body({'code': 200, 'playlist': list(cfg['created']) + list(cfg['subscribed']),
+                              'more': False, 'hasMore': False})
+            if url.endswith('/api/playlist/create'):
+                cfg.setdefault('create_reqs', []).append(form)
+                if cfg.get('create_fail'):
+                    return {'rc': 0, 'code': 500, 'body': b''}
+                nid = str(cfg.get('new_id', 555))
+                name = form.get('name', '')
+                new = pl(int(nid), name)
+                at = 1 if cfg['created'] and cfg['created'][0].get('specialType') == 5 else 0
+                cfg['created'].insert(at, new)
+                cfg['new_name'] = name
+                return _body({'code': 200, 'id': int(nid)})
+            if '/api/playlist/delete/' in url:
+                pid = (q.get('pid') or [''])[0]
+                cfg.setdefault('delete_reqs', []).append({'url': url, 'pid': pid, 'form': form, 'body': req['body']})
+                if pid in cfg.get('delete_fail_ids', []):
+                    return {'rc': 0, 'code': 500, 'body': b''}
+                cfg['created'] = [r for r in cfg['created'] if str(r['id']) != pid]
+                return _body({'code': 200})
+            if url.endswith('/api/playlist/unsubscribe'):
+                pid = str(form.get('id', ''))
+                cfg.setdefault('unsub_reqs', []).append(form)
+                if pid in cfg.get('unsub_fail_ids', []):
+                    return {'rc': 0, 'code': 500, 'body': b''}
+                cfg['subscribed'] = [r for r in cfg['subscribed'] if str(r['id']) != pid]
+                return _body({'code': 200})
+            if url.endswith('/api/playlist/order/update'):
+                cfg['order_reqs'] = cfg.get('order_reqs', 0) + 1
+                return _body({'code': 200})
+            if url.endswith('/api/playlist/manipulate/tracks'):
+                cfg.setdefault('edit_reqs', []).append(form)
+                if cfg.get('add_fail'):
+                    return {'rc': 0, 'code': 500, 'body': b''}
+                return _body({'code': 200})
+            if url.endswith('/api/v6/playlist/detail'):
+                pid = str(form.get('id', ''))
+                cfg.setdefault('detail_reqs', []).append(pid)
+                if pid in cfg.get('detail_fail_ids', []) or (cfg.get('detail_fail_new') and pid == str(cfg.get('new_id', 555))):
+                    return {'rc': 0, 'code': 500, 'body': b''}
+                if pid == str(cfg.get('new_id', 555)):
+                    return _body({'code': 200, 'playlist': {'name': cfg.get('new_name', ''), 'trackCount': 0, 'trackIds': [],
+                                                            'tracks': [], 'privileges': [], 'creator': {'userId': 42},
+                                                            'subscribed': False}})
+                return _body({'code': 200, 'playlist': {'name': 'PL', 'trackCount': 0, 'trackIds': [], 'tracks': []}})
+            if url.endswith('/api/v3/discovery/recommend/songs') and 'daily' in cfg:
+                return _body({'code': 200, 'data': {'dailySongs': cfg['daily']}})
+            return base(req)
+        return ans
+
+    def open_page(cfg):
+        m = page_m([make_route(cfg)], logged=True)
+        m.strings['msg_newplaylists'] = 'Enter a playlist name'
+        m.images['unselect'] = (MARK, MARK, struct.pack('<I', 0xff111111) * MARK * MARK)
+        m.images['selected'] = (MARK, MARK, struct.pack('<I', 0xff2222ee) * MARK * MARK)
+        assert page_open(m) == 0
+        expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the page account request runs')
+        page_tick(m)
+        _drain_likes(m)
+        return m
+
+    def step(m, want=1):
+        r = m.call(PSYMS['ne_api_step'], count=200_000_000)
+        if want is not None:
+            expect(r == want, f'the worker step returns {want} ({r})')
+        page_tick(m)
+
+    def open_list(cfg, which):
+        m = open_page(cfg)
+        page_tap(m, text_y(m, 'My Music'))
+        page_tap(m, text_y(m, which))
+        step(m)
+        return m
+
+    def open_daily(cfg):
+        m = open_page(cfg)
+        page_tap(m, text_y(m, 'Recommendations'))
+        page_tap(m, text_y(m, 'Daily Recommendations'))
+        step(m)
+        return m
+
+    def trap_kb(m):
+        m.traps[PSYMS['keyboard_open']] = 'kb'
+        m.handlers[PSYMS['keyboard_open']] = 'kb_trap'
+        m.trap_log = []
+
+    def last_kb(m):
+        return next(t for t in reversed(m.trap_log) if t[0] == 'kb')
+
+    def set_view(m, v):
+        if not vis(m, 'vs_card')[0]:
+            page_click(m, 'btn_more')
+        page_click(m, f'vs_item{v}')
+        if vis(m, 'vs_card')[0]:
+            page_click(m, 'vs_scrim')
+
+    def enter_manage(m, created=True):
+        if not vis(m, 'vs_card')[0]:
+            page_click(m, 'btn_listplus')
+        page_click(m, 'vs_item9' if created else 'vs_item8')
+
+    def confirms(m):
+        return [c[1] for c in m.calls if c[0] == 'confirm']
+
+    def mark_blits(m, off=0):
+        _, _, blits, fills = page_paint(m, off)
+        return [b for b in blits if b[2][2:] == (MARK, MARK)], fills
+
+    # 1. list-plus button and the list action card on Created and Subscribed; local-only actions never appear
+    cfg = {}
+    m = open_list(cfg, 'Created Playlists')
+    expect(vis(m, 'btn_listplus') == (1, 1) and vis(m, 'btn_more') == (1, 1)
+           and m.props.get((m.widgets['btn_more'], 'style:normal:icon')) == 'pod_nav_moremid'
+           and m.props.get((m.widgets['btn_more'], 'style:pressed:icon')) == 'pod_nav_moremid_down'
+           and m.props.get((m.widgets['label_title'], 'w')) == CFX - NAVT == 110,
+           'Created Playlists shows list-plus, switches ... to the middle capsule piece and shortens the small title to x168')
+    page_click(m, 'btn_listplus')
+    labels = [m.wtext.get(m.widgets[f'vs_label{i}']) for i in range(10)]
+    expect(vis(m, 'vs_card') == (1, 1) and labels[8:] == ['New Playlist', 'Manage Playlists']
+           and m.props.get((m.widgets['vs_glyph8'], 'image')) == 'pod_ic_vsnew'
+           and m.props.get((m.widgets['vs_glyph9'], 'image')) == 'pod_ic_vsmanage'
+           and [vis(m, f'vs_item{i}') for i in (8, 9)] == [(1, 1)] * 2
+           and all(vis(m, f'vs_item{i}') == (0, 0) for i in range(8))
+           and all(x not in labels for x in ('Import', 'Export', 'Delete Playlists')),
+           f'the Created list-plus card offers New Playlist and Manage Playlists only ({labels})')
+    page_click(m, 'btn_more')
+    expect(vis(m, 'vs_card') == (1, 1) and m.wtext.get(m.widgets['vs_label0']) == 'Default'
+           and all(vis(m, f'vs_item{i}') == (0, 0) for i in (8, 9)),
+           '... switches the action card to the View & Sort card')
+    page_click(m, 'btn_listplus')
+    labels = [m.wtext.get(m.widgets[f'vs_label{i}']) for i in range(10)]
+    expect(vis(m, 'vs_card') == (1, 1) and labels[8:] == ['New Playlist', 'Manage Playlists'],
+           'list-plus switches back to the list actions card')
+    page_click(m, 'btn_return')
+    expect(vis(m, 'vs_card') == (0, 0) and 'Created A' in paint_text(m), 'Back closes the action card and stays on the list')
+
+    cfg = {}
+    m = open_list(cfg, 'Subscribed Playlists')
+    expect(vis(m, 'btn_listplus') == (1, 1) and vis(m, 'btn_more') == (1, 1)
+           and m.props.get((m.widgets['btn_more'], 'style:normal:icon')) == 'pod_nav_moremid'
+           and m.props.get((m.widgets['label_title'], 'w')) == CFX - NAVT == 110,
+           'Subscribed Playlists shows list-plus and uses the middle capsule piece')
+    page_click(m, 'btn_listplus')
+    labels = [m.wtext.get(m.widgets[f'vs_label{i}']) for i in range(10)]
+    expect(vis(m, 'vs_card') == (1, 1) and labels[8] == 'Manage Playlists'
+           and m.props.get((m.widgets['vs_glyph8'], 'image')) == 'pod_ic_vsmanage'
+           and vis(m, 'vs_item8') == (1, 1) and vis(m, 'vs_item9') == (0, 0)
+           and all(vis(m, f'vs_item{i}') == (0, 0) for i in range(8))
+           and all(x not in labels for x in ('New Playlist', 'Import', 'Export', 'Delete Playlists')),
+           f'the Subscribed list-plus card offers Manage Playlists only ({labels})')
+
+    # 2. New Playlist: keyboard, validation, privacy card highlight, create form/csrf, success opens the new detail page
+    cfg = {}
+    m = open_list(cfg, 'Created Playlists')
+    cache_before = [p for p in _list_files(m) if 'kind=10;' in _list_cache_info(m, p)['key']]
+    expect(cache_before, 'Created Playlists keeps its list cache before creating')
+    search_key = 'kind=24;scope=17;id=search-playlists-deadbeef;area=-1;type=-1;init=-1'
+    _st = _list_write(m, [{'kind': NE_ROW_PLAYLIST, 'id': '77', 'title': 'Old Search'}])
+    expect(_list_save(m, search_key, _st) == 0 and _list_file(search_key) in m.fs,
+           'a cached Search Playlists result is planted before creating')
+    m.listing[NE_LIST_DIR] = [(p.rsplit('/', 1)[1], 8) for p in m.fs if p.startswith(NE_LIST_DIR + '/')]
+    trap_kb(m)
+    page_click(m, 'btn_listplus')
+    page_click(m, 'vs_item8')
+    kb = last_kb(m)
+    expect(m.read_cstr(kb[1]) == 'New Playlist' and m.read_cstr(kb[2]) == 'Enter a playlist name'
+           and vis(m, 'vs_card') == (0, 0),
+           f'New Playlist opens keyboard_open(New Playlist, Enter a playlist name) ({m.read_cstr(kb[1])!r}, {m.read_cstr(kb[2])!r})')
+    bad_names = ('', '   ', 'bad\x01name', 'x' * 64)
+    for i, bad in enumerate(bad_names):
+        if i:
+            page_click(m, 'btn_listplus')
+            page_click(m, 'vs_item8')
+            kb = last_kb(m)
+        m.call(kb[4], a0=m.cstr(bad), count=80_000_000)
+        expect(vis(m, 'vs_card') == (0, 0) and not cfg.get('create_reqs'),
+               f'an invalid playlist name {bad!r} does not post or open the privacy card')
+    page_click(m, 'btn_listplus')
+    page_click(m, 'vs_item8')
+    kb = last_kb(m)
+    m.call(kb[4], a0=m.cstr('  Road Trip  '), count=80_000_000)
+    expect(vis(m, 'vs_card') == (1, 1) and m.wtext.get(m.widgets['vs_label0']) == 'Public'
+           and m.wtext.get(m.widgets['vs_label1']) == 'Private'
+           and m.props.get((m.widgets['vs_tick0'], 'visible')) == 1
+           and m.props.get((m.widgets['vs_tick1'], 'visible')) == 0
+           and not cfg.get('create_reqs'),
+           'Done opens the Public/Private card with Public ticked and posts nothing yet')
+    page_click(m, 'vs_item1')
+    expect(vis(m, 'vs_card') == (0, 0) and m.call(PSYMS['ne_api_step'], count=200_000_000) == 1,
+           'choosing Private queues the create request')
+    req = (cfg.get('create_reqs') or [{}])[-1]
+    expect(req.get('name') == 'Road Trip' and req.get('privacy') == '10' and req.get('csrf_token') == 'csrf'
+           and req.get('type') == 'NORMAL' and req.get('subType') == 'NORMAL',
+           f'create posts the trimmed name, privacy=10 and csrf ({req})')
+    page_tick(m)
+    expect(cfg.get('detail_reqs') == ['555'] or m.call(PSYMS['ne_api_step'], count=200_000_000) == 1,
+           'create success opens the new playlist detail page and requests it')
+    if cfg.get('detail_reqs') != ['555']:
+        expect(cfg.get('detail_reqs') == ['555'], f'detail requested for the new id ({cfg.get("detail_reqs")})')
+    page_tick(m)
+    expect(m.wtext.get(m.widgets['label_title']) == 'Road Trip' and m.wtext.get(m.widgets['nemusic_title']) == 'Road Trip'
+           and m.wtext.get(m.widgets['label_status']) == 'No Results' and vis(m, 'label_status')[0] == 1
+           and len(cfg.get('create_reqs', [])) == 1,
+           'the new empty playlist page shows its title and No Results')
+    expect(not any(os.path.exists(p) for p in cache_before) and _list_file(search_key) not in m.fs,
+           'create success invalidates the Created Playlists and Search Playlists caches (refreshed when returning)')
+    page_click(m, 'btn_return')
+    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'returning refreshes the Created Playlists list')
+    page_tick(m)
+    expect('Road Trip' in paint_text(m) and 'Liked' in paint_text(m),
+           f'the refreshed Created Playlists shows the new playlist ({paint_text(m)})')
+
+    # create failure toasts Try Again and stays on the list
+    cfg = {'create_fail': True}
+    m = open_list(cfg, 'Created Playlists')
+    trap_kb(m); page_click(m, 'btn_listplus'); page_click(m, 'vs_item8'); kb = last_kb(m)
+    m.call(kb[4], a0=m.cstr('Broken'), count=80_000_000)
+    page_click(m, 'vs_item0')
+    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the failing create request runs')
+    page_tick(m)
+    expect('Try Again' in toasts(m) and not cfg.get('detail_reqs') and 'Created A' in paint_text(m)
+           and m.wtext.get(m.widgets['label_title']) == 'Created Playlists',
+           f'a failed create toasts Try Again and stays on the Created list ({toasts(m)})')
+
+    # 3. picker synthetic New Playlist row, create then auto-add in 32-batches, success closes the picker
+    cfg = {'daily': [song(i, f'Song {i}') for i in range(1, 41)]}
+    m = open_daily(cfg)
+    page_click(m, 'btn_more')
+    page_click(m, 'vs_item6')   # Select
+    page_click(m, 'btn_selall')
+    expect(m.wtext.get(m.widgets['label_title']) == '40 Selected', 'all 40 songs marked before Add to Playlist')
+    page_click(m, 'ne_pladd')
+    step(m, want=1)
+    texts = paint_text(m)
+    expect(m.wtext.get(m.widgets['label_title']) == 'Add to Playlist'
+           and vis(m, 'btn_more') == (0, 0) and vis(m, 'btn_listplus') == (0, 0)
+           and 'New Playlist' in texts and 'Created A' in texts and 'Created B' in texts
+           and texts.index('New Playlist') < texts.index('Created A') < texts.index('Created B')
+           and 'Liked' not in texts and 'Sub A' not in texts,
+           f'the picker lists the synthetic New Playlist row first and no list buttons ({texts})')
+    expect(not any('kind=10;' in _list_cache_info(m, p)['key'] for p in _list_files(m)),
+           'the picker does not cache its synthetic New Playlist row or its list')
+    trap_kb(m)
+    page_tap(m, text_y(m, 'New Playlist'))
+    kb = last_kb(m)
+    expect(m.read_cstr(kb[1]) == 'New Playlist' and m.read_cstr(kb[2]) == 'Enter a playlist name',
+           'tapping the picker New Playlist row opens the same keyboard')
+    m.call(kb[4], a0=m.cstr('From Picker'), count=80_000_000)
+    expect(vis(m, 'vs_card') == (1, 1) and m.wtext.get(m.widgets['vs_label0']) == 'Public'
+           and m.props.get((m.widgets['vs_tick0'], 'visible')) == 1
+           and m.props.get((m.widgets['vs_tick1'], 'visible')) == 0,
+           'the picker privacy card opens with Public highlighted')
+    page_click(m, 'vs_item0')
+    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the picker create request runs')
+    page_tick(m)
+    expect(len(cfg.get('create_reqs', [])) == 1 and not cfg.get('edit_reqs'),
+           'create success starts the picker batch add')
+    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the first add batch runs')
+    first = (cfg.get('edit_reqs') or [{}])[0]
+    expect(first.get('op') == 'add' and first.get('pid') == '555'
+           and json.loads(first.get('trackIds', '[]')) == [str(6000 + i) for i in range(1, 33)],
+           f'the first auto-add batch carries 32 picker song ids ({first})')
+    page_tick(m)
+    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the second add batch runs')
+    second = (cfg.get('edit_reqs') or [{}, {}])[1]
+    expect(json.loads(second.get('trackIds', '[]')) == [str(6000 + i) for i in range(33, 41)],
+           f'the second auto-add batch carries the remaining 8 ids ({second})')
+    page_tick(m)
+    expect('Added to Playlist' in toasts(m) and m.wtext.get(m.widgets['nemusic_title']) == 'Daily Recommendations'
+           and m.wtext.get(m.widgets['label_title']) != 'Add to Playlist'
+           and m.props.get((m.widgets['btn_backtoplayer'], 'style:normal:icon')) == 'ah_nav_play'
+           and vis(m, 'btn_listplus') == (0, 0),
+           f'auto-add success toasts Added to Playlist and closes the picker ({toasts(m)})')
+    expect(len(cfg.get('edit_reqs', [])) == 2 and not cfg.get('detail_reqs'),
+           'two add batches, one create request, no detail page opened from the picker')
+
+    # picker add failure leaves the picker and the new playlist, toasts Try Again; tapping the new playlist adds again
+    cfg = {'daily': [song(1, 'One'), song(2, 'Two')], 'add_fail': True}
+    m = open_daily(cfg)
+    page_click(m, 'btn_more'); page_click(m, 'vs_item6'); page_click(m, 'btn_selall'); page_click(m, 'ne_pladd')
+    step(m)
+    trap_kb(m); page_tap(m, text_y(m, 'New Playlist')); kb = last_kb(m)
+    m.call(kb[4], a0=m.cstr('Picker Fail'), count=80_000_000)
+    page_click(m, 'vs_item1')
+    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the picker create request runs')
+    page_tick(m)
+    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the failing picker add request runs')
+    page_tick(m)
+    tt = toasts(m)
+    texts = paint_text(m)
+    expect('Try Again' in tt and m.wtext.get(m.widgets['label_title']) == 'Add to Playlist'
+           and 'New Playlist' in texts and 'Picker Fail' in texts
+           and len(cfg.get('create_reqs', [])) == 1 and len(cfg.get('edit_reqs', [])) == 1,
+           f'a picker add failure stays in the picker with the new playlist and toasts Try Again ({texts}, {tt})')
+    cfg['add_fail'] = False
+    page_tap(m, text_y(m, 'Picker Fail'))
+    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'tapping the new playlist retries the add')
+    page_tick(m)
+    expect('Added to Playlist' in toasts(m) and m.wtext.get(m.widgets['nemusic_title']) == 'Daily Recommendations'
+           and len(cfg.get('edit_reqs', [])) == 2 and cfg['edit_reqs'][1].get('pid') == '555',
+           f'tapping the new playlist adds the picker songs and closes the picker ({toasts(m)})')
+
+    # 4. Created Manage mode: chrome, marks in list and grid, Favorites unmarkable, Select All/Deselect All, Back restores
+    cfg = {}
+    m = open_list(cfg, 'Created Playlists')
+    set_view(m, 5)
+    enter_manage(m)
+    expect(vis(m, 'btn_selall') == (1, 1) and vis(m, 'ne_manage_bar') == (1, 1) and vis(m, 'ne_manage_act') == (1, 0)
+           and vis(m, 'ne_bar') == (0, 0) and vis(m, 'btn_listplus') == (0, 0) and vis(m, 'btn_more') == (0, 0)
+           and vis(m, 'btn_backtoplayer') == (0, 0)
+           and m.props.get((m.widgets['btn_return'], 'style:normal:icon')) == 'ah_nav_close'
+           and m.wtext.get(m.widgets['label_title']) == 'Select Items'
+           and m.props.get((m.widgets['label_title'], 'w')) == SELALLX - NAVT
+           and m.wtext.get(m.widgets['btn_selall']) == 'Select All'
+           and m.wtext.get(m.widgets['ne_manage_act']) == 'Delete'
+           and m.props.get((m.widgets['ne_manage_act'], 'enable')) == 0
+           and m.props.get((m.widgets['ne_manage_act'], 'sensitive')) == 0,
+           'Created Manage shows Select All and the Delete pill, hides list-plus/.../Now Playing and the normal bar')
+    marks, _ = mark_blits(m)
+    expect(len(marks) == 2 and all(b[2][0] == MARK_X for b in marks),
+           f'the Favorites row is unmarkable: only the two owned rows draw marks ({len(marks)})')
+    page_tap(m, text_y(m, 'Liked'))
+    expect(m.wtext.get(m.widgets['label_title']) == 'Select Items'
+           and m.props.get((m.widgets['ne_manage_act'], 'sensitive')) == 0,
+           'tapping the Favorites row does not mark it')
+    page_tap(m, text_y(m, 'Created A'))
+    _, fills = mark_blits(m)
+    expect(m.wtext.get(m.widgets['label_title']) == '1 Selected'
+           and m.props.get((m.widgets['ne_manage_act'], 'enable')) == 1
+           and m.props.get((m.widgets['ne_manage_act'], 'sensitive')) == 1
+           and any(f[0] == O['LIST_SEL_FILL'] for f in fills),
+           'tapping an owned row marks it, fills it and lights Delete')
+    page_click(m, 'btn_selall')
+    expect(m.wtext.get(m.widgets['label_title']) == '2 Selected'
+           and m.wtext.get(m.widgets['btn_selall']) == 'Deselect All',
+           'Select All marks the two owned rows and skips Favorites')
+    page_click(m, 'btn_selall')
+    expect(m.wtext.get(m.widgets['label_title']) == 'Select Items'
+           and m.wtext.get(m.widgets['btn_selall']) == 'Select All'
+           and m.props.get((m.widgets['ne_manage_act'], 'sensitive')) == 0,
+           'Deselect All clears the marks and dims Delete')
+    page_click(m, 'btn_return')
+    expect(vis(m, 'ne_manage_bar') == (0, 0) and vis(m, 'btn_selall') == (0, 0)
+           and vis(m, 'btn_listplus') == (1, 1) and vis(m, 'btn_more') == (1, 1)
+           and vis(m, 'btn_backtoplayer') == (1, 1)
+           and m.props.get((m.widgets['btn_return'], 'style:normal:icon')) == 'ah_nav_back'
+           and m.wtext.get(m.widgets['label_title']) == 'Created Playlists'
+           and m.props.get((m.widgets['label_title'], 'w')) == CFX - NAVT,
+           'Back leaves Manage and restores the normal navbar and list-plus')
+
+    # an auth reset while managing also leaves Manage and restores the normal chrome
+    cfg = {}
+    m = open_list(cfg, 'Created Playlists')
+    set_view(m, 5)
+    enter_manage(m)
+    page_tap(m, text_y(m, 'Created A'))
+    g = m.call(PSYMS['ne_auth_gen'], count=100000) + 1
+    m.fs[NE_IMPORT] = b'Cookie: MUSIC_U=manage-reset; __csrf=ic\r\n'
+    m.call(PSYMS['ne_api_import'], a0=g, count=2_000_000)
+    m.call(PSYMS['ne_api_step'], count=200_000_000)
+    page_tick(m)
+    page_tick(m)
+    expect(vis(m, 'ne_manage_bar') == (0, 0) and vis(m, 'btn_selall') == (0, 0)
+           and vis(m, 'btn_listplus') == (0, 0)
+           and m.props.get((m.widgets['btn_return'], 'style:normal:icon')) == 'ah_nav_back'
+           and vis(m, 'btn_backtoplayer')[0] == 1,
+           'an auth reset leaves Manage and restores the root chrome')
+
+    # Grid view: circular marks on the two owned cells; tapping toggles marks; Favorites stays inert
+    m = open_list({}, 'Created Playlists')
+    expect(vis(m, 'btn_listplus') == (1, 1), 'grid Created Playlists has list-plus')
+    enter_manage(m)
+    marks, _ = mark_blits(m)
+    expect(len(marks) == 2 and all(b[2][2:] == (MARK, MARK) for b in marks),
+           f'grid Manage draws 26 px marks on the two markable cells only ({len(marks)})')
+    page_tap(m, GRID_ORIGIN + COVER // 2, x=MARGIN + COVER // 2)
+    expect(m.wtext.get(m.widgets['label_title']) == 'Select Items', 'tapping the Favorites grid cell does not mark it')
+    page_tap(m, GRID_ORIGIN + COVER // 2, x=MARGIN + COL_PITCH + COVER // 2)
+    expect(m.wtext.get(m.widgets['label_title']) == '1 Selected', 'tapping an owned grid cell marks it')
+    page_click(m, 'btn_return')
+
+    # single delete with exact confirm; refused confirm sends nothing; success exits Manage and refreshes the list
+    cfg = {}
+    m = open_list(cfg, 'Created Playlists')
+    set_view(m, 5)
+    enter_manage(m)
+    page_tap(m, text_y(m, 'Created A'))
+    m.confirm_yes = False
+    page_click(m, 'ne_manage_act')
+    expect(confirms(m) == ['Delete Playlist?'] and not cfg.get('delete_reqs')
+           and m.wtext.get(m.widgets['label_title']) == '1 Selected',
+           f'a refused single delete sends nothing ({confirms(m)})')
+    m.confirm_yes = True
+    page_click(m, 'ne_manage_act')
+    expect(confirms(m) == ['Delete Playlist?'], f'the single delete confirm reads Delete Playlist? ({confirms(m)})')
+    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the single delete request runs')
+    dels = cfg.get('delete_reqs') or []
+    expect(len(dels) == 1 and dels[0]['pid'] == '1' and dels[0]['url'].endswith('/api/playlist/delete/?pid=1')
+           and dels[0]['body'] == b'' and dels[0]['form'] == {},
+           f'delete posts /api/playlist/delete/?pid=1 with an empty body ({dels})')
+    page_tick(m)
+    expect('Playlist Deleted' in toasts(m) and vis(m, 'ne_manage_bar') == (0, 0)
+           and vis(m, 'btn_listplus') == (1, 1) and vis(m, 'btn_more') == (1, 1)
+           and m.wtext.get(m.widgets['label_title']) == 'Created Playlists',
+           f'single delete success toasts Playlist Deleted and exits Manage ({toasts(m)})')
+    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the list refreshes after deleting')
+    page_tick(m)
+    texts = paint_text(m)
+    expect('Created A' not in texts and 'Created B' in texts and 'Liked' in texts,
+           f'the refreshed list drops the deleted playlist ({texts})')
+
+    # plural delete: one request at a time in display order, success toast and exit; Favorites absent from payload
+    cfg = {}
+    m = open_list(cfg, 'Created Playlists')
+    set_view(m, 5)
+    enter_manage(m)
+    page_click(m, 'btn_selall')
+    m.confirm_yes = True
+    page_click(m, 'ne_manage_act')
+    expect(confirms(m) == ['Delete 2 playlists?'], f'plural delete confirm reads Delete 2 playlists? ({confirms(m)})')
+    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the first sequential delete runs')
+    expect([r['pid'] for r in cfg.get('delete_reqs', [])] == ['1'],
+           f'the first delete is in flight alone ({cfg.get("delete_reqs")})')
+    page_tick(m)
+    expect([r['pid'] for r in cfg.get('delete_reqs', [])] == ['1'],
+           'the second delete waits until the first result is handled')
+    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the second sequential delete runs')
+    expect([r['pid'] for r in cfg.get('delete_reqs', [])] == ['1', '2'],
+           f'sequential deletes follow display order and never include Favorites ({cfg.get("delete_reqs")})')
+    page_tick(m)
+    expect('Playlists Deleted' in toasts(m) and vis(m, 'ne_manage_bar') == (0, 0),
+           f'plural delete success toasts Playlists Deleted and exits Manage ({toasts(m)})')
+    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the list refreshes after the plural delete')
+    page_tick(m)
+    texts = paint_text(m)
+    expect('Created A' not in texts and 'Created B' not in texts and 'Liked' in texts,
+           f'both owned rows are gone and Favorites remains ({texts})')
+    expect(not cfg.get('order_reqs'), 'Manage sends no playlist-order request and draws no drag handles')
+
+    # partial delete failure: Try Again, stay in Manage, retain the failed row's mark, refresh keeps it
+    cfg = {'delete_fail_ids': ['1']}
+    m = open_list(cfg, 'Created Playlists')
+    set_view(m, 5)
+    enter_manage(m)
+    page_click(m, 'btn_selall')
+    m.confirm_yes = True
+    page_click(m, 'ne_manage_act')
+    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the first failing delete runs')
+    page_tick(m)
+    expect('Try Again' not in toasts(m), 'a batch failure is reported once at the end')
+    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the second delete still runs after the first failed')
+    page_tick(m)
+    expect('Try Again' in toasts(m) and vis(m, 'ne_manage_bar') == (1, 1)
+           and m.wtext.get(m.widgets['label_title']) == '1 Selected',
+           f'partial delete failure toasts Try Again and keeps the failed mark ({toasts(m)})')
+    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the list refreshes after partial failure')
+    page_tick(m)
+    texts = paint_text(m)
+    marks, _ = mark_blits(m)
+    expect('Created A' in texts and 'Created B' not in texts and len(marks) == 1
+           and m.wtext.get(m.widgets['label_title']) == '1 Selected',
+           f'after refresh only the failed row and its mark remain ({texts}, {len(marks)})')
+    page_click(m, 'btn_return')
+    expect(vis(m, 'ne_manage_bar') == (0, 0) and vis(m, 'btn_listplus') == (1, 1),
+           'leaving Manage after a partial failure restores the normal list')
+
+    # 5. Subscribed Manage: Uncollect pill, exact confirms, sequential unsubscribe, failure handling, no order request
+    cfg = {}
+    m = open_list(cfg, 'Subscribed Playlists')
+    set_view(m, 5)
+    enter_manage(m, created=False)
+    expect(vis(m, 'ne_manage_bar') == (1, 1) and m.wtext.get(m.widgets['ne_manage_act']) == 'Uncollect'
+           and m.props.get((m.widgets['ne_manage_act'], 'sensitive')) == 0
+           and vis(m, 'btn_listplus') == (0, 0) and vis(m, 'btn_more') == (0, 0)
+           and m.wtext.get(m.widgets['label_title']) == 'Select Items',
+           'Subscribed Manage shows the dim Uncollect pill and hides list-plus/...')
+    marks, _ = mark_blits(m)
+    expect(len(marks) == 2, f'both subscribed rows are markable and have no drag handles ({len(marks)})')
+    page_tap(m, text_y(m, 'Sub A'))
+    m.confirm_yes = True
+    page_click(m, 'ne_manage_act')
+    expect(confirms(m) == ['Uncollect Playlist?'], f'single Uncollect confirm reads Uncollect Playlist? ({confirms(m)})')
+    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the unsubscribe request runs')
+    reqs = cfg.get('unsub_reqs') or []
+    expect(len(reqs) == 1 and reqs[0].get('id') == '10' and reqs[0].get('csrf_token') == 'csrf',
+           f'unsubscribe posts the id and csrf ({reqs})')
+    page_tick(m)
+    expect('Uncollected' in toasts(m) and vis(m, 'ne_manage_bar') == (0, 0)
+           and m.wtext.get(m.widgets['nemusic_title']) == 'Subscribed Playlists',
+           f'uncollect success toasts Uncollected and exits Manage ({toasts(m)})')
+    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the subscribed list refreshes')
+    page_tick(m)
+    texts = paint_text(m)
+    expect('Sub A' not in texts and 'Sub B' in texts, f'the uncollected playlist leaves the subscribed list ({texts})')
+    expect(not cfg.get('order_reqs'), 'Subscribed Manage sends no playlist-order request')
+
+    cfg = {}
+    m = open_list(cfg, 'Subscribed Playlists')
+    set_view(m, 5)
+    enter_manage(m, created=False)
+    page_click(m, 'btn_selall')
+    m.confirm_yes = True
+    page_click(m, 'ne_manage_act')
+    expect(confirms(m) == ['Uncollect 2 playlists?'], f'plural Uncollect confirm reads Uncollect 2 playlists? ({confirms(m)})')
+    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the first sequential unsubscribe runs')
+    expect([r.get('id') for r in cfg.get('unsub_reqs', [])] == ['10'],
+           f'the first unsubscribe is in flight alone ({cfg.get("unsub_reqs")})')
+    page_tick(m)
+    expect([r.get('id') for r in cfg.get('unsub_reqs', [])] == ['10'],
+           'the second unsubscribe waits for the first result')
+    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the second sequential unsubscribe runs')
+    expect([r.get('id') for r in cfg.get('unsub_reqs', [])] == ['10', '11'],
+           f'sequential unsubscribes follow display order ({cfg.get("unsub_reqs")})')
+    page_tick(m)
+    expect('Uncollected Playlists' in toasts(m) and vis(m, 'ne_manage_bar') == (0, 0),
+           f'plural uncollect success toasts Uncollected Playlists and exits Manage ({toasts(m)})')
+    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the subscribed list refreshes after plural uncollect')
+    page_tick(m)
+    texts = paint_text(m)
+    expect('Sub A' not in texts and 'Sub B' not in texts, f'both subscribed rows are gone ({texts})')
+    expect(not cfg.get('order_reqs'), 'Subscribed Manage never sends a playlist-order request')
+
+    cfg = {'unsub_fail_ids': ['10']}
+    m = open_list(cfg, 'Subscribed Playlists')
+    set_view(m, 5)
+    enter_manage(m, created=False)
+    page_click(m, 'btn_selall')
+    m.confirm_yes = True
+    page_click(m, 'ne_manage_act')
+    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the first failing unsubscribe runs')
+    page_tick(m)
+    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the second unsubscribe still runs')
+    page_tick(m)
+    expect('Try Again' in toasts(m) and vis(m, 'ne_manage_bar') == (1, 1)
+           and m.wtext.get(m.widgets['label_title']) == '1 Selected',
+           f'partial unsubscribe failure toasts Try Again and keeps the failed mark ({toasts(m)})')
+    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the subscribed list refreshes after failure')
+    page_tick(m)
+    texts = paint_text(m)
+    marks, _ = mark_blits(m)
+    expect('Sub A' in texts and 'Sub B' not in texts and len(marks) == 1,
+           f'after refresh the failed subscribed row stays marked ({texts}, {len(marks)})')
+    page_click(m, 'btn_return')
+
+    # 6. guards refuse create/delete/unsubscribe with mapped toast and no requests; duplicate clicks are ignored
+    for label, arm, want in (('Wi-Fi', lambda x: setattr(x, 'wifi', -1), 'No Wi-Fi'),
+                             ('kill switch', lambda x: x.present.add('/mnt/mmc/m1plus-off'), 'Try Again')):
+        # create
+        cfg = {}
+        m = open_list(cfg, 'Created Playlists')
+        trap_kb(m); page_click(m, 'btn_listplus'); page_click(m, 'vs_item8'); kb = last_kb(m)
+        m.call(kb[4], a0=m.cstr('Guarded'), count=80_000_000)
+        arm(m); m.site.reqs.clear()
+        page_click(m, 'vs_item0')
+        expect(not m.site.reqs and not cfg.get('create_reqs') and want in toasts(m)
+               and vis(m, 'vs_card') == (0, 0),
+               f'{label} guard refuses create with {want!r} and no request ({toasts(m)})')
+        # delete
+        cfg = {}
+        m = open_list(cfg, 'Created Playlists')
+        set_view(m, 5); enter_manage(m); page_tap(m, text_y(m, 'Created A'))
+        arm(m); m.site.reqs.clear(); m.confirm_yes = True
+        page_click(m, 'ne_manage_act')
+        expect(not m.site.reqs and not cfg.get('delete_reqs') and want in toasts(m)
+               and vis(m, 'ne_manage_bar') == (1, 1),
+               f'{label} guard refuses delete with {want!r}, no request, keep state ({toasts(m)})')
+        # unsubscribe
+        cfg = {}
+        m = open_list(cfg, 'Subscribed Playlists')
+        set_view(m, 5); enter_manage(m, created=False); page_tap(m, text_y(m, 'Sub A'))
+        arm(m); m.site.reqs.clear(); m.confirm_yes = True
+        page_click(m, 'ne_manage_act')
+        expect(not m.site.reqs and not cfg.get('unsub_reqs') and want in toasts(m)
+               and vis(m, 'ne_manage_bar') == (1, 1),
+               f'{label} guard refuses unsubscribe with {want!r}, no request, keep state ({toasts(m)})')
+
+    # duplicate create click and duplicate Manage pill click are ignored while the write is pending
+    cfg = {}
+    m = open_list(cfg, 'Created Playlists')
+    trap_kb(m); page_click(m, 'btn_listplus'); page_click(m, 'vs_item8'); kb = last_kb(m)
+    m.call(kb[4], a0=m.cstr('Once'), count=80_000_000)
+    page_click(m, 'vs_item0')
+    page_click(m, 'vs_item0')
+    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the create request runs')
+    page_tick(m)
+    expect(len(cfg.get('create_reqs', [])) == 1, 'a duplicate privacy click while pending is ignored')
+
+    cfg = {}
+    m = open_list(cfg, 'Created Playlists')
+    set_view(m, 5); enter_manage(m); page_click(m, 'btn_selall')
+    m.confirm_yes = True
+    page_click(m, 'ne_manage_act')
+    page_click(m, 'ne_manage_act')
+    expect(not cfg.get('delete_reqs') and not any(c[0] == 'confirm' for c in m.calls),
+           'a duplicate Manage pill click while a delete batch is pending is ignored')
+    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the first delete runs once')
+    page_tick(m)
+    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the second delete runs')
+    page_tick(m)
+    expect(len(cfg.get('delete_reqs', [])) == 2, 'the pending delete batch sends each marked id exactly once')
+
+    # a pending create that gets no result within 15 s times out with Try Again and is not retried
+    cfg = {}
+    m = open_list(cfg, 'Created Playlists')
+    trap_kb(m); page_click(m, 'btn_listplus'); page_click(m, 'vs_item8'); kb = last_kb(m)
+    m.call(kb[4], a0=m.cstr('Timeout'), count=80_000_000)
+    page_click(m, 'vs_item0')
+    m.clock += 15001
+    page_tick(m)
+    expect('Try Again' in toasts(m) and not cfg.get('create_reqs')
+           and m.call(PSYMS['ne_api_step'], count=200_000_000) == 0,
+           f'a pending create times out with Try Again and sends no request ({toasts(m)})')
+
+    # closing the page drops a queued create result as stale
+    cfg = {}
+    m = open_list(cfg, 'Created Playlists')
+    trap_kb(m); page_click(m, 'btn_listplus'); page_click(m, 'vs_item8'); kb = last_kb(m)
+    m.call(kb[4], a0=m.cstr('Stale'), count=80_000_000)
+    page_click(m, 'vs_item0')
+    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the create request runs before close')
+    d = m.bound[(m.window, O['EVT_DESTROY'])]
+    m.call(d[0], a0=d[1], a1=0, count=10_000_000)
+    expect(m.call(PSYMS['nemusic_active'], count=200_000) == 0, 'closing in a pending write destroys the page')
+    m.site = ApiSite(m, [make_route(cfg)]); m.curl_site = m.site
+    expect(page_open(m) == 0 and m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the page reopens after close')
+    page_tick(m); _drain_likes(m)
+    expect(not cfg.get('detail_reqs') and len(cfg.get('create_reqs', [])) == 1
+           and 'Recommendations' in paint_text(m),
+           'the closed page\'s create result is dropped: no detail page, one create request')
+
+    # after create success but refresh failure, stay on the new page with an error and never resend the create
+    cfg = {'detail_fail_new': True}
+    m = open_list(cfg, 'Created Playlists')
+    trap_kb(m); page_click(m, 'btn_listplus'); page_click(m, 'vs_item8'); kb = last_kb(m)
+    m.call(kb[4], a0=m.cstr('Road'), count=80_000_000)
+    page_click(m, 'vs_item1')
+    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the create request runs')
+    page_tick(m)
+    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the new playlist detail request runs')
+    page_tick(m)
+    expect(m.wtext.get(m.widgets['nemusic_title']) == 'Road'
+           and m.wtext.get(m.widgets['label_status']) == "Can't connect"
+           and len(cfg.get('create_reqs', [])) == 1,
+           'create success opens the new page; a failed detail refresh shows the error without resending create')
+    page_tick(m)
+    expect(len(cfg.get('create_reqs', [])) == 1, 'waiting on the failed new page never sends a second create')
+    cfg['list_fail'] = True
+    page_click(m, 'btn_return')
+    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'returning tries to refresh the Created list')
+    page_tick(m)
+    expect(len(cfg.get('create_reqs', [])) == 1 and m.wtext.get(m.widgets['label_status']) == "Can't connect",
+           'a failed list refresh after create also keeps the accepted state and one create request')
+
+
 def upnext_tests(ctx):
     """Play Next / Play After queue insertion: idle start, cached rows into local/NetEase queues, queue-only sessions, refusals, limits and likes."""
     expect = ctx.expect
@@ -13125,6 +13818,6 @@ def upnext_tests(ctx):
 
 
 SECTIONS = [registry_tests, qr_tests, parse_tests, cookie_tests, format_tests, http_tests, api_tests, playlist_api_tests, artist_tests, login_tests, login_ui_tests,
-            likes_api_tests, likes_state_tests, favorites_ui_tests, favorites_queue_tests, cover_tests, queue_tests, refresh_tests, lifecycle_tests, playlist_ui_asset_tests, ui_tests, menu_integration_tests, isolation_tests, review_fix_tests, lyric_tests, paging_tests, view_sort_tests, az_view_tests, selection_tests,
+            likes_api_tests, likes_state_tests, favorites_ui_tests, favorites_queue_tests, cover_tests, queue_tests, refresh_tests, lifecycle_tests, playlist_ui_asset_tests, ui_tests, menu_integration_tests, isolation_tests, review_fix_tests, lyric_tests, paging_tests, view_sort_tests, az_view_tests, selection_tests, playlist_manage_tests,
             charts_tests, artist_ui_tests, search_tests, cache_tests, list_cache_tests, stream_cache_tests, stream_play_tests, dark_cache_tests, download_tests, download_ui_tests, album_add_tests, album_remove_tests,
             cached_group_tests, audit_fix_tests, audit2_fix_tests, upnext_tests]

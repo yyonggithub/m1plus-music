@@ -748,6 +748,53 @@ void ne_list_remove(const char *key) {
     nl_unlock();
 }
 
+static int list_header_scope(const char *buf, unsigned n, int scope) {
+    char pat[24];
+    int pl = snprintf(pat, sizeof pat, ";scope=%d;", scope);
+    if (pl <= 0) return 0;
+    unsigned lim = 0;
+    while (lim < n && buf[lim] && buf[lim] != '\n') ++lim;
+    for (unsigned i = 0; i + (unsigned)pl <= lim; ++i) {
+        int same = 1;
+        for (int k = 0; k < pl; ++k)
+            if (buf[i + (unsigned)k] != pat[k]) {
+                same = 0;
+                break;
+            }
+        if (same) return 1;
+    }
+    return 0;
+}
+
+int ne_list_remove_scope(int scope) {
+    int removed = 0;
+    if (scope <= 0) return 0;
+    nl_lock();
+    if (m1_card_mounted()) {
+        void *d = opendir(NE_LIST_DIR);
+        if (d) {
+            char *e;
+            while ((e = readdir(d)) != (char *)0) {
+                const char *nm = e + NE_LIST_DNAME;
+                if (!nm[0] || ls_same(nm, ".") || ls_same(nm, "..") || !ls_ends(nm, ls_len(nm), ".lst")) continue;
+                char full[NE_LIST_PATH];
+                if (!list_join(nm, full, sizeof full)) continue;
+                unsigned n = 0;
+                char *buf = m1_read_file(full, 512, &n);
+                if (!buf) continue;
+                if (list_header_scope(buf, n, scope) && unlink(full) == 0) {
+                    ++removed;
+                    nl_cap.valid = 0;
+                }
+                free(buf);
+            }
+            closedir(d);
+        }
+    }
+    nl_unlock();
+    return removed;
+}
+
 void ne_list_clear(void) {
     nl_lock();
     nl_clear_locked();

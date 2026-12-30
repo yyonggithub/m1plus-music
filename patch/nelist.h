@@ -32,5 +32,7 @@ int ne_list_owner_get(char *uid, unsigned cap);
 int ne_list_owner_set(const char *uid);
 /* Remove key's list file when the card is mounted; no-op otherwise. */
 void ne_list_remove(const char *key);
+/* Remove every mounted list cache whose key carries ";scope=<scope>;" (public lists such as Search Playlists); returns the removed count. */
+int ne_list_remove_scope(int scope);
 /* Remove every file in NE_LIST_DIR when the card is mounted; no-op otherwise. */
 void ne_list_clear(void);
