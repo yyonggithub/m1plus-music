@@ -734,6 +734,11 @@ class Machine:
         self.bound = {}             # (widget, event) -> (handler, ctx): the latest widget_on, whatever call it was in
         self.present = {'/mnt/data/m1plus'}   # paths access() finds (the settings folder exists)
         self.files = {}             # path -> size, for fopen/ftell
+        self.gpio = {}              # patch/power.c: the levels /dev/gpio's ioctl answers with, by pin name
+        self.db = {}                # __xstat: path -> [mtime, nsec, size]
+        self.py_dict = {}
+        self.py_ids = {}
+        self.confirm_answers = {}   # the answer by dialog text (a test sets a copy: m.confirm_answers = {text: code}); before confirm_answer
         self.window = 0x20001000    # window_open's result (0 = failure)
         self.windows = {}           # ... for the windows named here (a page that opens another: one of them can fail)
         self.widgets = {}           # name -> handle; lookups miss if absent
@@ -2220,9 +2225,7 @@ class Machine:
     def rect(self, w, x, y, cw, ch):
         for k, v in (('x', x), ('y', y), ('w', cw), ('h', ch)): self.props[(w, k)] = v
 
-    gpio = {}                 # patch/power.c: the levels /dev/gpio's ioctl answers with, by pin name
     fb = None                 # Screenshot: the frame buffer /dev/fb0 answers with (see the ioctl / mmap mocks)
-    db = {}                   # __xstat: path -> [mtime, nsec, size]
     stat_fs = ('/mnt/mmc/.m1plus/playlist-covers', '/mnt/data/m1plus/playlists-meta')   # __xstat: paths not in db whose state follows their text in fs (patch/plcover.c, patch/plmeta.c keep the text they read while the state holds)
     card_mounted = True       # statfs tells the card's mount point from its parent
     blits = ()              # the Albums grid's canvas_draw_image calls (bitmap, src rect, dst rect), texts, text measures
@@ -2237,8 +2240,6 @@ class Machine:
     wifi = 4                 # stock get_wifisignal: -1 not connected, else the level 2..5
     py_open_ok = True        # im_open_decoder's result (the engine object it leaves is initialised only on success)
     PY_DL, PY_SPT = 0x7d100001, 0x7d100002   # the scripted DictList and SpellingTrie (patch/search.c's initials): py_dict maps a character to its readings
-    py_dict = {}
-    py_ids = {}
     wall = 1800000000        # time(): the wall clock, seconds (2027-01-15 08:00 UTC); tz: seconds localtime adds
     tz = 0
     clock = 1                # time_now_ms
@@ -2257,7 +2258,6 @@ class Machine:
     live_scroll = frozenset() # scroll_view structs whose virtual_h / yoffset the widget_set_prop_int mock also stores (the stock setters' stores)
     oy_canvas = 0             # a canvas in emulated memory whose origin y (canvas_t @4) is logged in draw_oy at every canvas_draw_image
     draw_oy = ()
-    confirm_answers = {}      # the answer by dialog text (a test sets a copy: m.confirm_answers = {text: code}); before confirm_answer
     confirm_answer = None     # what the stock confirm dialog returns when a test wants a value other than Yes / No (the Songs delete's 0x14)
     mem_geometry = False      # widget_move / widget_resize also write the widget_t (stock widget_to_local reads it)
     COUNT = False             # count from the start (count()); otherwise call() has no step limit

@@ -42,3 +42,12 @@ def run(ctx):
     finally: u.hook_del(hook)
     ctx.expect(failed and state() == before, 'callback errors propagate after restoring caller CPU state')
     ctx.expect(m.nested(outer, 9) == 10 and state() == before, 'snapshots remain reusable after a callback error')
+
+    m.db['/mnt/mmc/.m1plus/ne-audio/1201.flac'] = [0, 0, 44]
+    m.gpio['PD17'] = 1
+    m.py_dict['A'] = ['a']
+    m.py_ids['a'] = 1
+    m.confirm_answers['Ask'] = 1
+    m2 = Machine()
+    ctx.expect(not m2.db and not m2.gpio and not m2.py_dict and not m2.py_ids and not m2.confirm_answers,
+               'mutable mocks start empty on every machine, not shared through the class')
