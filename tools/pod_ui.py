@@ -980,8 +980,9 @@ def row_menu(queue=False, pins=False, album=False, net=False):
     from mod_icons import RM_MENU_ICONS, RM_REMOVE, RM_PIN_ICONS, RM_DL_ICONS, BARE_PX
     hairs = OFFSETS['RM_HAIRS']
     if net:
-        keys = ('Play Now', 'Like', 'Play Next', 'Play After', 'Download', 'Cancel Download', 'Add to Playlist', 'Remove from Playlist')
-        icons = (RM_PIN_ICONS[0], RM_MENU_ICONS[3], RM_MENU_ICONS[0], RM_MENU_ICONS[1]) + RM_DL_ICONS + (RM_MENU_ICONS[2], RM_REMOVE)
+        # The eight fixed slots stay (RM_NEMUSIC_ROWS); the payload words only the rows it shows, so slots 6 and 7 ("Cancel", "Play Now") are placeholders never shown.
+        keys = ('Play Now', 'Play Next', 'Play After', 'Download', 'Cancel Download', 'Remove', 'Cancel', 'Play Now')
+        icons = (RM_PIN_ICONS[0], RM_MENU_ICONS[0], RM_MENU_ICONS[1]) + RM_DL_ICONS + (RM_REMOVE, RM_DL_ICONS[1], RM_PIN_ICONS[0])
         glass, rows, hairs = 'pc_sheet8', OFFSETS['RM_NEMUSIC_ROWS'], OFFSETS['RM_MAX_HAIRS']
     elif album:
         keys, icons, glass, rows = ALBUM_SHEET_KEYS, RM_PIN_ICONS + (RM_MENU_ICONS[2],) + RM_MENU_ICONS[:2], ALBUM_SHEET_GLASS, OFFSETS['RM_ALBUM_ROWS']
@@ -1151,7 +1152,7 @@ def view_sort_card(sort_keys=VS_SORT_KEYS, view_keys=VS_VIEW_KEYS, search_key=VS
     the vs_hair widget, which the payload hides with the row), pressed 6 % white. Widget slots: the sorts are vs_item0..3, Grid vs_item4, List vs_item5, Search vs_item6 (laid out Search,
     Grid, List, then the sorts; Search has a glyph and no tick). The card is at its widest (PL_CARD_MAX); the payload narrows it to the language. The Albums page's texts are the defaults; the Artists page
     (patch/artists.c) gives its own: Name for the sort (a card offers the first sort rows it needs and hides the rest), Artists / Album Artists as the two view rows (the Show group) and Search Artists.
-    The Playlists page (patch/playlists.c) gives four action rows instead of Search and Select (act_keys, with the glyph image names act_glyphs): slots 6..9; the NetEase page (patch/nepage.c) gives four action rows (Select, Add/Remove My Albums or the playlist's Edit, Edit Info and Sort; list action cards reuse slots 8 and 9): slots 6..9, with slots 8 and 9 hidden and insensitive until the page offers them.
+    The Playlists page (patch/playlists.c) gives four action rows instead of Search and Select (act_keys, with the glyph image names act_glyphs): slots 6..9; the NetEase page (patch/nepage.c) gives Select in slot 6 (slot 7 holds a second Select label because vs_bind requires both rows, but the page never offers it).
     grid_sub (the Albums page): the Grid row also has the grey second line vs_sub4 ("2 Columns" .. "4 Columns" while the grid is shown); no other card has it.
     red_keys: the action rows whose label is RED_RGB (a destructive row: Radio's Clear Recently Played)."""
     from mod_icons import GLASS_VIEWSORT
@@ -3857,47 +3858,14 @@ def _nemusic_search_clear():
         ('style:pressed:icon', 'qk_clear'), ('style:normal:icon', 'qk_clear'), ('style:over:icon', 'qk_clear')]))
 
 
-def _nemusic_manage_bar():
-    """The hidden Manage Playlists bar: one centred glass pill ne_manage_act (its text is set to Delete or Uncollect at run time; dimmed while nothing is marked)."""
-    o = OFFSETS
-    w = 160
-    bar = hidden(Widget('view', (SCREEN_W - w) // 2, CLIENT_H - o['SG_BAR_H'] + (o['SG_BAR_H'] - SB_BTN_H) // 2,
-                        w, SB_BTN_H, [('name', 'ne_manage_bar')]))
-    for st in STATES: styled(bar, (st,), 'bg_color', '#00000000')
-    pill = hidden(Widget('button', 0, 0, w, SB_BTN_H, [('name', 'ne_manage_act'), ('enable', 'true'), pod_i18n.text_prop('Delete')]))
-    for st in STATES:
-        styled(pill, (st,), 'bg_color', '#00000000')
-        styled(pill, (st,), 'bg_image', 'sg_selall_glass_down' if st == 'pressed' else 'sg_selall_glass')
-        styled(pill, (st,), 'bg_image_draw_type', 'patch3_x')
-        styled(pill, (st,), 'text_color', SELECT_DIM if st == 'disable' else INK_RGB)
-        styled(pill, (st,), 'font_size', '17')
-        styled(pill, (st,), 'border_width', '0')
-        styled(pill, (st,), 'border_color', '#00000000')
-        styled(pill, (st,), 'text_align_h', 'center')
-        styled(pill, (st,), 'text_align_v', 'middle')
-    bar.children.append(pill)
-    return bar
-
-
-def _nemusic_edit_bar():
-    """The hidden Edit mode bar: the local pl_bar / sg_bar glass capsule (120 x 42, vertically centred in the 64 px foot) with Delete (red trash) and + (16 px plus)."""
-    bar = select_bar('ne_edit_bar', [('ne_edit_del', 'edel'), ('ne_edit_add', 'eplus')])
-    for b in bar.children: hidden(b)
-    return bar
-
 
 def build_nemusic_page(page):
-    """NetEase Cloud Music main window (patch/nepage.c; docs/modules/netease.md): the glass navbar (Back, the small title, the hidden list-plus, "..." and Now Playing; Search is a root row, with the fixed search field between Back and Now Playing on search frames), a stock list holding one content view painted by the payload (large title, rows, quality value), the hidden Play / Shuffle pills and the unlogged sign-in / import pills, the status line and spinner, the hidden text styles, the shared view-sort card (four action rows), the select, manage and edit bars, the six-row track sheet and the "..." account popup last."""
+    """NetEase Cloud Music main window (patch/nepage.c; docs/modules/netease.md): the glass navbar (Back, the small title, "..." and Now Playing; Search is a root row, with the fixed search field between Back and Now Playing on search frames), a stock list holding one content view painted by the payload (large title, rows, quality value), the hidden Play / Shuffle pills and the unlogged sign-in / import pills, the status line and spinner, the hidden text styles, the shared view-sort card (Select only), the select bar, the six-row track sheet and the "..." account popup last."""
     o = OFFSETS
     root = Widget('window', 0, 0, 0, 0, [('name', page.name)])
     styled(root, ('normal', 'disable', 'focused'), 'bg_color', '#000000')
     nb = navbar(page.title, more_left=True)   # the capsule [... | Now Playing]: "..." is its left cap at 214, as on the Artists page
     nb.children[0].set('visible', 'false')   # the small title: the payload shows it once the large title has scrolled away
-    listplus = hidden(Widget('button', NAV_CF_X, 0, NAV_CF_W, NAVBAR_H, [
-        ('name', 'btn_listplus'), ('enable', 'true'), ('style', 'img_btn_style'),
-        ('style:pressed:icon', 'pod_nav_listplus_down'), ('style:normal:icon', 'pod_nav_listplus'), ('style:over:icon', 'pod_nav_listplus')]))
-    listplus.set('dirty_rect_tolerance', str(NAV_ICON_OVERFLOW))
-    nb.children.append(listplus)
     nb.children.append(_nemusic_search_field())
     nb.children.append(_nemusic_search_clear())
     nb.children.append(selall_button())
@@ -3940,19 +3908,18 @@ def build_nemusic_page(page):
     root.children.append(hidden(rail))
     root.children.append(bubble)
     scrim, card = view_sort_card(sort_keys=('Default', 'Title', 'Tracks', 'Plays'), view_keys=('Grid', 'List'),
-                                 act_keys=('Select', 'Add to My Albums', 'Edit', 'Sort'),
-                                 act_glyphs=('pod_ic_vsselect', 'pod_ic_vsadd', 'pod_ic_vsedit', 'pod_ic_vssort'))
-    for w in card.children:
-        if w.name in ('vs_item8', 'vs_item9'): hidden(w)   # (the payload offers the playlist actions; these two start hidden and insensitive)
+                                 act_keys=('Select', 'Select'),
+                                 act_glyphs=('pod_ic_vsselect', 'pod_ic_vsselect'))
     root.children.extend((scrim, card))
-    bar = select_bar('ne_bar', [('ne_dl', 'dl'), ('ne_next', 'next'), ('ne_after', 'after'), ('ne_pladd', 'pladd'), ('ne_pldel', 'pldel')])
+    bar = select_bar('ne_bar', [('ne_dl', 'dl'), ('ne_next', 'next'), ('ne_after', 'after')])
+    # A 300 px view keeps Move to Folder at x 16 over the centred 180 px capsule.
+    bar.x, bar.w = (SCREEN_W - 300) // 2, 300
+    for b in bar.children: b.x += (300 - 3 * SB_SLOT_W) // 2
     move = hidden(Widget('button', 6, (SB_BTN_H - o['SG_PILL_H']) // 2, 288, o['SG_PILL_H'], [
         ('name', 'ne_move'), ('enable', 'true'), pod_i18n.text_prop('Move to Folder')]))
     flat_pill(move, LP_PILL_RGB, LP_PILL_DOWN_RGB, o['SG_PILL_R'], RAISED_RGB, '#000000', SG_PILL_PX, LP_PILL_DIM_RGB)
     bar.children.append(move)
     root.children.append(bar)
-    root.children.append(_nemusic_manage_bar())
-    root.children.append(_nemusic_edit_bar())
     cancel = hidden(Widget('button', 16, CLIENT_H - o['SG_BAR_H'] + (o['SG_BAR_H'] - o['SG_PILL_H']) // 2,
                            SCREEN_W - 32, o['SG_PILL_H'], [
                                ('name', 'ne_cancel'), ('enable', 'true'), pod_i18n.text_prop('Cancel')]))

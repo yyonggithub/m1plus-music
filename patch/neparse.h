@@ -12,7 +12,6 @@
 #define NE_LIKES_SET_MAX 8192
 #define NE_DESC_MAX 255
 #define NE_TAGS_MAX 255
-#define NE_ORDER_JSON_MAX 24576
 
 enum { NE_ROW_SONG = 1, NE_ROW_PLAYLIST, NE_ROW_PODCAST, NE_ROW_PROGRAM, NE_ROW_ALBUM, NE_ROW_ARTIST };
 enum { NE_BADGE_VIP = 1, NE_BADGE_TRIAL = 2, NE_BADGE_PLAYING = 4 };
@@ -117,8 +116,6 @@ int ne_parse_album_meta(const char *j, unsigned n, const char *song_id, ne_meta_
 int ne_parse_playlist_info(const char *j, unsigned n, const char *uid, ne_playlist_info_t *out);
 /* Releases the snapshot arrays (if allocated) and zeroes p. */
 void ne_playlist_info_free(ne_playlist_info_t *p);
-/* The playlist id of a create answer (top-level id, else playlist.id), as safe digit text fitting cap; 1 on success, 0 otherwise. */
-int ne_parse_playlist_create(const char *j, unsigned n, char *id, unsigned cap);
 
 /* Cookie jar helpers: jar is a NUL-terminated "KEY=VALUE; KEY2=VALUE2" string, cap bytes with its NUL.
  * ne_cookie_merge folds one Set-Cookie line's whitelisted cookie into jar (control bytes refused, overflow leaves jar unchanged); returns 1 when it changed the jar.

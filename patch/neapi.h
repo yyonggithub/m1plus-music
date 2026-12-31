@@ -21,26 +21,15 @@ enum {
     NE_KIND_ACCOUNT,
     NE_KIND_ROWS,
     NE_KIND_URLS,
-    NE_KIND_LIKE,
     NE_KIND_SCROBBLE,
     NE_KIND_ACCOUNT_LOGIN,
     NE_KIND_LYRIC,
     NE_KIND_DL_URLS,
-    NE_KIND_ALBUM_SUB,
-    NE_KIND_ALBUM_UNSUB,
     NE_KIND_LIKES,
-    NE_KIND_PLAYLIST_EDIT,
     NE_KIND_DETAIL,
     NE_KIND_ALBUM_META,
-    NE_KIND_XLYRIC,
-    NE_KIND_PLAYLIST_CREATE,
-    NE_KIND_PLAYLIST_DELETE,
-    NE_KIND_PLAYLIST_UPDATE,
-    NE_KIND_PLAYLIST_SUB,
-    NE_KIND_PLAYLIST_ORDER,
-    NE_KIND_PLAYLIST_TRACK_ORDER
+    NE_KIND_XLYRIC
 };
-enum { NE_PL_META_NAME = 1, NE_PL_META_DESC, NE_PL_META_TAGS, NE_PL_META_PRIVACY };
 
 typedef struct {
     int kind;
@@ -59,7 +48,6 @@ typedef struct {
     unsigned long long *likes; /* NE_KIND_LIKES: the account's liked song ids (allocated, freed with the result) */
     int nlikes;
     ne_meta_t meta; /* NE_KIND_DETAIL / NE_KIND_ALBUM_META: song or album metadata */
-    char id[NE_ID]; /* NE_KIND_PLAYLIST_CREATE: the new playlist id */
     ne_playlist_info_t pl; /* NE_KIND_ROWS playlist detail: metadata and complete trackIds snapshot */
 } ne_result_t;
 
@@ -79,11 +67,6 @@ int ne_api_rows(int scope, const char *id, int offset, unsigned gen);
 int ne_api_artists(int area, int type, int initial, int offset, unsigned gen);
 int ne_api_urls(const char *const *ids, int nids, int level, unsigned gen);
 int ne_api_dl_urls(const char *const *ids, int nids, int level, unsigned gen);
-int ne_api_album_sub(const char *id, unsigned gen);
-int ne_api_album_unsub(const char *id, unsigned gen);
-/* Add (add != 0) or remove (add == 0) up to NE_BATCH song ids to/from one playlist (/api/playlist/manipulate/tracks). */
-int ne_api_playlist_edit(const char *pid, int add, const char *const *ids, int nids, unsigned gen);
-int ne_api_like(const char *id, int like, unsigned gen);
 int ne_api_likes(const char *uid, unsigned gen);
 int ne_api_scrobble(const char *id, unsigned gen);
 int ne_api_lyric(const char *id, unsigned gen);
@@ -93,16 +76,6 @@ int ne_api_song_detail(const char *id, unsigned gen);
 int ne_api_album_detail(const char *album_id, const char *song_id, unsigned gen);
 /* Fetch /api/song/lyric, parse it and write the cached LRC; the result is NE_KIND_XLYRIC (not playback NE_KIND_LYRIC). */
 int ne_api_export_lyric(const char *id, unsigned gen);
-/* Playlist writes: create (name 1..63 bytes trimmed/control-free, privacy 0/10); delete one owned playlist; update one
- * meta field (NE_PL_META_*; NAME 1..63, DESC/TAGS <=255 bytes with empty allowed, PRIVACY 0/10); collect/uncollect;
- * reorder owned playlists (<=NE_ROWS_MAX numeric ids); reorder a complete playlist track snapshot (<=NE_ROWS_MAX numeric
- * ids, <=NE_ORDER_JSON_MAX JSON bytes, one pending order job of each kind at a time). */
-int ne_api_playlist_create(const char *name, int privacy, unsigned gen);
-int ne_api_playlist_delete(const char *pid, unsigned gen);
-int ne_api_playlist_meta(const char *pid, int op, const char *text, int privacy, unsigned gen);
-int ne_api_playlist_sub(const char *pid, int collect, unsigned gen);
-int ne_api_playlist_order(const char *const *ids, int nids, unsigned gen);
-int ne_api_playlist_tracks_order(const char *pid, const char *const *ids, int nids, unsigned gen);
 /* Fetch /api/v6/playlist/detail into NE_KIND_ROWS scope NE_SCOPE_PLAYLIST_TRACKS and fill result.pl (optional uid for owned). */
 int ne_api_playlist_detail(const char *pid, const char *uid, unsigned gen);
 int ne_api_take(ne_result_t *out);

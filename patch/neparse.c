@@ -970,17 +970,6 @@ void ne_playlist_info_free(ne_playlist_info_t *p) {
     memset(p, 0, sizeof *p);
 }
 
-int ne_parse_playlist_create(const char *j, unsigned n, char *id, unsigned cap) {
-    if (id && cap) id[0] = 0;
-    if (!j || !id || !cap) return 0;
-    if (ne_strict_id(j, n, "id", id, cap)) return 1;
-    const char *pl;
-    unsigned pll;
-    if (ne_obj(j, n, "playlist", &pl, &pll) && ne_strict_id(pl, pll, "id", id, cap)) return 1;
-    id[0] = 0;
-    return 0;
-}
-
 int ne_parse_likes(const char *j, unsigned n, unsigned long long *ids, int max) {
     if (!j || !ids || max < 0) return -1;
     const char *arr;

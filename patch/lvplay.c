@@ -1072,13 +1072,7 @@ void lvp_fav_add(void *rec) {
 }
 
 static void lvp_star(void *rec) {
-    if (ne_rec_ours(rec)) {
-        (void)ne_like_toggle(rec);
-        lvp.m.fav = lvp_fav(rec);
-        lvp.fav_gen = ne_likes_gen();
-        lvn_changed(1);
-        return;
-    }
+    if (ne_rec_ours(rec)) return; /* NetEase liked state is read-only */
     if (lvp_server(rec)) {
         int was = lvp_fav(rec);
         if (was < 0) return;
@@ -1091,7 +1085,7 @@ static void lvp_star(void *rec) {
         fs_dirty();
     }
     lvp.m.fav = lvp_fav(rec);
-    lvp.fav_gen = ne_rec_ours(rec) ? ne_likes_gen() : sba_gen();
+    lvp.fav_gen = sba_gen();
     lvn_changed(1);
 }
 

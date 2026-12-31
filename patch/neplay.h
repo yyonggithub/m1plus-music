@@ -4,7 +4,7 @@
 
 #define NE_REC_ID_BASE 0x60000000
 #define NE_LIKE_REC_ID \
-    0x7e000000 /* a synthetic record id for liking a browse row (the song id in REC_NAME; no playback slot) */
+    0x7e000000 /* a synthetic record id for reading the liked state of a browse row (the song id in REC_NAME; no playback slot) */
 #define NE_QUEUE_MAX 500
 #define NE_URL_AGE_MAX 600000u
 #define NE_QUEUE_PENDING 3 /* a URL request for an uncached row is in flight */
@@ -42,13 +42,9 @@ int ne_rec_song_id(void *rec, char *out,
 int ne_rec_liked(void *rec);
 int ne_liked(const char *song_id); /* the current account's liked set (0 unset/unknown/absent) */
 int ne_likes_ready(void); /* 1 once the current account's liked set loaded (0 unloaded/fetching/failed) */
-unsigned ne_likes_gen(void); /* bumps whenever the liked set or its optimistic state changes */
+unsigned ne_likes_gen(void); /* bumps whenever the liked set changes */
 void ne_likes_need(const char *uid); /* UI-thread: fetch the liked set once per account when it can */
-int ne_like_pending(void); /* queued playback + browse like requests waiting for an API result */
-void ne_like_quiet(int on); /* suppress the per-request like failure toast (the page's batch toasts once at the end) */
 void ne_play_cache_dropped(const char *song_id); /* cache file removed/evicted: invalidate matching playback slots */
-int ne_like_toggle(void *rec);
-void ne_likes_forget(const char *const *ids, int n); /* clear the liked state after a playlist removal from Favorites */
 int ne_start_playqueue(int idx);
 void ne_play_step(unsigned now_ms);
 int ne_play_timer_active(void);

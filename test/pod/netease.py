@@ -496,21 +496,6 @@ def parse_tests(ctx):
            f'tags are ;-joined and capped at 255 bytes ({len(got["tags"].encode())})')
     m.call(PSYMS['ne_playlist_info_free'], a0=out, count=1_000_000)
 
-    def create(j, cap=32):
-        buf = m.alloc(cap)
-        m.u.mem_write(buf, b'\xaa' * cap)
-        r = _s32(m.call(PSYMS['ne_parse_playlist_create'], a0=m.cstr(j), a1=len(j.encode()), a2=buf, a3=cap, count=10_000_000))
-        return r, m.read_cstr(buf)
-
-    expect(create('{"id":99}') == (1, '99') and create('{"playlist":{"id":"100"}}') == (1, '100')
-           and create('{"id":9007199254740993}') == (1, '9007199254740993'),
-           'playlist create reads top-level or nested ids as exact digit text')
-    for j in ('{"code":200}', '{"id":""}', '{"id":"abc"}', '{"id":"12a"}', '{"id":"-5"}', '{"id":0}', '{"id":"../1"}',
-              '{"id":"1 2"}', '{"id":"' + '1' * 32 + '"}', '{"id":"12\\n"}', '{"id":99', 'not json'):
-        expect(create(j) == (0, ''), f'playlist create rejects missing or unsafe id in {j!r}')
-    expect(create('{"id":99}', cap=2) == (0, '') and create('{"id":9}', cap=2) == (1, '9'),
-           'playlist create respects the caller cap')
-
 
 def cookie_tests(ctx):
     """Cookie jar merging/reading/import (patch/neparse.c) and the POST option of net_perform (patch/net.c)."""
@@ -593,11 +578,9 @@ def format_tests(ctx):
 CA = '/etc/m1plus-cacert.pem'
 NE_COOKIE = '/mnt/mmc/.m1plus/netease-cookie'
 NE_IMPORT = '/mnt/mmc/.m1plus/netease-cookie-import.txt'
-RES_SIZE = 284 + 940 + 32 + 668   # 284 + sizeof(ne_meta_t) + result id + sizeof(ne_playlist_info_t)
-K_KEY, K_POLL, K_VERIFY, K_IMPORT, K_LOGOUT, K_ACCOUNT, K_ROWS, K_URLS, K_LIKE, K_SCROBBLE, K_ACCOUNT_LOGIN, K_LYRIC = 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12
-K_LIKES = 16
-K_PLAYLIST_CREATE, K_PLAYLIST_DELETE, K_PLAYLIST_UPDATE, K_PLAYLIST_SUB, K_PLAYLIST_ORDER, K_PLAYLIST_TRACK_ORDER = 21, 22, 23, 24, 25, 26
-NE_PL_META_NAME, NE_PL_META_DESC, NE_PL_META_TAGS, NE_PL_META_PRIVACY = 1, 2, 3, 4
+RES_SIZE = 284 + 940 + 668   # 284 + sizeof(ne_meta_t) + sizeof(ne_playlist_info_t)
+K_KEY, K_POLL, K_VERIFY, K_IMPORT, K_LOGOUT, K_ACCOUNT, K_ROWS, K_URLS, K_SCROBBLE, K_ACCOUNT_LOGIN, K_LYRIC = 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11
+K_LIKES = 13
 NE_OK, NE_ERR, NE_NOWIFI, NE_NOCLOCK, NE_NOCERT, NE_CERT, NE_AUTH, NE_BLOCKED, NE_NOLYRICS = 0, 1, 2, 3, 4, 5, 6, 7, 8
 NL_IDLE, NL_KEY_LOADING, NL_SHOW_QR, NL_SCANNED, NL_EXPIRED, NL_VERIFYING, NL_BLOCKED, NL_ERROR, NL_LOGGED_IN_VIEW = range(9)
 
@@ -647,22 +630,22 @@ def api_take(m):
     urls = [_url(m, up + i * URL_SIZE) for i in range(un)] if up else []
     lp, ln = m.word(out + 276), m.word(out + 280)
     likes = list(struct.unpack(f'<{ln}Q', m.u.mem_read(lp, 8 * ln))) if lp and ln else []
-    pl = {'name': code(out + 1256), 'desc': code(out + 1384), 'tags': code(out + 1640),
-          'track_count': m.word(out + 1896), 'owned': m.u.mem_read(out + 1900, 1)[0], 'sub': m.u.mem_read(out + 1901, 1)[0],
-          'priv': m.u.mem_read(out + 1902, 1)[0], 'complete': m.u.mem_read(out + 1903, 1)[0],
-          'liked': m.u.mem_read(out + 1904, 1)[0], 'nids': m.word(out + 1908),
-          'ids_p': m.word(out + 1912), 'added_p': m.word(out + 1916), 'unavail_p': m.word(out + 1920)}
+    pl = {'name': code(out + 1224), 'desc': code(out + 1352), 'tags': code(out + 1608),
+          'track_count': m.word(out + 1864), 'owned': m.u.mem_read(out + 1868, 1)[0], 'sub': m.u.mem_read(out + 1869, 1)[0],
+          'priv': m.u.mem_read(out + 1870, 1)[0], 'complete': m.u.mem_read(out + 1871, 1)[0],
+          'liked': m.u.mem_read(out + 1872, 1)[0], 'nids': m.word(out + 1876),
+          'ids_p': m.word(out + 1880), 'added_p': m.word(out + 1884), 'unavail_p': m.word(out + 1888)}
     pl['ids'] = [m.read_cstr(pl['ids_p'] + i * 32) for i in range(pl['nids'])] if pl['ids_p'] else []
     pl['at'] = [m.word(pl['added_p'] + i * 4) for i in range(pl['nids'])] if pl['added_p'] else []
     pl['un'] = list(m.u.mem_read(pl['unavail_p'], pl['nids'])) if pl['unavail_p'] else []
     res = {'kind': _s32(m.word(out)), 'gen': m.word(out + 4), 'code': _s32(m.word(out + 8)), 'login_code': _s32(m.word(out + 12)),
            'vip': _s32(m.word(out + 16)), 'unikey': code(out + 20), 'uid': code(out + 84), 'nick': code(out + 116),
            'song_id': code(out + 240), 'next_offset': m.word(out + 272), 'rows': rows, 'truncated': trunc, 'more': more, 'raw_n': raw_n, 'urls': urls,
-           'likes': likes, 'id': code(out + 1224), 'pl': pl}
+           'likes': likes, 'pl': pl}
     m.call(PSYMS['ne_result_free'], a0=out, count=2_000_000)
     res['nlikes'] = ln
     res['freed'] = (m.word(out + 212) == 0 and m.word(out + 232) == 0 and m.word(out + 276) == 0 and m.word(out + 280) == 0
-                    and m.word(out + 1912) == 0 and m.word(out + 1916) == 0 and m.word(out + 1920) == 0)
+                    and m.word(out + 1880) == 0 and m.word(out + 1884) == 0 and m.word(out + 1888) == 0)
     return res
 
 
@@ -729,7 +712,7 @@ def http_tests(ctx):
 
 
 def api_tests(ctx):
-    """API commands, row scopes (including unordered 32-batch details), URL pairing, like, scrobble and logout."""
+    """API commands, row scopes (including unordered 32-batch details), URL pairing, scrobble and logout."""
     expect = ctx.expect
     JAR = 'MUSIC_U=token; __csrf=csrf'
     def run_job(m, fn, *args, count=120_000_000):
@@ -890,14 +873,7 @@ def api_tests(ctx):
            and len(fd.get('ids', '')) == len('[' + ','.join(long_ids) + ']'),
            'the URL form holds all 32 maximum-length ids without truncation')
 
-    # like (both states) and scrobble (startplay then play)
-    for like, want in (('true', 1), ('false', 0)):
-        mm = api_m([body({'code': 200})], jar=JAR)
-        rr = s32(mm.call(PSYMS['ne_api_like'], a0=mm.cstr('123'), a1=want, a2=3, count=2_000_000))
-        expect(rr == NE_OK and mm.call(PSYMS['ne_api_step'], count=50_000_000) == 1, f'like {like} runs')
-        res = api_take(mm); req = mm.site.reqs[0]
-        expect(res['kind'] == K_LIKE and res['code'] == NE_OK and res['gen'] == 3 and req['url'].endswith('/api/radio/like')
-               and form_dict(req) == {'alg': 'itembased', 'trackId': '123', 'like': like, 'time': '3'}, f'like {like} request ({req["form"]})')
+    # scrobble (startplay then play)
     mm = api_m([body({'code': 200}), body({'code': 200})], jar=JAR)
     rr = s32(mm.call(PSYMS['ne_api_scrobble'], a0=mm.cstr('123'), a1=8, count=2_000_000))
     expect(rr == NE_OK and mm.call(PSYMS['ne_api_step'], count=80_000_000) == 1, 'scrobble runs')
@@ -916,338 +892,6 @@ def api_tests(ctx):
         expect(res['kind'] == K_LOGOUT and res['code'] == NE_OK and res['gen'] == 4 and mm.site.reqs[0]['url'].endswith('/api/logout')
                and NE_COOKIE not in mm.fs and mm.call(PSYMS['ne_api_logged_in'], count=1_000_000) == 0
                and mm.call(PSYMS['ne_auth_gen'], count=100000) == g0 + 1, 'logout clears the cookie file, memory and bumps auth_gen even if the request fails')
-
-
-def playlist_api_tests(ctx):
-    """Playlist write API jobs and detail uid plumbing (patch/neapi.c): forms, csrf, cookie mode, bounds, cleanup and guards."""
-    expect = ctx.expect
-    JAR = 'MUSIC_U=token; __csrf=csrf'
-    def body(x): return {'rc': 0, 'code': 200, 'body': json.dumps(x, ensure_ascii=False).encode()}
-    def call_fn(mm, fn, *args):
-        if len(args) > 4:
-            mm.u.mem_write(STACK + 16, struct.pack('<%dI' % (len(args) - 4), *[a & 0xffffffff for a in args[4:]]))
-        return _s32(mm.call(fn, count=2_000_000, **{f'a{i}': v for i, v in enumerate(args[:4])}))
-    def run_job(mm, fn, *args, count=120_000_000):
-        rr = call_fn(mm, fn, *args)
-        return rr, mm.call(PSYMS['ne_api_step'], count=count), api_take(mm)
-    def id_arr(mm, ids):
-        ptrs = [mm.cstr(str(x)) for x in ids]
-        arr = mm.alloc(max(1, len(ptrs)) * 4)
-        for i, p in enumerate(ptrs):
-            mm.setword(arr + 4 * i, p)
-        return arr
-    def order_allocs(mm, freed=False):
-        if freed:
-            return [c[1] for c in mm.calls if c[0] == 'free']
-        return [c[2] for c in mm.calls if c[0] == 'calloc' and c[1] == 24576]
-
-    # create: exact form, trimmed name, privacy, csrf, os=pc retained, top-level/nested id, 63-byte boundary accepted
-    for priv, want in ((0, '0'), (10, '10')):
-        mm = api_m([body({'code': 200, 'id': 9001})], jar=JAR)
-        rr, st, res = run_job(mm, PSYMS['ne_api_playlist_create'], mm.cstr('  Road  '), priv, 21)
-        req = mm.site.reqs[0]
-        expect(rr == NE_OK and st == 1 and res['kind'] == K_PLAYLIST_CREATE and res['gen'] == 21 and res['code'] == NE_OK
-               and res['id'] == '9001' and res['freed'],
-               f'create returns top-level id, gen and kind ({res})')
-        expect(req['url'] == 'https://interface.music.163.com/api/playlist/create'
-               and form_dict(req) == {'name': 'Road', 'privacy': want, 'type': 'NORMAL', 'subType': 'NORMAL', 'csrf_token': 'csrf'}
-               and [k for k, _ in req['form']] == ['name', 'privacy', 'type', 'subType', 'csrf_token']
-               and cookie_in(req).get('os') == 'pc',
-               f'create posts the exact form with csrf and keeps os=pc ({req["url"]}, {req["form"]})')
-    mm = api_m([body({'code': 200, 'id': 9003})], jar=JAR)
-    rr, st, res = run_job(mm, PSYMS['ne_api_playlist_create'], mm.cstr('a' * 63), 0, 21)
-    expect(rr == NE_OK and st == 1 and res['code'] == NE_OK and form_dict(mm.site.reqs[0]).get('name') == 'a' * 63,
-           'create accepts a name of exactly 63 bytes')
-    mm = api_m([body({'code': 200, 'playlist': {'id': '9002'}})], jar=JAR)
-    rr, st, res = run_job(mm, PSYMS['ne_api_playlist_create'], mm.cstr('N'), 0, 21)
-    expect(rr == NE_OK and st == 1 and res['kind'] == K_PLAYLIST_CREATE and res['code'] == NE_OK and res['id'] == '9002',
-           f'create also parses a nested playlist.id ({res})')
-    for label, ans, want in (('301', body({'code': 301}), NE_AUTH), ('non-200', body({'code': 400}), NE_ERR),
-                             ('missing id', body({'code': 200}), NE_ERR), ('bad id', body({'code': 200, 'id': 'abc'}), NE_ERR),
-                             ('missing code', body({'id': 9}), NE_ERR)):
-        mm = api_m([ans], jar=JAR)
-        rr, st, res = run_job(mm, PSYMS['ne_api_playlist_create'], mm.cstr('Road'), 0, 21)
-        expect(rr == NE_OK and st == 1 and res['kind'] == K_PLAYLIST_CREATE and res['code'] == want and res['id'] == '',
-               f'create {label} maps to {want} ({res})')
-
-    # delete: query pid, empty body, no csrf
-    mm = api_m([body({'code': 200})], jar=JAR)
-    rr, st, res = run_job(mm, PSYMS['ne_api_playlist_delete'], mm.cstr('123'), 22)
-    req = mm.site.reqs[0]
-    expect(rr == NE_OK and st == 1 and res['kind'] == K_PLAYLIST_DELETE and res['gen'] == 22 and res['code'] == NE_OK and res['freed']
-           and req['url'] == 'https://interface.music.163.com/api/playlist/delete/?pid=123' and req['body'] == b'' and req['form'] == []
-           and 'csrf_token' not in req['body'].decode('ascii', 'replace'),
-           f'delete posts the query pid with an empty body and no csrf ({req["url"]}, {req["body"]})')
-    for label, ans, want in (('405 http', {'rc': 0, 'code': 405, 'body': b''}, NE_ERR),
-                             ('301', body({'code': 301}), NE_AUTH), ('blocked', body({'code': -462}), NE_BLOCKED),
-                             ('400', body({'code': 400}), NE_ERR)):
-        mm = api_m([ans], jar=JAR)
-        rr, st, res = run_job(mm, PSYMS['ne_api_playlist_delete'], mm.cstr('123'), 22)
-        expect(rr == NE_OK and st == 1 and res['kind'] == K_PLAYLIST_DELETE and res['code'] == want,
-               f'delete {label} maps to {want} ({res})')
-
-    # meta: four exact endpoints/forms with csrf, empty desc/tags allowed, tags normalized
-    meta_cases = [
-        (NE_PL_META_NAME, ' New ', 0, '/api/playlist/update/name', {'id': '123', 'name': 'New', 'csrf_token': 'csrf'}),
-        (NE_PL_META_NAME, 'a' * 63, 0, '/api/playlist/update/name', {'id': '123', 'name': 'a' * 63, 'csrf_token': 'csrf'}),
-        (NE_PL_META_DESC, '', 0, '/api/playlist/desc/update', {'id': '123', 'desc': '', 'csrf_token': 'csrf'}),
-        (NE_PL_META_DESC, 'hello world', 0, '/api/playlist/desc/update', {'id': '123', 'desc': 'hello world', 'csrf_token': 'csrf'}),
-        (NE_PL_META_DESC, 'd' * 255, 0, '/api/playlist/desc/update', {'id': '123', 'desc': 'd' * 255, 'csrf_token': 'csrf'}),
-        (NE_PL_META_TAGS, '', 0, '/api/playlist/tags/update', {'id': '123', 'tags': '', 'csrf_token': 'csrf'}),
-        (NE_PL_META_TAGS, ' rock ; 90s ;; ', 0, '/api/playlist/tags/update', {'id': '123', 'tags': 'rock;90s', 'csrf_token': 'csrf'}),
-        (NE_PL_META_TAGS, 't' * 255, 0, '/api/playlist/tags/update', {'id': '123', 'tags': 't' * 255, 'csrf_token': 'csrf'}),
-        (NE_PL_META_PRIVACY, None, 0, '/api/playlist/update/privacy', {'id': '123', 'privacy': '0', 'csrf_token': 'csrf'}),
-        (NE_PL_META_PRIVACY, None, 10, '/api/playlist/update/privacy', {'id': '123', 'privacy': '10', 'csrf_token': 'csrf'}),
-    ]
-    for op, text, priv, path, want_form in meta_cases:
-        mm = api_m([body({'code': 200})], jar=JAR)
-        tp = mm.cstr(text) if text is not None else 0
-        rr, st, res = run_job(mm, PSYMS['ne_api_playlist_meta'], mm.cstr('123'), op, tp, priv, 23)
-        req = mm.site.reqs[0]
-        keys = ['id', 'name' if op == NE_PL_META_NAME else 'desc' if op == NE_PL_META_DESC else
-                'tags' if op == NE_PL_META_TAGS else 'privacy', 'csrf_token']
-        expect(rr == NE_OK and st == 1 and res['kind'] == K_PLAYLIST_UPDATE and res['gen'] == 23 and res['code'] == NE_OK and res['freed']
-               and req['url'] == 'https://interface.music.163.com' + path and form_dict(req) == want_form
-               and [k for k, _ in req['form']] == keys,
-               f'meta op {op} posts {path} with {want_form} ({req["url"]}, {req["form"]})')
-
-    # invalid create/meta/delete/sub inputs are refused before queueing
-    mm = api_m([body({'code': 200, 'id': 1})] * 32, jar=JAR)
-    bad_create = [(0, 0), (mm.cstr(''), 0), (mm.cstr('   '), 0), (mm.cstr('a' * 64), 0), (mm.cstr('a\x01b'), 0), (mm.cstr('ok'), 5)]
-    for p, priv in bad_create:
-        expect(call_fn(mm, PSYMS['ne_api_playlist_create'], p, priv, 1) == NE_ERR, f'create refuses invalid name/privacy ({p}, {priv})')
-    for p in (0, mm.cstr(''), mm.cstr('1/2'), mm.cstr('../1'), mm.cstr('a b'), mm.cstr('x' * 32)):
-        expect(call_fn(mm, PSYMS['ne_api_playlist_delete'], p, 1) == NE_ERR, f'delete refuses invalid pid {mm.read_cstr(p) if p else None!r}')
-    for p in (0, mm.cstr('1/2'), mm.cstr('')):
-        expect(call_fn(mm, PSYMS['ne_api_playlist_sub'], p, 1, 1) == NE_ERR, 'sub refuses invalid pid')
-    bad_meta = [
-        (mm.cstr('1/2'), NE_PL_META_NAME, mm.cstr('Ok'), 0),
-        (mm.cstr('123'), 0, mm.cstr('Ok'), 0),
-        (mm.cstr('123'), 99, mm.cstr('Ok'), 0),
-        (mm.cstr('123'), NE_PL_META_NAME, 0, 0),
-        (mm.cstr('123'), NE_PL_META_NAME, mm.cstr(''), 0),
-        (mm.cstr('123'), NE_PL_META_NAME, mm.cstr('   '), 0),
-        (mm.cstr('123'), NE_PL_META_NAME, mm.cstr('a' * 64), 0),
-        (mm.cstr('123'), NE_PL_META_NAME, mm.cstr('a\x01b'), 0),
-        (mm.cstr('123'), NE_PL_META_DESC, 0, 0),
-        (mm.cstr('123'), NE_PL_META_DESC, mm.cstr('a' * 256), 0),
-        (mm.cstr('123'), NE_PL_META_DESC, mm.cstr('a\x01'), 0),
-        (mm.cstr('123'), NE_PL_META_TAGS, 0, 0),
-        (mm.cstr('123'), NE_PL_META_TAGS, mm.cstr('a' * 256), 0),
-        (mm.cstr('123'), NE_PL_META_TAGS, mm.cstr('a\x01'), 0),
-        (mm.cstr('123'), NE_PL_META_PRIVACY, 0, 5),
-        (mm.cstr('123'), NE_PL_META_PRIVACY, 0, -1),
-    ]
-    for pid_p, op, txt_p, priv in bad_meta:
-        expect(call_fn(mm, PSYMS['ne_api_playlist_meta'], pid_p, op, txt_p, priv, 1) == NE_ERR,
-               f'meta refuses invalid pid/op/text/privacy ({op}, {priv})')
-    expect(mm.call(PSYMS['ne_api_step'], count=1_000_000) == 0 and not mm.site.reqs and mm.thread is None,
-           'refused create/delete/meta/sub jobs are not queued')
-
-    # subscribe/unsubscribe: csrf, no os=pc cookie, 405 failure
-    for collect, path in ((1, '/api/playlist/subscribe'), (0, '/api/playlist/unsubscribe')):
-        mm = api_m([body({'code': 200})], jar=JAR)
-        rr, st, res = run_job(mm, PSYMS['ne_api_playlist_sub'], mm.cstr('555'), collect, 24)
-        req = mm.site.reqs[0]; ck = cookie_in(req)
-        expect(rr == NE_OK and st == 1 and res['kind'] == K_PLAYLIST_SUB and res['gen'] == 24 and res['code'] == NE_OK and res['freed']
-               and req['url'] == 'https://interface.music.163.com' + path
-               and form_dict(req) == {'id': '555', 'csrf_token': 'csrf'}
-               and [k for k, _ in req['form']] == ['id', 'csrf_token'],
-               f'subscribe/unsubscribe posts {path} with id and csrf ({req["url"]}, {req["form"]})')
-        expect(ck.get('MUSIC_U') == 'token' and ck.get('__csrf') == 'csrf' and ck.get('appver') == '3.1.17.204416'
-               and 'os' not in ck and 'os=pc' not in (hdr(req, 'Cookie') or ''),
-               f'subscribe/unsubscribe keeps device cookies but omits os=pc ({sorted(ck)})')
-    mm = api_m([{'rc': 0, 'code': 405, 'body': b''}], jar=JAR)
-    rr, st, res = run_job(mm, PSYMS['ne_api_playlist_sub'], mm.cstr('555'), 1, 24)
-    expect(rr == NE_OK and st == 1 and res['kind'] == K_PLAYLIST_SUB and res['code'] == NE_ERR,
-           f'subscribe 405 maps to NE_ERR ({res})')
-
-    # list order: numeric JSON ids, csrf, bounds and pending limit
-    mm = api_m([body({'code': 200})], jar=JAR)
-    arr = id_arr(mm, ['1', '2'])
-    rr, st, res = run_job(mm, PSYMS['ne_api_playlist_order'], arr, 2, 25)
-    req = mm.site.reqs[0]
-    expect(rr == NE_OK and st == 1 and res['kind'] == K_PLAYLIST_ORDER and res['gen'] == 25 and res['code'] == NE_OK and res['freed']
-           and req['url'] == 'https://interface.music.163.com/api/playlist/order/update'
-           and form_dict(req) == {'ids': '[1,2]', 'csrf_token': 'csrf'}
-           and [k for k, _ in req['form']] == ['ids', 'csrf_token'],
-           f'list order posts numeric JSON ids and csrf ({req["url"]}, {req["form"]})')
-    mm = api_m([body({'code': 200})], jar=JAR)
-    thousand = [str(i + 1) for i in range(1000)]
-    arr = id_arr(mm, thousand)
-    rr, st, res = run_job(mm, PSYMS['ne_api_playlist_order'], arr, 1000, 25)
-    expect(rr == NE_OK and st == 1 and res['code'] == NE_OK
-           and form_dict(mm.site.reqs[0])['ids'] == '[' + ','.join(thousand) + ']',
-           'list order accepts exactly 1000 short numeric ids')
-    mm = api_m([body({'code': 200})] * 32, jar=JAR)
-    long_ids = [str(10 ** 30 + i) for i in range(1000)]
-    bad_orders = [([], 0), (['1', '1'], 2), (['1', 'a'], 2), (['0'], 1), (['01', '2'], 2),
-                  ([str(i + 1) for i in range(1001)], 1001), (long_ids, 1000)]
-    for ids, nids in bad_orders:
-        arr = id_arr(mm, ids) if ids else mm.alloc(4)
-        r = call_fn(mm, PSYMS['ne_api_playlist_order'], arr, nids, 1)
-        expect(r == NE_ERR and all(p in order_allocs(mm, True) for p in order_allocs(mm)),
-               f'list order refuses invalid/oversized/duplicate/non-numeric ids ({nids}) and frees any buffer')
-    expect(mm.call(PSYMS['ne_api_step'], count=1_000_000) == 0 and not mm.site.reqs,
-           'refused list-order jobs are not queued')
-
-    # track order: op=update form, numeric JSON, 200/514/518 accepted, errors mapped
-    mm = api_m([body({'code': 200})], jar=JAR)
-    arr = id_arr(mm, ['11', '12'])
-    rr, st, res = run_job(mm, PSYMS['ne_api_playlist_tracks_order'], mm.cstr('777'), arr, 2, 26)
-    req = mm.site.reqs[0]
-    expect(rr == NE_OK and st == 1 and res['kind'] == K_PLAYLIST_TRACK_ORDER and res['gen'] == 26 and res['code'] == NE_OK and res['freed']
-           and req['url'] == 'https://interface.music.163.com/api/playlist/manipulate/tracks'
-           and form_dict(req) == {'op': 'update', 'pid': '777', 'trackIds': '[11,12]', 'imme': 'false', 'ex': 'false', 'csrf_token': 'csrf'}
-           and [k for k, _ in req['form']] == ['op', 'pid', 'trackIds', 'imme', 'ex', 'csrf_token'],
-           f'track order posts op=update with numeric JSON trackIds and flags ({req["url"]}, {req["form"]})')
-    for biz, want in ((514, NE_OK), (518, NE_OK), (301, NE_AUTH), (-462, NE_BLOCKED), (400, NE_ERR)):
-        mm = api_m([body({'code': biz})], jar=JAR)
-        arr = id_arr(mm, ['11', '12'])
-        rr, st, res = run_job(mm, PSYMS['ne_api_playlist_tracks_order'], mm.cstr('777'), arr, 2, 26)
-        expect(rr == NE_OK and st == 1 and res['kind'] == K_PLAYLIST_TRACK_ORDER and res['code'] == want,
-               f'track order business code {biz} maps to {want} ({res})')
-    mm = api_m([body({'code': 200})] * 32, jar=JAR)
-    for label, pid_p, ids, nids in (
-            ('invalid pid', mm.cstr('1/2'), ['11'], 1), ('no ids', mm.cstr('777'), [], 0),
-            ('duplicate', mm.cstr('777'), ['11', '11'], 2), ('non-numeric', mm.cstr('777'), ['a', '12'], 2),
-            ('zero', mm.cstr('777'), ['0'], 1), ('leading zero', mm.cstr('777'), ['01'], 1),
-            ('too many', mm.cstr('777'), [str(i + 1) for i in range(1001)], 1001),
-            ('json too large', mm.cstr('777'), long_ids, 1000)):
-        arr = id_arr(mm, ids) if ids else mm.alloc(4)
-        r = call_fn(mm, PSYMS['ne_api_playlist_tracks_order'], pid_p, arr, nids, 1)
-        expect(r == NE_ERR and all(p in order_allocs(mm, True) for p in order_allocs(mm)),
-               f'track order refuses {label} and frees any buffer')
-    expect(mm.call(PSYMS['ne_api_step'], count=1_000_000) == 0 and not mm.site.reqs and mm.thread is None,
-           'refused track-order jobs are not queued')
-
-    # playlist detail uid plumbing: pl metadata/snapshot parsed and freed with the result
-    def track(i, name):
-        return {'id': i, 'name': name, 'ar': [{'name': 'A'}], 'al': {'name': 'Al', 'picUrl': 'https://p1.music.126.net/a'}, 'dt': 1000}
-    detail_body = body({'code': 200, 'playlist': {
-        'name': 'Road', 'description': 'desc', 'tags': ['rock', '90s'], 'privacy': 10,
-        'creator': {'userId': 42}, 'subscribed': False, 'trackCount': 2,
-        'trackIds': [{'id': 11, 'at': 1700000000000}, {'id': 12, 'at': 1700000001000}],
-        'tracks': [track(11, 'One'), track(12, 'Two')],
-        'privileges': [{'id': 11, 'st': -200}, {'id': 12, 'st': 0}]}})
-    for uid, owned in (('42', 1), (None, 0)):
-        mm = api_m([detail_body], jar=JAR)
-        up = mm.cstr(uid) if uid is not None else 0
-        rr, st, res = run_job(mm, PSYMS['ne_api_playlist_detail'], mm.cstr('999'), up, 27)
-        pl = res['pl']
-        expect(rr == NE_OK and st == 1 and res['kind'] == K_ROWS and res['gen'] == 27 and res['code'] == NE_OK and res['freed']
-               and [x['id'] for x in res['rows']] == ['11', '12'] and len(mm.site.reqs) == 1
-               and mm.site.reqs[0]['url'].endswith('/api/v6/playlist/detail') and form_dict(mm.site.reqs[0]).get('id') == '999'
-               and pl['name'] == 'Road' and pl['desc'] == 'desc' and pl['tags'] == 'rock;90s' and pl['priv'] == 10
-               and pl['owned'] == owned and pl['sub'] == 0 and pl['track_count'] == 2 and pl['complete'] == 1 and pl['nids'] == 2
-               and pl['ids'] == ['11', '12'] and pl['at'] == [1700000000, 1700000001] and pl['un'] == [1, 0]
-               and all(any(c[0] == 'free' and c[1] == p for c in mm.calls) for p in (pl['ids_p'], pl['added_p'], pl['unavail_p'])),
-               f'playlist detail fills pl via ne_parse_playlist_info and ne_result_free releases it uid={uid} ({res})')
-    mm = api_m([], jar=JAR)
-    for pid, uid in (('', None), ('1/2', '42'), ('999', ''), ('999', 'a b'), ('999', 'x' * 32)):
-        pp = mm.cstr(pid) if pid else 0
-        up = mm.cstr(uid) if uid is not None else 0
-        expect(call_fn(mm, PSYMS['ne_api_playlist_detail'], pp, up, 1) == NE_ERR,
-               f'playlist detail refuses invalid pid/uid ({pid!r}, {uid!r})')
-    expect(mm.call(PSYMS['ne_api_step'], count=1_000_000) == 0 and not mm.site.reqs,
-           'refused playlist detail jobs are not queued')
-
-    # two pending track-order jobs: second refused; cancel_all/drop free buffers and leave no stale result
-    mm = api_m([body({'code': 200})], jar=JAR)
-    arr1 = id_arr(mm, ['11', '12']); arr2 = id_arr(mm, ['12', '11'])
-    r1 = call_fn(mm, PSYMS['ne_api_playlist_tracks_order'], mm.cstr('777'), arr1, 2, 26)
-    a1 = order_allocs(mm)
-    expect(r1 == NE_OK and len(a1) == 1, 'first track-order job queues with an allocated order buffer')
-    r2 = call_fn(mm, PSYMS['ne_api_playlist_tracks_order'], mm.cstr('777'), arr2, 2, 26)
-    expect(r2 == NE_ERR and all(p in order_allocs(mm, True) for p in order_allocs(mm)),
-           'a second pending track-order job is refused and frees its buffer')
-    mm.call(PSYMS['ne_api_cancel_all'], count=1_000_000)
-    expect(all(p in order_allocs(mm, True) for p in a1), 'cancel_all frees the queued track-order buffer')
-    expect(mm.call(PSYMS['ne_api_step'], count=1_000_000) == 0 and api_take(mm) is None,
-           'cancel_all leaves no stale track-order job or result')
-    rr, st, res = run_job(mm, PSYMS['ne_api_playlist_tracks_order'], mm.cstr('777'), arr1, 2, 26)
-    expect(rr == NE_OK and st == 1 and res['kind'] == K_PLAYLIST_TRACK_ORDER and res['code'] == NE_OK,
-           'a later track-order job succeeds after cancel_all')
-    md = api_m([body({'code': 200})], jar=JAR)
-    arrd = id_arr(md, ['11', '12'])
-    rd = call_fn(md, PSYMS['ne_api_playlist_tracks_order'], md.cstr('777'), arrd, 2, 26)
-    ad = order_allocs(md)
-    md.call(PSYMS['ne_api_drop'], a0=K_PLAYLIST_TRACK_ORDER, a1=0, count=1_000_000)
-    expect(rd == NE_OK and len(ad) == 1 and all(p in order_allocs(md, True) for p in ad),
-           'ne_api_drop frees the queued track-order buffer')
-    expect(md.call(PSYMS['ne_api_step'], count=1_000_000) == 0 and api_take(md) is None,
-           'drop leaves no stale track-order job or result')
-    rr, st, res = run_job(md, PSYMS['ne_api_playlist_tracks_order'], md.cstr('777'), arrd, 2, 26)
-    expect(rr == NE_OK and st == 1 and res['kind'] == K_PLAYLIST_TRACK_ORDER and res['code'] == NE_OK,
-           'a later track-order job succeeds after drop')
-    mo = api_m([body({'code': 200})], jar=JAR)
-    arro = id_arr(mo, ['1', '2'])
-    ro1 = call_fn(mo, PSYMS['ne_api_playlist_order'], arro, 2, 25)
-    ao = order_allocs(mo)
-    ro2 = call_fn(mo, PSYMS['ne_api_playlist_order'], arro, 2, 25)
-    expect(ro1 == NE_OK and len(ao) == 1 and ro2 == NE_ERR and all(p in order_allocs(mo, True) for p in order_allocs(mo)),
-           'a second pending list-order job is refused and frees its buffer')
-    mo.call(PSYMS['ne_api_drop'], a0=K_PLAYLIST_ORDER, a1=0, count=1_000_000)
-    expect(all(p in order_allocs(mo, True) for p in ao), 'ne_api_drop frees the queued list-order buffer')
-    expect(mo.call(PSYMS['ne_api_step'], count=1_000_000) == 0 and api_take(mo) is None,
-           'dropping list order leaves no stale job or result')
-    rr, st, res = run_job(mo, PSYMS['ne_api_playlist_order'], arro, 2, 25)
-    expect(rr == NE_OK and st == 1 and res['kind'] == K_PLAYLIST_ORDER and res['code'] == NE_OK,
-           'a later list-order job succeeds after drop')
-
-    # worker thread creation failure frees the queued order buffer once (never leaks or double-frees)
-    for fn, args in (('ne_api_playlist_order', 'order'), ('ne_api_playlist_tracks_order', 'tracks')):
-        mm = api_m([body({'code': 200})], jar=JAR)
-        mm.thread_ok = False
-        arr = id_arr(mm, ['11', '12'])
-        r = call_fn(mm, PSYMS[fn], *( (mm.cstr('777'), arr, 2, 26) if args == 'tracks' else (arr, 2, 25) ))
-        allocs = order_allocs(mm)
-        frees = [c[1] for c in mm.calls if c[0] == 'free']
-        expect(r == NE_ERR and len(allocs) == 1 and frees.count(allocs[0]) == 1,
-               f'{fn}: worker start failure frees its order JSON exactly once ({allocs}, {frees})')
-
-    # guard/kill switch refuse every write before queueing
-    def writes(mm):
-        oa = id_arr(mm, ['1', '2']); ta = id_arr(mm, ['11', '12'])
-        return [
-            ('create', lambda: call_fn(mm, PSYMS['ne_api_playlist_create'], mm.cstr('Road'), 0, 1)),
-            ('delete', lambda: call_fn(mm, PSYMS['ne_api_playlist_delete'], mm.cstr('123'), 1)),
-            ('meta', lambda: call_fn(mm, PSYMS['ne_api_playlist_meta'], mm.cstr('123'), NE_PL_META_NAME, mm.cstr('New'), 0, 1)),
-            ('sub', lambda: call_fn(mm, PSYMS['ne_api_playlist_sub'], mm.cstr('123'), 1, 1)),
-            ('order', lambda: call_fn(mm, PSYMS['ne_api_playlist_order'], oa, 2, 1)),
-            ('tracks', lambda: call_fn(mm, PSYMS['ne_api_playlist_tracks_order'], mm.cstr('123'), ta, 2, 1)),
-        ]
-    for label, setup, want in (('guard no wifi', lambda m: setattr(m, 'wifi', -1), NE_NOWIFI),
-                               ('kill switch', lambda m: m.present.add('/mnt/mmc/m1plus-off'), NE_ERR)):
-        mm = api_m([body({'code': 200})] * 16, jar=JAR)
-        setup(mm)
-        for name, fn in writes(mm):
-            r = fn()
-            expect(r == want and all(p in order_allocs(mm, True) for p in order_allocs(mm)),
-                   f'{label}: {name} is refused with {want} and frees any buffer')
-        expect(mm.call(PSYMS['ne_api_step'], count=1_000_000) == 0 and not mm.site.reqs and mm.thread is None,
-               f'{label}: no write is queued or started')
-
-    # queue full refuses new writes; gen is carried on results
-    mm = api_m([], jar=JAR)
-    for i in range(7):
-        expect(call_fn(mm, PSYMS['ne_api_key'], 1) == NE_OK, f'queue fill key {i}')
-    expect(call_fn(mm, PSYMS['ne_api_playlist_create'], mm.cstr('Road'), 0, 1) == NE_ERR,
-           'a full job queue refuses the create write')
-    oa = id_arr(mm, ['1', '2'])
-    expect(call_fn(mm, PSYMS['ne_api_playlist_order'], oa, 2, 1) == NE_ERR
-           and all(p in order_allocs(mm, True) for p in order_allocs(mm)),
-           'a full job queue refuses the order write and frees its buffer')
-    mm = api_m([body({'code': 200, 'id': '77'})], jar=JAR)
-    rr = call_fn(mm, PSYMS['ne_api_playlist_create'], mm.cstr('Road'), 0, 41)
-    expect(rr == NE_OK and mm.call(PSYMS['ne_api_step'], count=120_000_000) == 1, 'create job for gen matching runs')
-    out = mm.alloc(RES_SIZE); mm.u.mem_write(out, bytes(RES_SIZE))
-    expect(mm.call(PSYMS['ne_api_take_match'], a0=K_PLAYLIST_CREATE, a1=99, a2=out, count=2_000_000) == 0,
-           'take_match ignores a different generation')
-    expect(mm.call(PSYMS['ne_api_take_match'], a0=K_PLAYLIST_CREATE, a1=41, a2=out, count=2_000_000) == 1
-           and _s32(mm.word(out + 8)) == NE_OK and mm.word(out + 4) == 41 and mm.read_cstr(out + 1224) == '77',
-           'take_match returns the create result for its generation')
-    mm.call(PSYMS['ne_result_free'], a0=out, count=2_000_000)
 
 
 def artist_tests(ctx):
@@ -1430,11 +1074,10 @@ def artist_tests(ctx):
     for bad in ('', '1,', ',1', '1, 2', '1,' * 32 + '1', 'a/b'):
         expect(s32(mm.call(PSYMS['ne_api_rows'], a0=NE_SCOPE_SONG_DETAILS, a1=mm.cstr(bad), a2=0, a3=1, count=2_000_000)) == NE_ERR,
                f'ne_api_rows refuses malformed or over-32 song detail id list {bad[:12]!r}')
-    expect(s32(mm.call(PSYMS['ne_api_like'], a0=mm.cstr('12/3'), a1=1, a2=1, count=2_000_000)) == NE_ERR
-           and s32(mm.call(PSYMS['ne_api_lyric'], a0=mm.cstr('1 2'), a1=1, count=2_000_000)) == NE_ERR
+    expect(s32(mm.call(PSYMS['ne_api_lyric'], a0=mm.cstr('1 2'), a1=1, count=2_000_000)) == NE_ERR
            and s32(mm.call(PSYMS['ne_api_scrobble'], a0=mm.cstr('x' * 32), a1=1, count=2_000_000)) == NE_ERR
            and mm.call(PSYMS['ne_api_step'], count=1_000_000) == 0 and not mm.site.reqs,
-           'invalid ids are refused before queueing for rows, URLs, like, lyric and scrobble')
+           'invalid ids are refused before queueing for rows, URLs, lyric and scrobble')
     rows_case(NE_SCOPE_ARTIST_ALBUMS, '3684', [body({'code': 200, 'hotAlbums': [
         {'id': 501, 'name': 'Album 1', 'picUrl': 'https://p3.music.126.net/a.jpg'}]})],
         lambda r, m: expect(r['more'] == 0 and r['raw_n'] == 1 and r['next_offset'] == 1,
@@ -1499,9 +1142,11 @@ def likes_api_tests(ctx):
 
 
 def likes_state_tests(ctx):
-    """Liked-songs state in neplay: fetch/retry/stale/rollback, slot initialization and auth reset."""
+    """Liked-songs state in neplay: read-only fetch/retry/stale/auth reset, slot initialization and removed write symbols."""
     expect = ctx.expect
     JAR = 'MUSIC_U=token; __csrf=csrf'
+    for gone in ('ne_like_toggle', 'ne_like_pending', 'ne_like_quiet', 'ne_likes_forget'):
+        expect(gone not in PSYMS, f'{gone} is removed from the payload')
 
     def liked(m, sid):
         return _s32(m.call(PSYMS['ne_liked'], a0=m.cstr(sid), count=1_000_000))
@@ -1558,38 +1203,28 @@ def likes_state_tests(ctx):
     step(m, m.clock)
     expect(liked(m, '1001') == 1, 'the retried request after a dropped job fills the set')
 
-    # a stale fetch must not overwrite an optimistic toggle made while it was in flight
-    m = api_m([_body({'code': 200, 'ids': [1001]}), _body({'code': 200}), _body({'code': 200, 'ids': [1001, 1003]})], jar=JAR)
-    need(m)
-    expect(m.call(PSYMS['ne_api_step'], count=100_000_000) == 1, 'the first likes fetch runs')
-    like_rec = m.record(rid=0x7e000000, name='1003')
-    expect(_s32(m.call(PSYMS['ne_like_toggle'], a0=like_rec, count=5_000_000)) == 1, 'a like starts before the stale fetch is consumed')
+    # a stale fetch result must not overwrite a newer account's liked state
+    m = api_m([_body({'code': 200, 'ids': [1001]}), _body({'code': 200, 'ids': [1003]})], jar=JAR)
+    need(m, '42')
+    expect(m.call(PSYMS['ne_api_step'], count=100_000_000) == 1, 'the old account likes fetch runs')
+    need(m, '77')
+    expect(m.call(PSYMS['ne_api_step'], count=100_000_000) == 1, 'the new account likes fetch runs before the stale result is consumed')
     step(m, 1000)
     expect(liked(m, '1001') == 0 and liked(m, '1003') == 1,
-           'the stale fetch is discarded and the optimistic like stays')
-    expect(m.call(PSYMS['ne_api_step'], count=100_000_000) == 1, 'the like job runs')
-    step(m, 1100)
-    need(m)
-    expect(m.call(PSYMS['ne_api_step'], count=100_000_000) == 1, 'the replacement likes fetch runs')
-    step(m, 1200)
-    expect(liked(m, '1001') == 1 and liked(m, '1003') == 1, 'the replacement fetch loads the new set')
+           'the stale fetch result is discarded and the newer account set stays')
 
-    # failed unlike rolls the set back and toasts
-    m = api_m([_body({'code': 200, 'ids': [1001]}), {'rc': 0, 'code': 500, 'body': b''}], jar=JAR)
+    # a fetched liked set is visible on browse records without any like write
+    m = api_m([_body({'code': 200, 'ids': [1001]})], jar=JAR)
     need(m)
     m.call(PSYMS['ne_api_step'], count=100_000_000)
     step(m)
     rec = m.record(rid=0x7e000000, name='1001')
-    expect(liked(m, '1001') == 1 and m.call(PSYMS['ne_rec_liked'], a0=rec, count=1_000_000) == 1,
-           'a loaded like is visible on a browse record')
-    expect(_s32(m.call(PSYMS['ne_like_toggle'], a0=rec, count=5_000_000)) == 0, 'unlike is optimistic')
-    expect(liked(m, '1001') == 0 and m.call(PSYMS['ne_rec_liked'], a0=rec, count=1_000_000) == 0, 'unlike clears the optimistic state')
-    m.call(PSYMS['ne_api_step'], count=100_000_000)
-    step(m, 1100)
-    tt = toasts(m)
-    lk, rl = liked(m, '1001'), m.call(PSYMS['ne_rec_liked'], a0=rec, count=1_000_000)
-    expect(lk == 1 and rl == 1 and 'Try Again' in tt,
-           f'a failed unlike restores the set and browse state and toasts ({lk}, {rl}, {tt})')
+    bare = m.record(rid=0x7e000000, name='1002')
+    expect(liked(m, '1001') == 1 and m.call(PSYMS['ne_rec_liked'], a0=rec, count=1_000_000) == 1
+           and m.call(PSYMS['ne_rec_liked'], a0=bare, count=1_000_000) == 0,
+           'a loaded like is visible on browse records')
+    expect(len(m.site.reqs) == 1 and all(q['url'].endswith('/api/song/like/get') for q in m.site.reqs),
+           'liked-state reads send only the like/get request')
 
     # playback slots initialize their liked flag from the loaded set
     m = play_m([_body({'code': 200, 'ids': [1001]}), _url_answer(['1001', '1002'])], jar=JAR)
@@ -1603,10 +1238,7 @@ def likes_state_tests(ctx):
     expect(m.call(PSYMS['ne_rec_liked'], a0=recs[0], count=1_000_000) == 1
            and m.call(PSYMS['ne_rec_liked'], a0=recs[1], count=1_000_000) == 0,
            'slots initialize liked from the loaded set')
-    m.site.answers = [_body({'code': 200})]
-    expect(_s32(m.call(PSYMS['ne_like_toggle'], a0=recs[1], count=5_000_000)) == 1
-           and liked(m, '1002') == 1 and m.call(PSYMS['ne_rec_liked'], a0=recs[1], count=1_000_000) == 1,
-           'toggling a slot updates the set and the slot')
+    expect(not any('/api/radio/like' in q['url'] for q in m.site.reqs), 'initializing and reading slots sends no like write')
 
     # logout/auth generation change clears the set; a new account does not inherit it
     m = api_m([_body({'code': 200, 'ids': [1001]})], jar=JAR)
@@ -1625,7 +1257,7 @@ def likes_state_tests(ctx):
     step(m, 1600)
     expect(liked(m, '1001') == 0 and liked(m, '2001') == 1, 'a new account does not inherit the old liked set')
 
-    # an old account's failed unlike result must not roll back the new account's set/slots after an auth reset
+    # auth reset clears slot liked flags and a new account loads its own set
     m = play_m([_body({'code': 200, 'ids': [1001, 1002]}), _url_answer(['1001', '1002'])], jar=JAR)
     need(m)
     m.call(PSYMS['ne_api_step'], count=100_000_000)
@@ -1637,17 +1269,14 @@ def likes_state_tests(ctx):
     m.play(recs, 0); m.play_status = 2
     expect(m.call(PSYMS['ne_rec_liked'], a0=recs[0], count=1_000_000) == 1
            and m.call(PSYMS['ne_rec_liked'], a0=recs[1], count=1_000_000) == 1, 'both slots start liked')
-    m.site.answers = [{'rc': 0, 'code': 500, 'body': b''}]
-    expect(_s32(m.call(PSYMS['ne_like_toggle'], a0=recs[0], count=5_000_000)) == 0, 'slot unlike is optimistic')
-    expect(m.call(PSYMS['ne_api_step'], count=100_000_000) == 1, 'the failing unlike result is queued')
     m.site.answers = [{'rc': 0, 'code': 200, 'body': b'{"code":200}'}]
     m.call(PSYMS['ne_api_logout'], a0=50, count=2_000_000)
-    expect(m.call(PSYMS['ne_api_step'], count=100_000_000) == 1, 'logout runs before the old like result is consumed')
+    expect(m.call(PSYMS['ne_api_step'], count=100_000_000) == 1, 'logout runs')
     step(m, 1500)
     expect(liked(m, '1001') == 0 and liked(m, '1002') == 0
            and m.call(PSYMS['ne_rec_liked'], a0=recs[0], count=1_000_000) == 0
            and m.call(PSYMS['ne_rec_liked'], a0=recs[1], count=1_000_000) == 0,
-           'auth reset clears slot liked flags and drops old pending likes; the old failure result cannot roll back the new account')
+           'auth reset clears slot liked flags')
     m.site.answers = [_body({'code': 200, 'ids': [1002]})]
     need(m, '43')
     expect(m.call(PSYMS['ne_api_step'], count=100_000_000) == 1, 'the new account likes fetch is not blocked')
@@ -2186,13 +1815,13 @@ class PageMachine(PlayMachine):
 
 
 PAGE_NAMES = ('nemusic_listview', 'nemusic_scrollview', 'nemusic_view', 'label_status', 'ne_spin', 'label_title', 'nemusic_title', 'img_nb_fade',
-              'label_row_title', 'label_row_sub', 'label_badge', 'label_chip_on', 'label_chip_off', 'label_quality_value', 'label_search_text', 'label_search_hint', 'label_search_chip', 'label_search_chip_on', 'ne_play', 'ne_shuffle', 'btn_more', 'btn_listplus', 'ne_scan', 'ne_import',
-              'btn_selall', 'ne_bar', 'ne_dl', 'ne_next', 'ne_after', 'ne_pladd', 'ne_pldel', 'ne_move', 'ne_cancel', 'ne_manage_bar', 'ne_manage_act', 'ne_edit_bar', 'ne_edit_del', 'ne_edit_add', 'ne_select', 'label_grid_title', 'label_grid_sub',
+              'label_row_title', 'label_row_sub', 'label_badge', 'label_chip_on', 'label_chip_off', 'label_quality_value', 'label_search_text', 'label_search_hint', 'label_search_chip', 'label_search_chip_on', 'ne_play', 'ne_shuffle', 'btn_more', 'ne_scan', 'ne_import',
+              'btn_selall', 'ne_bar', 'ne_dl', 'ne_next', 'ne_after', 'ne_move', 'ne_cancel', 'ne_select', 'label_grid_title', 'label_grid_sub',
               'sg_rail', 'sg_bubble', 'sg_bubble_letter', 'label_hdr', 'label_rail', 'label_rail_on',
               'ne_sfield', 'ne_sfield_text', 'ne_sfield_hint', 'ne_sfield_clear',
               'btn_return', 'btn_backtoplayer', 'rm_scrim', 'rm_card', 'rp_scrim', 'rp_card',
-              'vs_scrim', 'vs_card', 'vs_hair', 'vs_glyph4', 'vs_glyph5', 'vs_glyph6', 'vs_glyph7', 'vs_glyph8', 'vs_glyph9')
-PAGE_NAMES += tuple(f'vs_item{i}' for i in range(10)) + tuple(f'vs_label{i}' for i in range(10)) + tuple(f'vs_tick{i}' for i in range(6)) + tuple(f'vs_sub{i}' for i in range(4))
+              'vs_scrim', 'vs_card', 'vs_hair', 'vs_glyph4', 'vs_glyph5', 'vs_glyph6', 'vs_glyph7')
+PAGE_NAMES += tuple(f'vs_item{i}' for i in range(8)) + tuple(f'vs_label{i}' for i in range(8)) + tuple(f'vs_tick{i}' for i in range(6)) + tuple(f'vs_sub{i}' for i in range(4))
 PAGE_NAMES += tuple(f'rm_item{i}' for i in range(8)) + tuple(f'rm_label{i}' for i in range(8)) + tuple(f'rm_icon{i}' for i in range(8)) + tuple(f'rm_hair{i}' for i in range(4))
 PAGE_NAMES += tuple(f'rp_item{i}' for i in range(O['RM_POPUP_ROWS'])) + tuple(f'rp_label{i}' for i in range(O['RM_POPUP_ROWS'])) + tuple(f'rp_icon{i}' for i in range(O['RM_POPUP_ROWS'])) + ('rp_hair0', 'rp_hair1')
 NE_ICON_NAMES = ('pod_ic_netease', 'pod_ic_lsstats', 'pod_ic_artists', 'pod_ic_podcasts', 'pod_ic_fav', 'pod_ic_eq', 'pod_ic_playlists', 'pod_ic_search',
@@ -2968,7 +2597,7 @@ def refresh_tests(ctx):
 
 
 def lifecycle_tests(ctx):
-    """Session lifetime: pause/stop keepalive, external queue/Radio/stop deactivate, prep steal, scrobble, likes, timer removal."""
+    """Session lifetime: pause/stop keepalive, external queue/Radio/stop deactivate, prep steal, scrobble, timer removal."""
     expect = ctx.expect
 
     # pause/stop keep the mapping, snapshot and timer alive but do not refresh future URLs
@@ -3089,27 +2718,6 @@ def lifecycle_tests(ctx):
     mc.call(PSYMS['ne_play_step'], a0=125000, count=80_000_000)
     expect(mc.call(PSYMS['ne_api_step'], count=20_000_000) == 0, 'a pause resets the accumulated play time')
 
-    # likes: optimistic, result consumed, rollback + toast on failure, immediate guard failure
-    ml, _, recsl = _session([2600, 2601], now=1000)
-    ml.play(recsl, 0)
-    ml.site.reqs.clear(); ml.site.answers = [{'rc': 0, 'code': 200, 'body': b'{"code":200}'}]
-    expect(_s32(ml.call(PSYMS['ne_like_toggle'], a0=recsl[0], count=5_000_000)) == 1 and ml.call(PSYMS['ne_rec_liked'], a0=recsl[0], count=1_000_000) == 1,
-           'like toggles optimistically to liked')
-    expect(ml.call(PSYMS['ne_api_step'], count=100_000_000) == 1 and len(ml.site.reqs) == 1
-           and ml.site.reqs[0]['url'].endswith('/api/radio/like') and form_dict(ml.site.reqs[0]).get('like') == 'true', 'the like request carries like=true')
-    ml.call(PSYMS['ne_play_step'], a0=2000, count=80_000_000)
-    expect(ml.call(PSYMS['ne_rec_liked'], a0=recsl[0], count=1_000_000) == 1, 'successful like stays')
-    ml.site.answers = [{'rc': 0, 'code': 500, 'body': b''}]
-    expect(_s32(ml.call(PSYMS['ne_like_toggle'], a0=recsl[0], count=5_000_000)) == 0, 'unlike is optimistic')
-    ml.call(PSYMS['ne_api_step'], count=100_000_000)
-    ml.call(PSYMS['ne_play_step'], a0=2500, count=80_000_000)
-    failed_toasts = toasts(ml)
-    expect(ml.call(PSYMS['ne_rec_liked'], a0=recsl[0], count=1_000_000) == 1 and failed_toasts == ['Try Again'],
-           'a failed unlike rolls back to liked and toasts')
-    ml.wifi = 0
-    expect(_s32(ml.call(PSYMS['ne_like_toggle'], a0=recsl[0], count=5_000_000)) == -1 and toasts(ml) == ['Try Again'], 'a guard failure refuses and toasts')
-    ml.wifi = 4
-    expect(_s32(ml.call(PSYMS['ne_like_toggle'], a0=ml.record(rid=5), count=5_000_000)) == -1, 'a non-NetEase record cannot be liked')
 
 
 
@@ -3119,10 +2727,6 @@ def _page_route(state=None):
     def ans(req):
         url = req['url']
         form = form_dict(req)
-        if url.endswith('/api/radio/like'):
-            if state.get('like_fail'):
-                return {'rc': 0, 'code': 500, 'body': b''}
-            return _body({'code': 200})
         if url.endswith('/api/song/like/get'):
             return _body({'code': 200, 'ids': state.get('likes', [])})
         if url.endswith('/api/nuser/account/get'):
@@ -3199,7 +2803,7 @@ def _open_logged(answers=None):
 
 
 def favorites_ui_tests(ctx):
-    """NetEase liked stars on song rows (patch/nepage.c): Daily Recommendations, Like/rollback, Cached Songs, search, long/badge titles."""
+    """NetEase liked stars on song rows (patch/nepage.c): Daily Recommendations, read-only stars, Cached Songs, search, long/badge titles."""
     expect = ctx.expect
     FS, GAP, ROOM, DOWN = (O[k] for k in ('FS_STAR', 'FS_STAR_GAP', 'FS_STAR_ROOM', 'FS_STAR_DY'))
     width = lambda text: sum(16 if ord(c) >= 0x2e80 or c == '…' else 8 for c in text)
@@ -3239,28 +2843,20 @@ def favorites_ui_tests(ctx):
            f'the liked title rect is {ROOM} px narrower than its unliked room ({a[0]}, {b[0]}, base {base})')
     expect(tuple(a[1][0][2]) == star_at(a[0], 'Song A'), f'the star follows the drawn title ({a[1][0][2]}, want {star_at(a[0], "Song A")})')
 
-    # Like Song B from its row sheet: both rows then have stars
+    # the track sheet has no Like/Unlike or playlist write action; tapping a row changes no liked state
     page_tap(m, text_y(m, 'Song B'), x=300)
-    page_click(m, 'rm_item1')
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the like request runs')
-    page_tick(m)
-    got, stars, texts = rows(m)
-    a, b = got.get('Song A'), got.get('Song B')
-    expect(a and b and len(a[1]) == 1 and len(b[1]) == 1 and len(stars) == 2
-           and b[0][2] == base - ROOM and tuple(b[1][0][2]) == star_at(b[0], 'Song B'),
-           f'after liking Song B both rows have stars and Song B is {ROOM} px narrower ({a}, {b}, stars={len(stars)})')
-
-    # a failing Like rolls the optimistic star back
-    m = open_daily({'likes': ['1001'], 'like_fail': True})
-    page_tap(m, text_y(m, 'Song B'), x=300)
-    page_click(m, 'rm_item1')
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the failing like request runs')
-    page_tick(m)
-    tt = toasts(m)
-    got, stars, texts = rows(m)
-    b = got.get('Song B')
-    expect(b and not b[1] and b[0][2] == base and 'Try Again' in tt,
-           f'a failed like rolls the star back and toasts ({b}, {tt}, stars={len(stars)})')
+    labels = [m.wtext.get(m.widgets[f'rm_label{i}']) for i in range(8)
+              if m.props.get((m.widgets[f'rm_item{i}'], 'visible'), 0) == 1]
+    expect('Like' not in labels and 'Unlike' not in labels, f'the NetEase sheet offers no Like action ({labels})')
+    expect('Add to Playlist' not in labels and 'Remove from Playlist' not in labels,
+           f'the NetEase sheet offers no playlist write action ({labels})')
+    expect(not any('/api/radio/like' in r['url'] for r in m.site.reqs), 'opening/tapping a NetEase row sends no like write')
+    got, _, _ = rows(m)
+    expect(got.get('Song B') and not got['Song B'][1], 'an unliked row stays unstarred')
+    page_click(m, 'rm_scrim')
+    expect(m.call(PSYMS['ne_api_step'], count=1_000_000) == 0
+           and not any('/api/radio/like' in r['url'] for r in m.site.reqs),
+           'tapping a NetEase row changes no liked state')
 
     # Cached Songs: a cached liked song row shows the star
     m = page_m([_page_route({'likes': ['7501']})], logged=True)
@@ -3369,7 +2965,7 @@ def favorites_ui_tests(ctx):
     _, _, blits, _ = page_paint(m)
     expect(not [b for b in blits if b[2][2:] == (FS, FS)], 'the Favorites list itself paints no row star blits')
 
-    # unliking a song in Favorites removes it once the like request succeeds; a failed unlike keeps it
+    # Favorites lists the liked tracks without a Like/Unlike action
     m = _open_logged(_page_route({'likes': ['1001', '1002']}))
     page_tap(m, text_y(m, 'My Music'))
     page_tap(m, text_y(m, 'Favorites'))
@@ -3379,50 +2975,41 @@ def favorites_ui_tests(ctx):
     page_tick(m)
     expect('Song A' in paint_text(m) and 'Song B' in paint_text(m), 'both liked tracks start in Favorites')
     page_tap(m, text_y(m, 'Song A'), x=300)
-    expect(m.wtext.get(m.widgets['rm_label1']) == 'Unlike', 'the Favorites track sheet offers Unlike')
-    page_click(m, 'rm_item1')
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the unlike request runs')
-    page_tick(m)
-    texts = paint_text(m)
-    expect('Song A' not in texts and 'Song B' in texts,
-           f'unliking a song in Favorites removes the row without a manual refresh ({texts})')
-    # closing and reopening Favorites from the cached playlist list still hides the unliked row
-    page_click(m, 'btn_return')
-    page_tap(m, text_y(m, 'Favorites'))
-    page_tick(m)
-    texts = paint_text(m)
-    expect('Song A' not in texts and 'Song B' in texts,
-           f'reopening Favorites from cache keeps the unliked row pruned ({texts})')
+    labels = [m.wtext.get(m.widgets[f'rm_label{i}']) for i in range(8)
+              if m.props.get((m.widgets[f'rm_item{i}'], 'visible'), 0) == 1]
+    expect('Like' not in labels and 'Unlike' not in labels, f'the Favorites sheet offers no Like action ({labels})')
+    page_click(m, 'rm_scrim')
+    expect('Song A' in paint_text(m) and 'Song B' in paint_text(m)
+           and not any('/api/radio/like' in r['url'] for r in m.site.reqs),
+           'tapping a Favorites row leaves the liked set and rows unchanged')
 
-    m = _open_logged(_page_route({'likes': ['1001', '1002'], 'like_fail': True}))
+    # a later liked fetch after a failed attempt prunes the open Favorites list
+    state = {'likes': ['1001']}
+    base_route = _page_route(state)
+    attempts = {'n': 0}
+    def retry_route(req):
+        if req['url'].endswith('/api/song/like/get'):
+            attempts['n'] += 1
+            if attempts['n'] == 1:
+                return {'rc': 0, 'code': 500, 'body': b''}
+        return base_route(req)
+    m = _open_logged(retry_route)
     page_tap(m, text_y(m, 'My Music'))
     page_tap(m, text_y(m, 'Favorites'))
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the failing-unlike Favorites resolution runs')
+    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the Favorites resolution runs')
     page_tick(m)
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the failing-unlike playlist tracks load')
+    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the liked playlist tracks load')
     page_tick(m)
-    page_tap(m, text_y(m, 'Song A'), x=300)
-    page_click(m, 'rm_item1')
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the failing unlike request runs')
+    expect('Song A' in paint_text(m) and 'Song B' in paint_text(m),
+           'the open Favorites list shows both tracks before the liked set loads')
+    m.clock += 30000
     page_tick(m)
-    tt = toasts(m)
-    texts = paint_text(m)
-    expect('Song A' in texts and 'Song B' in texts and 'Try Again' in tt,
-           f'a failed unlike keeps the Favorites row and toasts Try Again ({texts}, {tt})')
-
-    # a like change from outside the page (e.g. Now Playing) also prunes the open Favorites list
-    m = _open_logged(_page_route({'likes': ['1001', '1002']}))
-    page_tap(m, text_y(m, 'My Music'))
-    page_tap(m, text_y(m, 'Favorites'))
-    m.call(PSYMS['ne_api_step'], count=200_000_000); page_tick(m)
-    m.call(PSYMS['ne_api_step'], count=200_000_000); page_tick(m)
-    rec = m.record(rid=0x7e000000, name='1002')
-    expect(_s32(m.call(PSYMS['ne_like_toggle'], a0=rec, count=5_000_000)) == 0, 'an external unlike starts')
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the external unlike request runs')
+    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the retried likes fetch runs')
     page_tick(m)
     texts = paint_text(m)
-    expect('Song B' not in texts and 'Song A' in texts,
-           f'an external unlike prunes the open Favorites list on the next tick ({texts})')
+    expect('Song B' not in texts and 'Song A' in texts
+           and not any('/api/radio/like' in q['url'] for q in m.site.reqs),
+           f'a later liked fetch prunes the open Favorites list without any like write ({texts})')
 
     # the playlist id captured from Created Playlists avoids another /api/user/playlist request
     m = _open_logged(_page_route({'likes': ['1001', '1002']}))
@@ -3610,96 +3197,27 @@ def favorites_ui_tests(ctx):
     expect('Song A' in paint_text(m), 'Favorites opens the liked playlist from the cache-resolved id')
 
 
-PLAYLIST_UI_KEYS = ('Manage Playlists', 'Edit Playlist Info', 'Edit Info', 'Name', 'Description', 'Tags', 'Privacy', 'Public', 'Private',
-                    'Add a description', 'None', 'Separate tags with ;', 'Collect', 'Uncollect', 'Collected', 'Uncollected',
-                    'Delete Playlist', 'Delete Playlist?', 'Uncollect Playlist?', 'Uncollect %d playlists?', 'Delete %d playlists?',
-                    'Playlists Deleted', 'Uncollected Playlists', 'Sort', 'Change Song Sort', 'Manual Sort', 'Added Newest First',
-                    'Added Oldest First', 'By Song Title', 'By Album', 'By Artist', 'Keep Unavailable Songs Last', 'Playlist is too large')
-PLAYLIST_UI_ICONS = {'pod_ic_vsnew': 'list-plus', 'pod_ic_vsmanage': 'list-checks', 'pod_ic_vsedit': 'pencil',
-                     'pod_ic_vssort': 'arrow-up-down', 'pod_ic_vseditinfo': 'pencil-line', 'pod_ic_vscollect': 'heart'}
-
-
 def playlist_ui_asset_tests(ctx):
-    """Playlist operation asset: the hidden list-plus button, four shared card action slots, the hidden manage/edit bars, 13-language strings and icons."""
+    """NetEase playlist lists are read-only: no list-plus/manage/edit bars, playlist action card slots or playlist write text."""
     expect = ctx.expect
-    import awtk_strings
-    import mod_icons
-    import pod_i18n
-    import pod_ui
     raw = os.path.join(WORK, 'rootfs/release/assets/default/raw')
     tree = awtk_ui.parse(open(os.path.join(raw, 'ui/m1plus_nemusic.bin'), 'rb').read())
-    f = tree.find
-    want = ('btn_listplus', 'vs_item8', 'vs_item9', 'vs_label8', 'vs_label9', 'vs_glyph8', 'vs_glyph9',
-            'ne_manage_bar', 'ne_manage_act', 'ne_edit_bar', 'ne_edit_del', 'ne_edit_add')
-    missing = [n for n in want if f(n) is None]
-    expect(not missing, f'the NetEase asset has the playlist operation controls (missing: {missing})')
-    if missing: return
-
-    # new buttons and bars start hidden AND insensitive; the card's slot labels and glyphs are insensitive inside their row buttons
-    hidden_ws = ('btn_listplus', 'vs_item8', 'vs_item9', 'ne_manage_bar', 'ne_manage_act', 'ne_edit_bar', 'ne_edit_del', 'ne_edit_add')
-    shown = [n for n in hidden_ws if (f(n).get('visible'), f(n).get('sensitive')) != ('false', 'false')]
-    expect(not shown, f'the new playlist controls start visible=false and sensitive=false ({shown})')
-    expect(all(f(f'vs_label{i}').get('sensitive') == 'false' and f(f'vs_glyph{i}').get('sensitive') == 'false'
-               and any(c.name == f'vs_label{i}' for c in f(f'vs_item{i}').children)
-               and any(c.name == f'vs_glyph{i}' for c in f(f'vs_item{i}').children) for i in (8, 9)),
-           'the action-slot labels and glyphs are insensitive children of their hidden rows')
-
-    # the navbar list-plus button: the Playlists page's left capsule piece at x 168; the title room stays 156 px
-    bl = f('btn_listplus')
-    nb = f('navigationbar_view')
-    expect(bl in nb.children and (bl.x, bl.y, bl.w, bl.h) == (O['NAV_CF_X'], 0, O['NAV_CF_W'], O['NAV_H']) == (168, 0, 46, 50)
-           and bl.get('style') == 'img_btn_style' and bl.get('enable') == 'true'
-           and bl.get('style:normal:icon') == bl.get('style:over:icon') == 'pod_nav_listplus' and bl.get('style:pressed:icon') == 'pod_nav_listplus_down'
-           and bl.get('dirty_rect_tolerance') == str(pod_ui.NAV_ICON_OVERFLOW)
-           and f('label_title').w == 156 and f('label_title').x + f('label_title').w == 214,
-           'btn_listplus is the hidden list-plus glass piece on the 168 slot; the small title still ends at the "..." (156 px)')
-
-    # the shared card's four action slots (6..9): Select, Add to My Albums, Edit, Sort
-    expect([pod_i18n.shown_english(f(f'vs_label{i}')) for i in (6, 7, 8, 9)] == ['Select', 'Add to My Albums', 'Edit', 'Sort']
-           and [f(f'vs_label{i}').get('tr_text') for i in (6, 7, 8, 9)] == ['Select', 'Add to My Albums', 'Edit', 'Sort']
-           and [f(f'vs_glyph{i}').get('image') for i in (6, 7, 8, 9)] == ['pod_ic_vsselect', 'pod_ic_vsadd', 'pod_ic_vsedit', 'pod_ic_vssort']
-           and f('vs_card').get('visible') == 'false' and f('vs_card').get('sensitive') == 'false'
-           and f('vs_tick8') is None and f('vs_tick9') is None,
-           'vs_card has the four NetEase action rows (Select, Add to My Albums, Edit, Sort) with their glyphs and no tick')
-
-    # the hidden manage bar: one centred glass text pill (Delete / Uncollect at run time)
-    mb, ma = f('ne_manage_bar'), f('ne_manage_act')
-    expect((mb.x, mb.y, mb.w, mb.h) == (80, O['WIN_H'] - O['SG_BAR_H'] + (O['SG_BAR_H'] - 42) // 2, 160, 42)
-           and ma in mb.children and (ma.x, ma.y, ma.w, ma.h) == (0, 0, 160, 42)
-           and ma.get('tr_text') == 'Delete' and ma.get('enable') == 'true'
-           and all(ma.get(f'style:{st}:bg_image') == ('sg_selall_glass_down' if st == 'pressed' else 'sg_selall_glass')
-                   and ma.get(f'style:{st}:bg_image_draw_type') == 'patch3_x' for st in ('normal', 'pressed', 'disable', 'focused'))
-           and ma.get('style:normal:text_color') == '#FFFFFF' and ma.get('style:disable:text_color') == pod_ui.SELECT_DIM
-           and ma.get('style:normal:font_size') == '17' and ma.get('style:normal:text_align_h') == 'center',
-           'ne_manage_bar holds the centred glass pill ne_manage_act (initial label Delete, dimmed when disabled)')
-
-    # the hidden edit bar: the local pl_bar / sg_bar capsule geometry, red trash Delete | plus Add
-    eb = f('ne_edit_bar')
-    ed, ea = f('ne_edit_del'), f('ne_edit_add')
-    expect((eb.x, eb.y, eb.w, eb.h) == ((320 - 2 * pod_ui.SB_SLOT_W) // 2, O['WIN_H'] - O['SG_BAR_H'] + (O['SG_BAR_H'] - pod_ui.SB_BTN_H) // 2,
-                                        2 * pod_ui.SB_SLOT_W, pod_ui.SB_BTN_H)
-           and [c.name for c in eb.children] == ['ne_edit_del', 'ne_edit_add']
-           and (ed.x, ed.y, ed.w, ed.h) == (0, 0, pod_ui.SB_SLOT_W, pod_ui.SB_BTN_H)
-           and (ea.x, ea.y, ea.w, ea.h) == (pod_ui.SB_SLOT_W, 0, pod_ui.SB_SLOT_W, pod_ui.SB_BTN_H)
-           and all(b.get('style') == 'img_btn_style' and b.get('enable') == 'true' for b in (ed, ea))
-           and ed.get('style:normal:icon') == 'sg_bar_edel' and ed.get('style:pressed:icon') == 'sg_bar_edel_down' and ed.get('style:disable:icon') == 'sg_bar_edel_off'
-           and ea.get('style:normal:icon') == 'sg_bar_eplus' and ea.get('style:pressed:icon') == 'sg_bar_eplus_down' and ea.get('style:disable:icon') == 'sg_bar_eplus_off',
-           'ne_edit_bar is the centred 120 x 42 capsule: ne_edit_del (red trash) and ne_edit_add (16 px plus) at the local edit-bar slots')
-
-    # every new string exists in all 13 tables (and in the built tables) and is a tr_text key
-    bad = [(k, loc) for k in PLAYLIST_UI_KEYS for loc in pod_i18n.LOCALES
-           if k not in pod_i18n.TEXT or not pod_i18n.TEXT[k].get(loc) or pod_i18n.text_prop(k) != ('tr_text', k)]
-    built = {loc: dict(awtk_strings.load(os.path.join(raw, 'strings', loc + '.bin'))) for loc in pod_i18n.LOCALES}
-    bad_built = [(k, loc) for k in PLAYLIST_UI_KEYS for loc in pod_i18n.LOCALES if built[loc].get(k) != pod_i18n.TEXT.get(k, {}).get(loc)]
-    expect(not bad and not bad_built, f'every playlist operation key has all 13 translations in TEXT and the built tables ({bad[:6]}, {bad_built[:6]})')
-
-    # the icon PNGs: generated by mod_icons and copied into the tree
-    xx = os.path.join(raw, 'images/xx')
-    expect(all(mod_icons.SONGS_IMAGES.get(n, (None,))[0] == g for n, g in PLAYLIST_UI_ICONS.items())
-           and all(os.path.isfile(os.path.join(xx, n + '.png')) and os.path.isfile(os.path.join(mod_icons.PNG, n + '.png'))
-                   and open(os.path.join(xx, n + '.png'), 'rb').read() == open(os.path.join(mod_icons.PNG, n + '.png'), 'rb').read()
-                   for n in PLAYLIST_UI_ICONS),
-           'the six new card-action icons are the Lucide glyphs (list-plus, list-checks, pencil, arrow-up-down, pencil-line, heart) and the committed PNGs are in the tree')
+    gone = ('btn_listplus', 'vs_item8', 'vs_item9', 'vs_label8', 'vs_label9', 'vs_glyph8', 'vs_glyph9',
+            'ne_manage_bar', 'ne_manage_act', 'ne_edit_bar', 'ne_edit_del', 'ne_edit_add', 'ne_pladd', 'ne_pldel')
+    present = [n for n in gone if tree.find(n) is not None]
+    expect(not present, f'the NetEase asset has no playlist write controls (present: {present})')
+    src = open(os.path.join(ROOT, 'patch', 'nepage.c'), encoding='utf-8').read()
+    for text in ('New Playlist', 'Manage Playlists', 'Edit Playlist Info', 'Change Song Sort',
+                 'Add to Playlist', 'Remove from Playlist', 'Delete Playlist', 'Uncollect Playlist?',
+                 'Add to My Albums', 'Remove from My Albums', 'Remove this album from My Albums?',
+                 'Added to My Albums', 'Removed from My Albums', '"Like"', '"Unlike"'):
+        expect(text not in src, f'nepage has no write text or action: {text}')
+    for sym in ('np_toggle_like', 'np_add_album', 'np_remove_album', 'np_is_addable_album_page', 'np_is_my_album_page'):
+        expect(sym not in src, f'nepage has no removed write symbol: {sym}')
+    texts = {w.get('tr_text') for w in tree.walk() if w.get('tr_text')}
+    expect(not (texts & {'Collect', 'Uncollect', 'Add to My Albums', 'Remove from My Albums', 'Like', 'Unlike',
+                         'Add to Playlist', 'Remove from Playlist'}),
+           f'the NetEase asset carries no collection write actions ({sorted(texts & {"Collect", "Uncollect", "Add to My Albums", "Remove from My Albums", "Like", "Unlike", "Add to Playlist", "Remove from Playlist"})})')
 
 
 def ui_tests(ctx):
@@ -3710,19 +3228,18 @@ def ui_tests(ctx):
     expect(tree.name == 'm1plus_nemusic_page' and all(f(n) is not None for n in (
         'btn_return', 'btn_backtoplayer', 'label_title', 'nemusic_title', 'nemusic_listview', 'nemusic_scrollview', 'nemusic_view',
         'label_status', 'ne_spin', 'label_row_title', 'label_row_sub', 'label_badge', 'label_chip_on', 'label_chip_off', 'label_quality_value', 'ne_play', 'ne_shuffle', 'btn_more',
-        'btn_selall', 'ne_bar', 'ne_dl', 'ne_next', 'ne_after', 'ne_pladd', 'ne_pldel', 'ne_move', 'ne_cancel', 'ne_select', 'label_grid_title', 'label_grid_sub',
+        'btn_selall', 'ne_bar', 'ne_dl', 'ne_next', 'ne_after', 'ne_move', 'ne_cancel', 'ne_select', 'label_grid_title', 'label_grid_sub',
         'sg_rail', 'sg_bubble', 'sg_bubble_letter', 'label_hdr', 'label_rail', 'label_rail_on',
         'vs_scrim', 'vs_card', 'vs_hair', 'vs_glyph4', 'vs_glyph5', 'vs_glyph6', 'vs_glyph7',
         'ne_sfield', 'ne_sfield_mag', 'ne_sfield_hint', 'ne_sfield_text', 'ne_sfield_clear',
-        'ne_scan', 'ne_import', 'rm_scrim', 'rm_card', 'rp_scrim', 'rp_card')), 'the main asset has the navbar, list, labels, pills, popup, sheet and list-management controls')
-    expect(f('btn_sort') is None and all(f(n) is not None for n in tuple(f'vs_item{i}' for i in range(10)) + tuple(f'vs_label{i}' for i in range(10)) + tuple(f'vs_tick{i}' for i in range(6)) + tuple(f'vs_sub{i}' for i in range(4)))
-           and f('vs_item8').get('visible') == 'false' and f('vs_item9').get('visible') == 'false',
-           'the NetEase view-sort card has four action slots (Select, Add/Remove My Albums, Edit, Sort), no dedicated sort button and no Download slot')
+        'ne_scan', 'ne_import', 'rm_scrim', 'rm_card', 'rp_scrim', 'rp_card')), 'the main asset has the navbar, list, labels, pills, popup, sheet and selection controls')
+    expect(f('btn_sort') is None and all(f(n) is not None for n in tuple(f'vs_item{i}' for i in range(8)) + tuple(f'vs_label{i}' for i in range(8)) + tuple(f'vs_tick{i}' for i in range(6)) + tuple(f'vs_sub{i}' for i in range(4)))
+           and all(f(n) is None for n in ('vs_item8', 'vs_item9', 'vs_label8', 'vs_label9', 'vs_glyph8', 'vs_glyph9')),
+           'the NetEase view-sort card has two action slots (Select, Select) with no album action slot, no dedicated sort button and no Download slot')
     sa, bar, dl = f('btn_selall'), f('ne_bar'), f('ne_dl')
     expect((sa.get('visible'), sa.get('sensitive')) == ('false', 'false') and (bar.get('visible'), bar.get('sensitive')) == ('false', 'false')
            and dl.get('style:normal:icon') == 'sg_bar_dl' and f('ne_next').get('style:normal:icon') == 'sg_bar_next'
-           and f('ne_after').get('style:normal:icon') == 'sg_bar_after' and f('ne_pladd').get('style:normal:icon') == 'sg_bar_pladd'
-           and f('ne_pldel').get('style:normal:icon') == 'sg_bar_pldel' and f('ne_select').get('visible') == 'false'
+           and f('ne_after').get('style:normal:icon') == 'sg_bar_after' and f('ne_select').get('visible') == 'false'
            and f('ne_move').get('visible') == 'false' and f('ne_move').get('sensitive') == 'false'
            and f('ne_move').get('tr_text') == 'Move to Folder' and f('ne_move').get('style:normal:bg_color') == '#E5E5EA'
            and f('ne_move').get('style:disable:text_color') == '#98989D' and f('ne_move').get('style:normal:font_size') == '18'
@@ -3730,23 +3247,24 @@ def ui_tests(ctx):
            and f('ne_cancel').get('tr_text') == 'Cancel' and f('ne_cancel').get('style:normal:bg_color') == '#E5E5EA'
            and (f('ne_cancel').x, f('ne_cancel').y, f('ne_cancel').w, f('ne_cancel').h) == (16, O['WIN_H'] - O['SG_BAR_H'] + (O['SG_BAR_H'] - O['SG_PILL_H']) // 2, 288, O['SG_PILL_H'])
            and f('rp_item5') is not None
-           and bar.w == 300 and [c.x for c in bar.children] == [0, 60, 120, 180, 240, 6]
-           and [c.name for c in bar.children] == ['ne_dl', 'ne_next', 'ne_after', 'ne_pladd', 'ne_pldel', 'ne_move']
+           and bar.w == 300 and [c.x for c in bar.children] == [60, 120, 180, 6]
+           and [c.name for c in bar.children] == ['ne_dl', 'ne_next', 'ne_after', 'ne_move']
            and f('vs_scrim').get('visible') == 'false' and f('vs_card').get('visible') == 'false'
            and f('vs_sub0').get('visible') == 'false' and f('vs_label0').get('tr_text') == 'Default'
            and [f(f'vs_label{i}').get('tr_text') for i in range(4)] == ['Default', 'Title', 'Tracks', 'Plays']
-           and [f(f'vs_label{i}').get('tr_text') for i in (6, 7, 8, 9)] == ['Select', 'Add to My Albums', 'Edit', 'Sort']
+           and [f(f'vs_label{i}').get('tr_text') for i in (6, 7)] == ['Select', 'Select']
+           and all(f(f'rm_label{i}').get('tr_text') not in ('Like', 'Unlike', 'Add to Playlist', 'Remove from Playlist') for i in range(8))
            and 'ne_like' not in [w.name for w in tree.walk()]
            and f('sg_rail').get('visible') == 'false' and f('sg_bubble').get('visible') == 'false'
            and f('label_hdr').get('visible') == 'false' and f('label_rail').get('visible') == 'false' and f('label_rail_on').get('visible') == 'false'
            and f('label_grid_title').get('style:normal:font_size') == '18' and f('label_grid_title').get('style:normal:text_color') == '#FFFFFF'
            and f('label_grid_sub').get('style:normal:font_size') == '15' and f('label_grid_sub').get('style:normal:text_color') == '#AAAAAA'
            and all(os.path.isfile(os.path.join(WORK, 'rootfs/release/assets/default/raw/images/xx', n + '.png'))
-                   for n in ('sg_bar_dl', 'sg_bar_next', 'sg_bar_after', 'sg_bar_pladd', 'sg_bar_pldel', 'pod_ic_vsadd', 'pod_ic_vstrash', 'pod_ic_vsselect',
-                             'pod_ic_vsnew', 'pod_ic_vsmanage', 'pod_ic_vsedit', 'pod_ic_vssort', 'pod_ic_vseditinfo', 'pod_ic_vscollect'))
+                   for n in ('sg_bar_dl', 'sg_bar_next', 'sg_bar_after', 'pod_ic_vsadd', 'pod_ic_vstrash', 'pod_ic_vsselect'))
            and not any(os.path.exists(os.path.join(WORK, 'rootfs/release/assets/default/raw/images/xx', n + '.png'))
-                       for n in ('sg_bar_like', 'pod_nav_sort', 'pod_nav_sort_down')),
-           'the NetEase asset holds the view-sort card without Download, a five-slot select bar (Download, Play Next, Play After, Add/Remove Playlist) plus hidden Move to Folder, a six-row popup, and no sort-button icons')
+                       for n in ('sg_bar_like', 'pod_nav_sort', 'pod_nav_sort_down', 'sg_bar_pladd', 'sg_bar_pldel', 'pod_ic_vsnew', 'pod_ic_vsmanage',
+                                 'pod_ic_vsedit', 'pod_ic_vssort', 'pod_ic_vseditinfo', 'pod_ic_vscollect')),
+           'the NetEase asset holds the view-sort card with Select only and no song write action labels, a three-slot select bar (Download, Play Next, Play After) plus hidden Move to Folder, a six-row popup, and no playlist-write icons')
     sf, sh, st, sc = f('ne_sfield'), f('ne_sfield_hint'), f('ne_sfield_text'), f('ne_sfield_clear')
     expect(f('label_title').w == 156 and f('nemusic_title').w == 296 and f('btn_search') is None
            and f('btn_more').x == 214 and f('btn_more').get('style:normal:icon') == 'pod_nav_more'
@@ -3909,33 +3427,19 @@ def ui_tests(ctx):
     m.trap_log = []
     page_click(m, 'ne_shuffle')
     expect(m.trap_log and m.trap_log[0][2:] == (2, 0, 1), 'the Shuffle pill starts at the first track with shuffle on')
-    # row "..." opens the two-row sheet; Play Now starts the row; Like sends the browse like and toggles the label
+    # row "..." opens the read-only sheet; Play Now starts the row and no Like/write action is offered
     page_tap(m, text_y(m, 'Song A'), x=300)
-    expect(m.props.get((m.widgets['rm_card'], 'visible')) == 1 and m.wtext.get(m.widgets['rm_label0']) == 'Play Now'
-           and m.wtext.get(m.widgets['rm_label1']) == 'Like', f'the track row ... opens Play Now / Like ({m.wtext.get(m.widgets["rm_label0"])}, {m.wtext.get(m.widgets["rm_label1"])})')
+    labels = [m.wtext.get(m.widgets[f'rm_label{i}']) for i in range(8)
+              if m.props.get((m.widgets[f'rm_item{i}'], 'visible'), 0) == 1]
+    expect(m.props.get((m.widgets['rm_card'], 'visible')) == 1
+           and labels and labels[0] == 'Play Now'
+           and not any(x in labels for x in ('Like', 'Unlike', 'Add to Playlist', 'Remove from Playlist')),
+           f'the track row ... opens a read-only sheet ({labels})')
     m.trap_log = []
     page_click(m, 'rm_item0')
     expect(m.trap_log and m.trap_log[0][2:] == (2, 0, 0), 'Play Now calls ne_play_start for that row')
-    page_tap(m, text_y(m, 'Song A'), x=300)
-    page_click(m, 'rm_item1')
-    expect(m.call(PSYMS['ne_api_step'], count=100_000_000) == 1 and any(q['url'].endswith('/api/radio/like') and form_dict(q).get('like') == 'true' for q in m.site.reqs),
-           'Like queues a like=true request for the browse row')
-    page_tick(m)
-    page_tap(m, text_y(m, 'Song A'), x=300)
-    expect(m.wtext.get(m.widgets['rm_label1']) == 'Unlike', 'a successful Like switches the row sheet to Unlike')
-
-    # rollback path with a failing like endpoint
-    st = {'like_fail': True}
-    mr = _open_logged(_page_route(st))
-    page_tap(mr, text_y(mr, 'Recommendations')); page_tap(mr, text_y(mr, 'Daily Recommendations'))
-    mr.call(PSYMS['ne_api_step'], count=200_000_000); page_tick(mr)
-    page_tap(mr, text_y(mr, 'Song A'), x=300)
-    page_click(mr, 'rm_item1')
-    mr.call(PSYMS['ne_api_step'], count=100_000_000)
-    page_tick(mr)
-    expect('Try Again' in toasts(mr), f'a failed browse like shows Try Again and rolls back ({toasts(mr)})')
-    page_tap(mr, text_y(mr, 'Song A'), x=300)
-    expect(mr.wtext.get(mr.widgets['rm_label1']) == 'Like', 'the failed Like rolls the sheet back to Like')
+    expect(not any(q['url'].endswith('/api/radio/like') for q in m.site.reqs),
+           'the track row sheet sends no like write')
 
     # daily recommendations, empty, error, guard and retry
     m = _open_logged(_page_route())
@@ -3985,6 +3489,35 @@ def ui_tests(ctx):
     expect('Album X' in paint_text(m) and 'Artist X' in paint_text(m), 'Albums lists the subscribed albums')
     page_tap(m, text_y(m, 'Album X')); m.call(PSYMS['ne_api_step'], count=200_000_000); page_tick(m)
     expect('Song A' in paint_text(m) and 'Song B' in paint_text(m), 'an album opens its songs')
+    page_click(m, 'btn_more')
+    labels = [m.wtext.get(m.widgets[f'vs_label{i}']) for i in range(8)]
+    expect(vis(m, 'vs_card') == (1, 1) and vis(m, 'vs_item6') == (1, 1) and vis(m, 'vs_item7') == (0, 0)
+           and not any(x in labels for x in ('Collect', 'Uncollect', 'Add to My Albums', 'Remove from My Albums'))
+           and 'Collect' not in paint_text(m) and 'Uncollect' not in paint_text(m),
+           f'the NetEase album page offers no album or song write action ({labels})')
+    page_click(m, 'btn_more')
+
+    # read-only playlist navigation: Created/Subscribed lists and a playlist detail play a track without write requests
+    m = _open_logged(_page_route())
+    m.traps[PSYMS['ne_play_start']] = 'play'; m.handlers[PSYMS['ne_play_start']] = 'play_trap'; m.trap_log = []
+    page_tap(m, text_y(m, 'My Music'))
+    page_tap(m, text_y(m, 'Created Playlists'))
+    m.call(PSYMS['ne_api_step'], count=200_000_000); page_tick(m)
+    expect('Created 2' in paint_text(m), 'Created Playlists lists the owned playlist')
+    page_tap(m, text_y(m, 'Created 2'), x=200)
+    m.call(PSYMS['ne_api_step'], count=200_000_000); page_tick(m)
+    expect('Song B' in paint_text(m), 'a Created playlist opens its tracks')
+    page_tap(m, text_y(m, 'Song B'))
+    expect(m.trap_log and m.trap_log[0][0] == 'play', 'tapping a playlist track starts playback')
+    page_click(m, 'btn_return'); page_click(m, 'btn_return')
+    page_tap(m, text_y(m, 'Subscribed Playlists'))
+    m.call(PSYMS['ne_api_step'], count=200_000_000); page_tick(m)
+    expect('Fav' in paint_text(m), 'Subscribed Playlists lists the subscribed playlist')
+    write_paths = ('/api/playlist/create', '/api/playlist/delete', '/api/playlist/manipulate/tracks', '/api/playlist/subscribe',
+                   '/api/playlist/unsubscribe', '/api/playlist/order/update', '/api/playlist/update/')
+    expect(not [q for q in m.site.reqs if any(x in q['url'] for x in write_paths)],
+           'playlist browsing and playback send no write request')
+
     # a playlist claiming more than 1000 tracks marks the caption
     def trunc_route(req):
         if req['url'].endswith('/api/v6/playlist/detail'):
@@ -4212,7 +3745,7 @@ def isolation_tests(ctx):
         iso = _Iso(m)
         idset = set(ids)
         state = {'liked': liked, 'size': size, 'sid': sid, 'level': level, 'cover': cover, 'thumb': thumb}
-        calls = {'cover': [], 'thumb': [], 'like': [], 'liked': [], 'size': [], 'sid': [], 'level': [],
+        calls = {'cover': [], 'thumb': [], 'liked': [], 'size': [], 'sid': [], 'level': [],
                  'sba_track': [], 'sba_cover': []}
 
         def ours(mm, a0, a1, a2, a3):
@@ -4242,7 +3775,6 @@ def isolation_tests(ctx):
         iso.add('ne_rec_cover', cover_fn)
         iso.add('ne_rec_thumb', thumb_fn)
         iso.add('ne_rec_liked', lambda mm, a0, a1, a2, a3: (calls['liked'].append(rid_of(mm, a0)), state['liked'])[1])
-        iso.add('ne_like_toggle', lambda mm, a0, a1, a2, a3: (calls['like'].append(rid_of(mm, a0)), state.__setitem__('liked', 1 - state['liked']), state['liked'])[2])
         iso.add('ne_rec_size', lambda mm, a0, a1, a2, a3: (calls['size'].append(rid_of(mm, a0)), state['size'])[1])
 
         def sid_fn(mm, a0, a1, a2, a3):
@@ -4323,28 +3855,28 @@ def isolation_tests(ctx):
     state['liked'] = 1
     expect(_s32(m.call(PSYMS['lvp_fav'], a0=nrec, count=2_000_000)) == 1, 'lvp_fav: a liked NetEase record is favourite')
 
-    # lvp_star on LVGL Now Playing toggles the NetEase like and writes no stock myfav
+    # lvp_star on LVGL Now Playing is read-only for NetEase: the liked display stays and no write or stock myfav runs
     sid = 0x60000023
     m = lvmod.playing(); m.install_libcstl()
     q = m.deques[m.word(pod.DATA['PLAY_QUEUE'][0])]
     rec = q[m.play_pos]
     m.setword(rec + O['REC_ID'], sid); m.setword(rec + O['REC_PATH'], m.cstr('https://m7.music.126.net/23.flac'))
-    iso = _Iso(m); state = {'liked': 0, 'gen': 1}; calls = {'like': [], 'liked': []}
+    iso = _Iso(m); state = {'liked': 1, 'gen': 1}; calls = {'liked': []}
     def ours(mm, a0, a1, a2, a3): return int(bool(a0) and rid_of(mm, a0) == sid)
-    def like_fn(mm, a0, a1, a2, a3):
-        calls['like'].append(rid_of(mm, a0)); state['liked'] = 1 - state['liked']; state['gen'] += 1; return state['liked']
     def liked_fn(mm, a0, a1, a2, a3):
         calls['liked'].append(rid_of(mm, a0)); return state['liked']
     iso.add('ne_rec_ours', ours)
     iso.add('ne_rec_cover', lambda mm, a0, a1, a2, a3: -1)
     iso.add('ne_rec_thumb', lambda mm, a0, a1, a2, a3: -1)
     iso.add('ne_rec_liked', liked_fn)
-    iso.add('ne_like_toggle', like_fn)
     iso.add('ne_likes_gen', lambda mm, a0, a1, a2, a3: state['gen'])
-    m.tick(60); m.settle(); m.calls = []; m.fav_rows = []
+    m.tick(60); m.settle()
+    expect(_s32(m.call(PSYMS['lvp_fav'], a0=rec, count=2_000_000)) == 1, 'the NetEase record starts liked')
+    m.calls = []; m.fav_rows = []
     m.tap_at(232, 328); m.tick(10)
-    expect(calls['like'] == [sid] and state['liked'] == 1 and _s32(m.call(PSYMS['lvp_fav'], a0=rec, count=2_000_000)) == 1,
-           f'LVGL Now Playing star toggles the NetEase like ({calls["like"]}, {state["liked"]})')
+    expect(state['liked'] == 1 and state['gen'] == 1
+           and _s32(m.call(PSYMS['lvp_fav'], a0=rec, count=2_000_000)) == 1,
+           'LVGL Now Playing star leaves the NetEase liked state and display unchanged')
     expect(not m.fav_rows and not [c for c in m.calls if c[0] in ('checkFavExist', 'addMyFav', 'deleteMusicFromFav', 'sba_rec_track')],
            'NetEase Now Playing star calls no stock myfav or Subsonic star')
     m.destroy()
@@ -4500,7 +4032,7 @@ def isolation_tests(ctx):
 def review_fix_tests(ctx):
     """Regression tests for the code review findings: result ownership, login safety, failed covers, browse likes, returned level and parser bounds."""
     expect = ctx.expect
-    K_ACCOUNT_LOGIN = 11
+    K_ACCOUNT_LOGIN = 10
     prof = _body({'code': 200, 'profile': {'userId': '42', 'nickname': 'Nick', 'vipType': 3}, 'account': {'id': 42}})
     JAR = 'MUSIC_U=old; __csrf=oldc'
 
@@ -4651,24 +4183,14 @@ def review_fix_tests(ctx):
     m.call(m.thread[0], a0=m.thread[1], count=1 << 30)
     expect(m.read_cstr(pc) in m.fs and len(m.site.reqs) == 2, 'the cached cover downloads after the general cover failure')
 
-    # 8. browse like pending rollback survives a session end; browse state clears on auth changes
-    m, specs, recs = _session([2700], now=1000)
-    like_rec = m.record(rid=0x7e000000, name='browse-song-1')
-    m.site.answers = [{'rc': 0, 'code': 500, 'body': b''}]; m.site.reqs.clear()
-    expect(_s32(m.call(PSYMS['ne_like_toggle'], a0=like_rec, count=5_000_000)) == 1, 'browse like is optimistic')
+    # 8. browse liked state comes from the fetch and clears on auth changes
+    m = api_m([_body({'code': 200, 'ids': [1001]}), {'rc': 0, 'code': 200, 'body': b'{"code":200}'}], jar=JAR)
+    like_rec = m.record(rid=0x7e000000, name='1001')
+    m.call(PSYMS['ne_likes_need'], a0=m.cstr('42'), count=5_000_000)
     m.call(PSYMS['ne_api_step'], count=100_000_000)
-    m.call(PSYMS['ne_play_stop'], count=2_000_000)
-    m.call(PSYMS['ne_play_step'], a0=1500, count=80_000_000)
-    failed_toasts = toasts(m); liked = m.call(PSYMS['ne_rec_liked'], a0=like_rec, count=1_000_000)
-    expect(liked == 0 and 'Try Again' in failed_toasts,
-           f'a failed browse like rolls back and toasts even after the playback session ended ({failed_toasts})')
-    m, specs, recs = _session([2701], now=1000)
-    like_rec = m.record(rid=0x7e000000, name='browse-song-2')
-    m.site.answers = [{'rc': 0, 'code': 200, 'body': b'{"code":200}'}]
-    expect(_s32(m.call(PSYMS['ne_like_toggle'], a0=like_rec, count=5_000_000)) == 1, 'browse like starts before logout')
-    m.call(PSYMS['ne_api_step'], count=100_000_000); m.call(PSYMS['ne_play_step'], a0=1200, count=80_000_000)
-    expect(m.call(PSYMS['ne_rec_liked'], a0=like_rec, count=1_000_000) == 1, 'browse like state exists for the current account')
-    m.site.answers = [{'rc': 0, 'code': 200, 'body': b'{"code":200}'}]
+    m.call(PSYMS['ne_play_step'], a0=1000, count=80_000_000)
+    expect(m.call(PSYMS['ne_rec_liked'], a0=like_rec, count=1_000_000) == 1,
+           'browse liked state comes from the liked fetch')
     m.call(PSYMS['ne_api_logout'], a0=50, count=2_000_000); m.call(PSYMS['ne_api_step'], count=100_000_000)
     m.call(PSYMS['ne_play_step'], a0=1600, count=80_000_000)
     expect(m.call(PSYMS['ne_rec_liked'], a0=like_rec, count=1_000_000) == 0,
@@ -5550,16 +5072,14 @@ def charts_tests(ctx):
     expect(len(m.trap_log) == 1 and m.trap_log[0][0] == 'play' and m.trap_log[0][2:] == (2, 1, 0),
            f'a chart song row starts playback at that row ({m.trap_log})')
     page_tap(m, text_y(m, 'Song A'), x=300)
-    expect(m.props.get((m.widgets['rm_card'], 'visible')) == 1 and m.wtext.get(m.widgets['rm_label1']) == 'Like',
-           'chart songs keep the row ... sheet')
-    page_click(m, 'rm_item1')
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1
-           and any(q['url'].endswith('/api/radio/like') and form_dict(q).get('trackId') == '1001' and form_dict(q).get('like') == 'true'
-                   for q in m.site.reqs),
-           'Like works for a chart songs row')
-    page_tick(m)
-    page_tap(m, text_y(m, 'Song A'), x=300)
-    expect(m.wtext.get(m.widgets['rm_label1']) == 'Unlike', 'a successful chart-song Like switches the sheet to Unlike')
+    labels = [m.wtext.get(m.widgets[f'rm_label{i}']) for i in range(8)
+              if m.props.get((m.widgets[f'rm_item{i}'], 'visible'), 0) == 1]
+    expect(m.props.get((m.widgets['rm_card'], 'visible')) == 1 and labels and labels[0] == 'Play Now'
+           and not any(x in labels for x in ('Like', 'Unlike', 'Add to Playlist', 'Remove from Playlist')),
+           f'chart songs keep the read-only row ... sheet ({labels})')
+    page_click(m, 'rm_scrim')
+    expect(not any(q['url'].endswith('/api/radio/like') for q in m.site.reqs),
+           'a chart songs row sends no like write')
 
     # Back from songs reloads the chart list, restores its offset and then returns through category to root with no stale rows
     charts = CHART_ROWS + [{'id': 300 + i, 'name': f'更多榜单 {i}', 'updateFrequency': '每日更新', 'coverImgUrl': f'https://p1.music.126.net/more{i}'} for i in range(20)]
@@ -6115,21 +5635,17 @@ def artist_ui_tests(ctx):
     expect(m.trap_log and m.trap_log[0][2:] == (2, 0, 1), 'Hot Songs Shuffle starts at the first row shuffled')
     m.trap_log = []
     page_tap(m, text_y(m, 'Song A'), x=300)
-    expect(m.props.get((m.widgets['rm_card'], 'visible')) == 1 and m.wtext.get(m.widgets['rm_label0']) == 'Play Now'
-           and m.wtext.get(m.widgets['rm_label1']) == 'Like', 'a hot song row ... sheet offers Play Now and Like')
+    labels = [m.wtext.get(m.widgets[f'rm_label{i}']) for i in range(8)
+              if m.props.get((m.widgets[f'rm_item{i}'], 'visible'), 0) == 1]
+    expect(m.props.get((m.widgets['rm_card'], 'visible')) == 1 and labels and labels[0] == 'Play Now'
+           and not any(x in labels for x in ('Like', 'Unlike', 'Add to Playlist', 'Remove from Playlist')),
+           f'a hot song row ... sheet offers no write actions ({labels})')
     page_click(m, 'rm_item0')
     expect(m.trap_log and m.trap_log[0][2:] == (2, 0, 0), 'the hot-song row sheet Play Now starts that row')
-    page_tap(m, text_y(m, 'Song A'), x=300)
-    page_click(m, 'rm_item1')
-    expect(m.call(PSYMS['ne_api_step'], count=100_000_000) == 1
-           and any(q['url'].endswith('/api/radio/like') and form_dict(q).get('trackId') == '1001' and form_dict(q).get('like') == 'true'
-                   for q in m.site.reqs), 'Like queues a like=true request for the hot song row')
-    page_tick(m)
-    page_tap(m, text_y(m, 'Song A'), x=300)
-    expect(m.wtext.get(m.widgets['rm_label1']) == 'Unlike', 'a successful hot-song Like switches the row sheet to Unlike')
+    expect(not any(q['url'].endswith('/api/radio/like') for q in m.site.reqs),
+           'the hot-song row sends no like write')
 
     # Back to the artist L1, then Albums: paged list, 64 px two-line rows, album page and Back chain
-    page_click(m, 'btn_return')   # closes the open row sheet first
     page_click(m, 'btn_return')
     expect(m.wtext.get(m.widgets['label_title']) == '林俊杰' and 'Hot Songs' in paint_text(m) and 'Song A' not in paint_text(m),
            'Back from Hot Songs restores the static artist L1 page')
@@ -6386,11 +5902,16 @@ def search_tests(ctx):
            f'the search result is saved under a hashed search cache key ({files})')
     m.traps[PSYMS['ne_play_start']] = 'play'; m.handlers[PSYMS['ne_play_start']] = 'play_trap'; m.trap_log = []
     page_tap(m, text_y(m, '周杰伦 0'), x=300)
-    expect(m.props.get((m.widgets['rm_card'], 'visible')) == 1
-           and [m.wtext.get(m.widgets[f'rm_label{i}']) for i in range(2)] == ['Play Now', 'Like'],
-           'a search result row opens Play Now / Like in its sheet')
+    labels = [m.wtext.get(m.widgets[f'rm_label{i}']) for i in range(8)
+              if m.props.get((m.widgets[f'rm_item{i}'], 'visible'), 0) == 1]
+    expect(m.props.get((m.widgets['rm_card'], 'visible')) == 1 and labels and labels[0] == 'Play Now'
+           and 'Like' not in labels and 'Unlike' not in labels
+           and 'Add to Playlist' not in labels and 'Remove from Playlist' not in labels,
+           f'a search result row opens a read-only sheet ({labels})')
     page_click(m, 'rm_item0')
     expect(m.trap_log and m.trap_log[0][2:] == (2, 0, 0), 'Play Now starts the search result through ne_play_start')
+    expect(not any(q['url'].endswith('/api/radio/like') for q in m.site.reqs),
+           'a search result row sends no like write')
     m.trap_log = []
     page_tap(m, text_y(m, '周杰伦 1'))
     expect(m.trap_log and m.trap_log[0][2:] == (2, 1, 0), 'tapping a search result starts playback at that row')
@@ -7367,10 +6888,10 @@ def cache_tests(ctx):
     expect(any(x.startswith('2 songs') and '1 MB' in x for x in t), f'the Cached Songs footer shows the entry count and total size ({t})')
     page_tap(mc, text_y(mc, 'Artist A')); page_tap(mc, text_y(mc, 'Album'))
     page_tap(mc, text_y(mc, 'Remove A'), x=300)
-    expect(mc.props.get((mc.widgets['rm_card'], 'visible')) == 1 and mc.wtext.get(mc.widgets['rm_label4']) == 'Remove'
-           and mc.props.get((mc.widgets['rm_icon4'], 'image')) == 'pod_ic_remove_red',
+    expect(mc.props.get((mc.widgets['rm_card'], 'visible')) == 1 and mc.wtext.get(mc.widgets['rm_label3']) == 'Remove'
+           and mc.props.get((mc.widgets['rm_icon3'], 'image')) == 'pod_ic_remove_red',
            'a cached row sheet adds Remove with the destructive glyph')
-    page_click(mc, 'rm_item4')
+    page_click(mc, 'rm_item3')
     t = paint_text(mc)
     expect('Remove A' not in t and f'{NE_AUDIO_DIR}/7101.flac' not in mc.fs
            and mc.wtext.get(mc.widgets['label_status']) == 'No Results',
@@ -8534,9 +8055,8 @@ def list_cache_ui_tests(ctx):
            and len(md.site.reqs) == reqs_before and step_job(md) == 0,
            'a fresh M1NL4 detail cache hit paints cached tracks quietly and issues no detail request')
     page_click(md, 'btn_more')
-    expect(vis(md, 'vs_item6') == (1, 1) and vis(md, 'vs_item7') == (0, 0)
-           and vis(md, 'vs_item8') == (0, 0) and vis(md, 'vs_item9') == (0, 0),
-           'a cached liked detail with no fresh metadata still restores Select and hides edit actions')
+    expect(vis(md, 'vs_item6') == (1, 1) and vis(md, 'vs_item7') == (0, 0),
+           'a cached liked detail with no fresh metadata still restores Select and hides album and edit actions')
     page_click(md, 'btn_more')
     dout = _list_out(md, 0xaa)
     expect(_list_load(md, dinfo['key'], dout) == 1 and _list_read(md, dout)['detail_flags'] == flagged,
@@ -8554,7 +8074,7 @@ def list_cache_ui_tests(ctx):
     expect('Song A' in paint_text(md) and md.fs[dfile].startswith(b'M1NL4\t') and rewritten['detail_flags'] == 0,
            'the detail response rewrites the old M1NL3 cache as M1NL4')
 
-    # ---- local like flag is UI-only: paging append saves cache and equal refresh keeps cached pages
+    # ---- paging append saves cache and equal refresh keeps cached pages
     def prog(i):
         return {'id': 9000 + i, 'name': f'Ep {i}', 'mainTrackId': 1000 + i, 'duration': 60000,
                 'coverUrl': f'https://p1.music.126.net/ep/{i}', 'radio': {'name': 'Podcast X', 'picUrl': 'https://p1.music.126.net/r/x'},
@@ -8579,7 +8099,7 @@ def list_cache_ui_tests(ctx):
 
     ml = _open_logged(prog_route)
     enter(ml, 'Podcasts', 'My Subscriptions')
-    expect(step_job(ml) == 1, 'the subscriptions load for the like cache test')
+    expect(step_job(ml) == 1, 'the subscriptions load for the program cache test')
     page_tick(ml)
     page_tap(ml, text_y(ml, 'Podcast X'))
     expect(step_job(ml) == 1, 'the program first page loads')
@@ -8588,24 +8108,17 @@ def list_cache_ui_tests(ctx):
     praw0 = bytes(ml.fs[pfile])
     h0 = _list_cache_info(ml, pfile)
     expect(h0['row_count'] == 50 and h0['first_n'] == 50 and h0['first_more'] == 1 and 'Ep 1' in paint_text(ml),
-           'the program list cache is saved before a local like')
-    page_tap(ml, text_y(ml, 'Ep 1'), x=300)
-    expect(ml.props.get((ml.widgets['rm_card'], 'visible')) == 1 and ml.wtext.get(ml.widgets['rm_label1']) == 'Like',
-           'the program row sheet offers Like')
-    page_click(ml, 'rm_item1')
-    expect(ml.fs[pfile] == praw0, 'a local like does not rewrite the list cache immediately')
-    expect(step_job(ml) == 1, 'the like request runs')
-    page_tick(ml)
+           'the program list cache is saved before paging')
     scroll_bottom(ml)
     page_tick(ml)
-    expect(step_job(ml) == 1 and prog_calls[-1][0] == 50, 'paging after a local like requests offset 50')
+    expect(step_job(ml) == 1 and prog_calls[-1][0] == 50, 'paging the program list requests offset 50')
     page_tick(ml)
     ml.clock += 2000; page_tick(ml)
     h1 = _list_cache_info(ml, pfile)
     row_flags = int(h1['raw'].split(b'\n')[1].split(b'\t')[1])
     expect(h1['row_count'] == 51 and h1['first_n'] == 50 and h1['first_more'] == 1
            and b'Ep 51' in h1['raw'] and not (row_flags & 0x40) and h1['raw'] != praw0,
-           f'a paging append after a local like saves the full cache with UI-only like bits masked ({row_flags})')
+           f'a paging append saves the full cache with UI-only like bits masked ({row_flags})')
     praw1 = h1['raw']
 
     ml.wall += NE_LIST_TTL_S + 1
@@ -8615,17 +8128,14 @@ def list_cache_ui_tests(ctx):
     page_tick(ml)
     page_tap(ml, text_y(ml, 'Podcast X'))
     expect('Ep 1' in paint_text(ml), 'the reopened cached program list shows rows before refreshing')
-    page_tap(ml, text_y(ml, 'Ep 2'), x=300)
-    expect(ml.wtext.get(ml.widgets['rm_label1']) == 'Like', 'the second program row offers Like')
-    page_click(ml, 'rm_item1')
     off2 = scroll_bottom(ml)
     expect('Ep 51' in paint_text(ml, off2), 'the cached second program page paints before the refresh')
-    expect(step_job(ml) == 1 and prog_calls[-1][0] == 0, 'the program background refresh runs after a local like')
+    expect(step_job(ml) == 1 and prog_calls[-1][0] == 0, 'the program background refresh runs')
     page_tick(ml)
     expect(ml.fs[pfile] == praw1 and not any(NE_LIST_DIR in str(c) for c in ml.calls),
-           'a local like does not make an equal program refresh rewrite the cache')
+           'an equal program refresh does not rewrite the cache')
     expect('Ep 51' in paint_text(ml, off2) and ml.props.get((ml.sv, 'yoffset')) == off2,
-           'an equal program refresh after a local like keeps cached pages and scroll')
+           'an equal program refresh keeps cached pages and scroll')
 
     # ---- account API owner hooks: account/account_login/import write owner, change clears, logout clears
     ma = api_m([_profile(uid='42')], jar='MUSIC_U=token; __csrf=csrf')
@@ -10240,26 +9750,26 @@ def download_ui_tests(ctx):
     page_tap(m, text_y(m, 'Recommendations')); page_tap(m, text_y(m, 'Daily Recommendations'))
     m.call(PSYMS['ne_api_step'], count=200_000_000); page_tick(m)
     page_tap(m, text_y(m, 'Song A'), x=300)
-    expect(m.wtext.get(m.widgets['rm_label0']) == 'Play Now' and m.wtext.get(m.widgets['rm_label1']) == 'Like'
-           and m.wtext.get(m.widgets['rm_label2']) == 'Play Next' and m.wtext.get(m.widgets['rm_label3']) == 'Play After'
-           and m.wtext.get(m.widgets['rm_label4']) == 'Download',
-           f'the track row sheet adds Play Next / Play After and Download ({m.wtext.get(m.widgets["rm_label4"])})')
-    page_click(m, 'rm_item4')
+    expect(m.wtext.get(m.widgets['rm_label0']) == 'Play Now'
+           and m.wtext.get(m.widgets['rm_label1']) == 'Play Next' and m.wtext.get(m.widgets['rm_label2']) == 'Play After'
+           and m.wtext.get(m.widgets['rm_label3']) == 'Download',
+           f'the track row sheet offers Play Now / Play Next / Play After / Download ({m.wtext.get(m.widgets["rm_label3"])})')
+    page_click(m, 'rm_item3')
     added_toasts = toasts(m)
     expect(m.call(PSYMS['ne_dl_count'], count=1_000_000) == 1
            and m.call(PSYMS['ne_dl_state'], a0=m.cstr('1001'), count=1_000_000) == NE_DL_QUEUED
            and 'Downloading 1 song' in added_toasts,
            f'the row Download action queues that song ({added_toasts})')
     page_tap(m, text_y(m, 'Song A'), x=300)
-    expect(m.wtext.get(m.widgets['rm_label4']) == 'Pause Download' and m.wtext.get(m.widgets['rm_label5']) == 'Cancel Download',
-           f'a queued row offers Pause Download and Cancel Download ({m.wtext.get(m.widgets["rm_label4"])}, {m.wtext.get(m.widgets["rm_label5"])})')
-    page_click(m, 'rm_item4')
+    expect(m.wtext.get(m.widgets['rm_label3']) == 'Pause Download' and m.wtext.get(m.widgets['rm_label4']) == 'Cancel Download',
+           f'a queued row offers Pause Download and Cancel Download ({m.wtext.get(m.widgets["rm_label3"])}, {m.wtext.get(m.widgets["rm_label4"])})')
+    page_click(m, 'rm_item3')
     expect(m.call(PSYMS['ne_dl_state'], a0=m.cstr('1001'), count=1_000_000) == NE_DL_PAUSED, 'Pause Download pauses the row')
     page_tap(m, text_y(m, 'Song A'), x=300)
-    expect(m.wtext.get(m.widgets['rm_label4']) == 'Resume Download', 'a paused row offers Resume Download')
-    page_click(m, 'rm_item4')
+    expect(m.wtext.get(m.widgets['rm_label3']) == 'Resume Download', 'a paused row offers Resume Download')
+    page_click(m, 'rm_item3')
     expect(m.call(PSYMS['ne_dl_state'], a0=m.cstr('1001'), count=1_000_000) == NE_DL_QUEUED, 'Resume Download requeues the row')
-    page_tap(m, text_y(m, 'Song A'), x=300); page_click(m, 'rm_item5')
+    page_tap(m, text_y(m, 'Song A'), x=300); page_click(m, 'rm_item4')
     expect(m.call(PSYMS['ne_dl_count'], count=1_000_000) == 0, 'Cancel Download removes the queued row')
     # playlist-level Download in the "..." popup queues all playable rows (Song A + Song B; Song A is already cached? use new queue)
     page_click(m, 'btn_return'); page_click(m, 'btn_return')
@@ -10319,7 +9829,7 @@ def download_ui_tests(ctx):
     _drain_likes(m)
     page_tap(m, text_y(m, 'Recommendations')); page_tap(m, text_y(m, 'Daily Recommendations'))
     m.call(PSYMS['ne_api_step'], count=200_000_000); page_tick(m)
-    page_tap(m, text_y(m, 'Song A'), x=300); page_click(m, 'rm_item4')
+    page_tap(m, text_y(m, 'Song A'), x=300); page_click(m, 'rm_item3')
     page_click(m, 'btn_return'); page_click(m, 'btn_return')
     page_tap(m, text_y(m, 'Downloads'))
     m.call(PSYMS['ne_dl_step'], a0=1000, count=80_000_000); m.call(PSYMS['ne_api_step'], count=200_000_000)
@@ -10333,7 +9843,7 @@ def download_ui_tests(ctx):
     page_click(m, 'btn_return')
     page_tap(m, text_y(m, 'Recommendations')); page_tap(m, text_y(m, 'Daily Recommendations'))
     m.call(PSYMS['ne_api_step'], count=200_000_000); page_tick(m)
-    page_tap(m, text_y(m, 'Song A'), x=300); page_click(m, 'rm_item4')
+    page_tap(m, text_y(m, 'Song A'), x=300); page_click(m, 'rm_item3')
     redl_toasts = toasts(m)
     expect(m.call(PSYMS['ne_dl_count'], count=1_000_000) == 1
            and m.call(PSYMS['ne_dl_state'], a0=m.cstr('1001'), count=1_000_000) == NE_DL_QUEUED
@@ -10344,299 +9854,6 @@ def download_ui_tests(ctx):
     t = paint_text(m)
     expect('Song A' in t and ('Waiting' in t or 'Downloading' in t) and 'Download interrupted' not in t,
            f'the Downloads page shows the re-downloaded song queued/downloading ({t})')
-
-
-def album_add_tests(ctx):
-    """Add to My Albums on artist album pages: API job, popup action only outside My Music, toast and My Music list refresh."""
-    expect = ctx.expect
-    JAR = 'MUSIC_U=token; __csrf=csrf'
-
-    # API worker: /api/album/sub form, result kind/gen, invalid id and guard
-    m = api_m([_body({'code': 200})], jar=JAR)
-    rr = _s32(m.call(PSYMS['ne_api_album_sub'], a0=m.cstr('77'), a1=3, count=2_000_000))
-    expect(rr == NE_OK and m.call(PSYMS['ne_api_step'], count=120_000_000) == 1, 'album subscribe queues and runs through the API worker')
-    res = api_take(m)
-    req = m.site.reqs[0] if m.site.reqs else None
-    expect(res and res['kind'] == 14 and res['gen'] == 3 and res['code'] == NE_OK and res['freed'],
-           f'album subscribe result carries kind, generation and success ({res})')
-    expect(req is not None and req['url'] == 'https://interface.music.163.com/api/album/sub'
-           and req['body'] == b'id=77&t=1' and form_dict(req) == {'id': '77', 't': '1'}
-           and cookie_in(req).get('MUSIC_U') == 'token',
-           f'album subscribe POSTs id and t=1 with the login cookie ({req and req["body"]})')
-    for bad in ('', '1/2', '77?x', 'x' * 32):
-        mm = api_m([], jar=JAR)
-        expect(_s32(mm.call(PSYMS['ne_api_album_sub'], a0=mm.cstr(bad), a1=1, count=2_000_000)) == NE_ERR
-               and mm.call(PSYMS['ne_api_step'], count=1_000_000) == 0 and not mm.site.reqs,
-               f'invalid album id {bad!r} is refused before queueing')
-    mg = api_m([], jar=JAR); mg.wifi = -1
-    expect(_s32(mg.call(PSYMS['ne_api_album_sub'], a0=mg.cstr('77'), a1=1, count=2_000_000)) == NE_NOWIFI
-           and not mg.site.reqs, 'album subscribe obeys the Wi-Fi guard')
-
-    def make_route(state):
-        base = _artist_route(state)
-        def ans(req):
-            url, form = req['url'], form_dict(req)
-            if url.endswith('/api/album/sub'):
-                state.setdefault('sub_reqs', []).append(form)
-                if state.get('sub_fail'):
-                    return {'rc': 0, 'code': 500, 'body': b''}
-                state.setdefault('subscribed', set()).add(str(form.get('id', '')))
-                return _body({'code': 200})
-            if url.endswith('/api/album/sublist'):
-                state['sublist_reqs'] = state.get('sublist_reqs', 0) + 1
-                rows = ([{'id': 5001, 'name': 'Album 1', 'artist': {'name': 'Artist 1'}, 'picUrl': 'https://p1.music.126.net/al1.jpg'}]
-                        if '5001' in state.get('subscribed', set()) else [])
-                return _body({'code': 200, 'data': rows})
-            if '/api/v1/album/5001' in url:
-                return _body({'code': 200, 'album': {'id': 5001}, 'songs': [json.loads(SONG_A), json.loads(SONG_B)]})
-            return base(req)
-        return ans
-
-    def album_state():
-        return {'artist_list': _artist_list_body([_artist_row(1)], False),
-                'artist_albums': _artist_album_body([_artist_album(1)], False)}
-
-    def to_artist_album(m):
-        page_tap(m, text_y(m, 'Artists')); m.call(PSYMS['ne_api_step'], count=200_000_000); page_tick(m)
-        page_tap(m, text_y(m, 'Artist 1'))
-        page_tap(m, text_y(m, 'Albums')); m.call(PSYMS['ne_api_step'], count=200_000_000); page_tick(m)
-        page_tap(m, text_y(m, 'Album 1')); m.call(PSYMS['ne_api_step'], count=200_000_000); page_tick(m)
-
-    # populate the empty My Music -> Albums list cache first
-    state = album_state()
-    m = page_m([make_route(state)], logged=True)
-    page_open(m); m.call(PSYMS['ne_api_step'], count=200_000_000); page_tick(m)
-    _drain_likes(m)
-    page_tap(m, text_y(m, 'My Music')); page_tap(m, text_y(m, 'Albums'))
-    m.call(PSYMS['ne_api_step'], count=200_000_000); page_tick(m)
-    expect(m.props.get((m.widgets['label_status'], 'visible')) == 1
-           and m.wtext.get(m.widgets['label_status']) == 'No Results' and state.get('sublist_reqs') == 1,
-           'My Music Albums starts empty and caches its list')
-    page_click(m, 'btn_return'); page_click(m, 'btn_return')
-    to_artist_album(m)
-    expect('Song A' in paint_text(m) and 'Song B' in paint_text(m), 'artist album page opens its songs')
-    page_click(m, 'btn_more')
-    labels = [m.wtext.get(m.widgets[f'vs_label{i}']) for i in (6, 7)]
-    expect(vis(m, 'vs_card') == (1, 1) and vis(m, 'rp_card') == (0, 0)
-           and labels == ['Select', 'Add to My Albums']
-           and [vis(m, f'vs_item{i}') for i in (6, 7)] == [(1, 1)] * 2
-           and m.props.get((m.widgets['vs_card'], 'style:normal:bg_image')) == 'vs_glass6',
-           f'a non-My-Music album tracks card offers Select and Add to My Albums in six rows ({labels})')
-    page_click(m, 'vs_item7')
-    expect(m.call(PSYMS['ne_api_step'], count=120_000_000) == 1
-           and state.get('sub_reqs') == [{'id': '5001', 't': '1'}],
-           f'Add to My Albums POSTs the album id and t=1 ({state.get("sub_reqs")})')
-    page_tick(m)
-    add_toasts = toasts(m)
-    expect('Added to My Albums' in add_toasts, f'successful album subscribe toasts Added to My Albums ({add_toasts})')
-    # the My Music -> Albums cache was invalidated: entering it fetches the new list and shows the album
-    page_click(m, 'btn_return'); page_click(m, 'btn_return'); page_click(m, 'btn_return'); page_click(m, 'btn_return')
-    page_tap(m, text_y(m, 'My Music')); page_tap(m, text_y(m, 'Albums'))
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1 and state.get('sublist_reqs') == 2,
-           'the My Music Albums cache is invalidated after adding an album')
-    page_tick(m)
-    expect('Album 1' in paint_text(m), f'the newly added album appears in My Music Albums ({paint_text(m)})')
-    # an album opened from My Music -> Albums offers Remove instead of Add
-    page_tap(m, text_y(m, 'Album 1')); m.call(PSYMS['ne_api_step'], count=200_000_000); page_tick(m)
-    page_click(m, 'btn_more')
-    labels = [m.wtext.get(m.widgets[f'vs_label{i}']) for i in (6, 7)]
-    expect(labels == ['Select', 'Remove from My Albums']
-           and 'Add to My Albums' not in labels and m.props.get((m.widgets['vs_glyph7'], 'image')) == 'pod_ic_vstrash',
-           f'an album opened from My Music Albums offers Remove from My Albums instead of Add ({labels})')
-
-    # a failed subscribe toasts Try Again and leaves the page usable
-    state = album_state(); state['sub_fail'] = True
-    m = page_m([make_route(state)], logged=True)
-    page_open(m); m.call(PSYMS['ne_api_step'], count=200_000_000); page_tick(m)
-    _drain_likes(m)
-    to_artist_album(m)
-    page_click(m, 'btn_more'); page_click(m, 'vs_item7')
-    m.call(PSYMS['ne_api_step'], count=120_000_000); page_tick(m)
-    expect('Try Again' in toasts(m) and 'Song A' in paint_text(m),
-           f'a failed album subscribe toasts Try Again ({toasts(m)})')
-
-
-def album_remove_tests(ctx):
-    """Remove from My Albums on My Music album pages: API job, confirmed popup action, toast and list refresh."""
-    expect = ctx.expect
-    JAR = 'MUSIC_U=token; __csrf=csrf'
-
-    # API worker: /api/album/unsub form, result kind/gen, invalid id and guard
-    m = api_m([_body({'code': 200})], jar=JAR)
-    rr = _s32(m.call(PSYMS['ne_api_album_unsub'], a0=m.cstr('77'), a1=3, count=2_000_000))
-    expect(rr == NE_OK and m.call(PSYMS['ne_api_step'], count=120_000_000) == 1,
-           'album unsubscribe queues and runs through the API worker')
-    res = api_take(m)
-    req = m.site.reqs[0] if m.site.reqs else None
-    expect(res and res['kind'] == 15 and res['gen'] == 3 and res['code'] == NE_OK and res['freed'],
-           f'album unsubscribe result carries kind, generation and success ({res})')
-    expect(req is not None and req['url'] == 'https://interface.music.163.com/api/album/unsub'
-           and req['body'] == b'id=77' and form_dict(req) == {'id': '77'}
-           and cookie_in(req).get('MUSIC_U') == 'token',
-           f'album unsubscribe POSTs the album id with the login cookie ({req and req["body"]})')
-    for bad in ('', '1/2', '77?x', 'x' * 32):
-        mm = api_m([], jar=JAR)
-        expect(_s32(mm.call(PSYMS['ne_api_album_unsub'], a0=mm.cstr(bad), a1=1, count=2_000_000)) == NE_ERR
-               and mm.call(PSYMS['ne_api_step'], count=1_000_000) == 0 and not mm.site.reqs,
-               f'invalid album id {bad!r} is refused before queueing')
-    mg = api_m([], jar=JAR); mg.wifi = -1
-    expect(_s32(mg.call(PSYMS['ne_api_album_unsub'], a0=mg.cstr('77'), a1=1, count=2_000_000)) == NE_NOWIFI
-           and not mg.site.reqs, 'album unsubscribe obeys the Wi-Fi guard')
-
-    def make_route(state):
-        base = _artist_route(state)
-        def ans(req):
-            url, form = req['url'], form_dict(req)
-            if url.endswith('/api/album/sub'):
-                state.setdefault('sub_reqs', []).append(form)
-                return _body({'code': 200})
-            if url.endswith('/api/album/unsub'):
-                state.setdefault('unsub_reqs', []).append(form)
-                if state.get('unsub_fail'):
-                    return {'rc': 0, 'code': 500, 'body': b''}
-                state.setdefault('subscribed', set()).discard(str(form.get('id', '')))
-                return _body({'code': 200})
-            if url.endswith('/api/album/sublist'):
-                state['sublist_reqs'] = state.get('sublist_reqs', 0) + 1
-                rows = ([{'id': 5001, 'name': 'Album 1', 'artist': {'name': 'Artist 1'}, 'picUrl': 'https://p1.music.126.net/al1.jpg'}]
-                        if '5001' in state.get('subscribed', set()) else [])
-                return _body({'code': 200, 'data': rows})
-            if '/api/v1/album/5001' in url:
-                songs = [] if state.get('empty_album') else [json.loads(SONG_A), json.loads(SONG_B)]
-                return _body({'code': 200, 'album': {'id': 5001}, 'songs': songs})
-            return base(req)
-        return ans
-
-    def open_my_album(state, fail=False, empty=False):
-        state['subscribed'] = {'5001'}
-        if fail:
-            state['unsub_fail'] = True
-        if empty:
-            state['empty_album'] = True
-        m = page_m([make_route(state)], logged=True)
-        page_open(m); m.call(PSYMS['ne_api_step'], count=200_000_000); page_tick(m)
-        _drain_likes(m)
-        page_tap(m, text_y(m, 'My Music')); page_tap(m, text_y(m, 'Albums'))
-        m.call(PSYMS['ne_api_step'], count=200_000_000); page_tick(m)
-        expect('Album 1' in paint_text(m) and state.get('sublist_reqs') == 1,
-               f'My Music Albums lists the subscribed album ({paint_text(m)})')
-        page_tap(m, text_y(m, 'Album 1')); m.call(PSYMS['ne_api_step'], count=200_000_000); page_tick(m)
-        if empty:
-            expect('Song A' not in paint_text(m) and m.wtext.get(m.widgets['label_status']) == 'No Results',
-                   'My Music album page can open empty with no downloadable rows')
-        else:
-            expect('Song A' in paint_text(m) and 'Song B' in paint_text(m), 'My Music album page opens its songs')
-        return m
-
-    # success: confirm cancel, then confirm, duplicate tap ignored, toast, cache refresh and list removal
-    state = {}
-    m = open_my_album(state)
-    page_click(m, 'btn_more')
-    labels = [m.wtext.get(m.widgets[f'vs_label{i}']) for i in (6, 7)]
-    expect(labels == ['Select', 'Remove from My Albums']
-           and m.props.get((m.widgets['vs_glyph7'], 'image')) == 'pod_ic_vstrash',
-           f'a My Music album tracks card offers Remove from My Albums ({labels})')
-    m.confirm_yes = False; page_click(m, 'vs_item7')
-    expect(not state.get('unsub_reqs') and 'Song A' in paint_text(m),
-           'cancelling Remove from My Albums sends no request and keeps the page')
-    m.confirm_yes = True
-    page_click(m, 'btn_more'); page_click(m, 'vs_item7')
-    page_click(m, 'btn_more'); page_click(m, 'vs_item7')
-    expect(m.call(PSYMS['ne_api_step'], count=120_000_000) == 1
-           and state.get('unsub_reqs') == [{'id': '5001'}]
-           and m.call(PSYMS['ne_api_step'], count=120_000_000) == 0,
-           f'confirmed Remove from My Albums sends one request despite a duplicate tap ({state.get("unsub_reqs")})')
-    page_tick(m)
-    expect('Removed from My Albums' in toasts(m) and 'Song A' in paint_text(m),
-           f'successful album unsubscribe toasts Removed from My Albums and stays on the page ({toasts(m)})')
-    page_click(m, 'btn_return')
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1 and state.get('sublist_reqs') == 2,
-           'the My Music Albums cache is invalidated after removing an album')
-    page_tick(m)
-    expect('Album 1' not in paint_text(m)
-           and m.props.get((m.widgets['label_status'], 'visible')) == 1
-           and m.wtext.get(m.widgets['label_status']) == 'No Results',
-           f'the removed album disappears from My Music Albums ({paint_text(m)})')
-
-    # failure: toast Try Again, stay on the page, and keep the cached My Music Albums list
-    state = {}
-    m = open_my_album(state, fail=True)
-    m.confirm_yes = True
-    page_click(m, 'btn_more'); page_click(m, 'vs_item7')
-    expect(m.call(PSYMS['ne_api_step'], count=120_000_000) == 1 and state.get('unsub_reqs') == [{'id': '5001'}],
-           'confirmed Remove from My Albums sends the request in the failure path')
-    page_tick(m)
-    expect('Try Again' in toasts(m) and 'Song A' in paint_text(m),
-           f'a failed album unsubscribe toasts Try Again and leaves the page usable ({toasts(m)})')
-    page_click(m, 'btn_return')
-    expect(m.call(PSYMS['ne_api_step'], count=120_000_000) == 0 and state.get('sublist_reqs') == 1
-           and 'Album 1' in paint_text(m),
-           'a failed album unsubscribe leaves the cached My Music Albums list intact')
-
-    # success while Back was pressed before the result arrives refreshes the active My Music Albums page
-    state = {}
-    m = open_my_album(state)
-    m.confirm_yes = True
-    page_click(m, 'btn_more'); page_click(m, 'vs_item7')
-    page_click(m, 'btn_return')
-    expect('Album 1' in paint_text(m), 'Back before the unsubscribe result shows the cached My Music Albums list')
-    expect(m.call(PSYMS['ne_api_step'], count=120_000_000) == 1 and state.get('unsub_reqs') == [{'id': '5001'}],
-           'the pending unsubscribe request still runs after Back')
-    page_tick(m)
-    expect('Removed from My Albums' in toasts(m),
-           f'a succeeded unsubscribe on the list page toasts Removed from My Albums ({toasts(m)})')
-    expect(m.call(PSYMS['ne_api_step'], count=120_000_000) == 1 and state.get('sublist_reqs') == 2,
-           f'a succeeded unsubscribe reloads the active My Music Albums page ({state.get("sublist_reqs")})')
-    page_tick(m)
-    expect('Album 1' not in paint_text(m)
-           and m.props.get((m.widgets['label_status'], 'visible')) == 1
-           and m.wtext.get(m.widgets['label_status']) == 'No Results',
-           f'the active My Music Albums page drops the removed album ({paint_text(m)})')
-
-    # cancelling leaves the cached My Music Albums list intact when backing out
-    state = {}
-    m = open_my_album(state)
-    m.confirm_yes = False
-    page_click(m, 'btn_more'); page_click(m, 'vs_item7')
-    page_click(m, 'btn_return')
-    expect(m.call(PSYMS['ne_api_step'], count=120_000_000) == 0 and state.get('sublist_reqs') == 1
-           and 'Album 1' in paint_text(m),
-           'cancelling Remove from My Albums leaves the cached My Music Albums list intact')
-
-    # an empty My Music album hides Download and keeps Remove in row 2
-    state = {}
-    m = open_my_album(state, empty=True)
-    page_click(m, 'btn_more')
-    labels = [m.wtext.get(m.widgets[f'vs_label{i}']) for i in (6, 7)]
-    expect(labels == ['Select', 'Remove from My Albums']
-           and vis(m, 'vs_item6') == (0, 0) and vis(m, 'vs_item7') == (1, 1)
-           and m.props.get((m.widgets['vs_card'], 'style:normal:bg_image')) == 'vs_glass5',
-           f'a My Music album tracks card hides Select when there are no tracks and keeps Remove ({labels})')
-    m.confirm_yes = True; page_click(m, 'vs_item7')
-    expect(m.call(PSYMS['ne_api_step'], count=120_000_000) == 1 and state.get('unsub_reqs') == [{'id': '5001'}],
-           'the compact Remove from My Albums row still unsubscribes the album')
-
-    # an empty artist album hides Download and keeps Add in row 2
-    state = {'empty_album': True,
-             'artist_list': _artist_list_body([_artist_row(1)], False),
-             'artist_albums': _artist_album_body([_artist_album(1)], False)}
-    m = page_m([make_route(state)], logged=True)
-    page_open(m); m.call(PSYMS['ne_api_step'], count=200_000_000); page_tick(m)
-    _drain_likes(m)
-    page_tap(m, text_y(m, 'Artists')); m.call(PSYMS['ne_api_step'], count=200_000_000); page_tick(m)
-    page_tap(m, text_y(m, 'Artist 1'))
-    page_tap(m, text_y(m, 'Albums')); m.call(PSYMS['ne_api_step'], count=200_000_000); page_tick(m)
-    page_tap(m, text_y(m, 'Album 1')); m.call(PSYMS['ne_api_step'], count=200_000_000); page_tick(m)
-    page_click(m, 'btn_more')
-    labels = [m.wtext.get(m.widgets[f'vs_label{i}']) for i in (6, 7)]
-    expect(labels == ['Select', 'Add to My Albums']
-           and vis(m, 'vs_item6') == (0, 0) and vis(m, 'vs_item7') == (1, 1)
-           and m.props.get((m.widgets['vs_card'], 'style:normal:bg_image')) == 'vs_glass5',
-           f'a non-My-Music album tracks card hides Select when there are no tracks and keeps Add ({labels})')
-    page_click(m, 'vs_item7')
-    expect(m.call(PSYMS['ne_api_step'], count=120_000_000) == 1
-           and state.get('sub_reqs') == [{'id': '5001', 't': '1'}],
-           'the compact Add to My Albums row still subscribes the album')
 
 
 def cached_group_tests(ctx):
@@ -10811,9 +10028,9 @@ def cached_group_tests(ctx):
     expect(order(m, ['Artist A', 'Artist B', 'Artist C', 'Unknown']) == ['Artist C', 'Artist B', 'Artist A', 'Unknown'],
            'Recent keeps recency order distinct from Most Played')
     hit(m, 'Artist A'); hit(m, 'Zeta Album')
-    page_tap(m, text_y(m, 'Zeta'), x=300); page_click(m, 'rm_item4')
+    page_tap(m, text_y(m, 'Zeta'), x=300); page_click(m, 'rm_item3')
     expect('Zeta' not in paint_text(m) and 'Alpha' in paint_text(m), 'removing one song rebuilds the album song list')
-    page_tap(m, text_y(m, 'Alpha'), x=300); page_click(m, 'rm_item4')
+    page_tap(m, text_y(m, 'Alpha'), x=300); page_click(m, 'rm_item3')
     expect(paint_text(m) == []
            and m.wtext.get(m.widgets['label_status']) == 'No Results',
            'removing the last song shows sort chips and No Results on the album page')
@@ -10859,7 +10076,7 @@ def cached_group_tests(ctx):
     expect(oldmax > 0, f'the album list can scroll ({oldmax})')
     m.props[(m.sv, 'yoffset')] = oldmax; m.setword(m.sv + O['SC_YOFF'], oldmax)
     page_tap(m, text_y(m, 'Album 7', off=oldmax), off=oldmax)
-    page_tap(m, text_y(m, 'Track 7'), x=300); page_click(m, 'rm_item4')
+    page_tap(m, text_y(m, 'Track 7'), x=300); page_click(m, 'rm_item3')
     page_click(m, 'btn_return')
     newmax = m.props.get((m.sv, 'virtual_h'), O['GRID_VIEW_H']) - O['GRID_VIEW_H']
     expect(newmax < oldmax and m.props.get((m.sv, 'yoffset')) == newmax,
@@ -11334,16 +10551,10 @@ def view_sort_tests(ctx):
                           ('al', {}, ('My Music', 'Albums')), ('daily', {}, ('Recommendations', 'Daily Recommendations'))):
         m = open_page(cfg)
         enter(m, *nav); load(m)
-        if kind == 'pl':
-            expect(vis(m, 'btn_more') == (1, 1) and vis(m, 'btn_listplus') == (1, 1)
-                   and m.props.get((m.widgets['btn_more'], 'style:normal:icon')) == 'pod_nav_moremid'
-                   and m.props.get((m.widgets['label_title'], 'w')) == O['NAV_CF_X'] - O['NAV_TITLE_X'] == 110,
-                   'Created Playlists shows list-plus, the middle "..." piece and the 110 px title room ending at x168')
-        else:
-            expect(vis(m, 'btn_more') == (1, 1) and vis(m, 'btn_listplus') == (0, 0)
-                   and m.props.get((m.widgets['btn_more'], 'style:normal:icon')) == 'pod_nav_more'
-                   and m.props.get((m.widgets['label_title'], 'w')) == O['NAV_VIEW_X'] - O['NAV_TITLE_X'] == 156,
-                   f'{kind}: an applicable list keeps "..." and the 156 px small title room')
+        expect(vis(m, 'btn_more') == (1, 1)
+               and m.props.get((m.widgets['btn_more'], 'style:normal:icon')) == 'pod_nav_more'
+               and m.props.get((m.widgets['label_title'], 'w')) == O['NAV_VIEW_X'] - O['NAV_TITLE_X'] == 156,
+               f'{kind}: an applicable list keeps "..." and the 156 px small title room')
     m = open_page({})
     m.traps[PSYMS['keyboard_open']] = 'kb'; m.handlers[PSYMS['keyboard_open']] = 'kb_trap'; m.trap_log = []
     page_tap(m, text_y(m, 'Search'))
@@ -11363,9 +10574,9 @@ def view_sort_tests(ctx):
            and vis(m, 'vs_item6') == (0, 0) and vis(m, 'vs_item7') == (0, 0)
            and glass(m) == 'vs_glass6',
            f'the playlist card labels and offers its four sorts and Grid/List only, six rows ({labels(m)}, {glass(m)})')
-    expect(actions(m)[:2] == ['Select', 'Add to My Albums']
+    expect(actions(m)[0] == 'Select' and 'Add to My Albums' not in actions(m)
            and all(m.props.get((m.widgets[f'vs_item{i}'], 'y')) == 50 * k for k, i in enumerate((4, 5, 0, 1, 2, 3))),
-           'the shared NetEase card carries Select and Add to My Albums, hidden while Grid/List and the sorts pack in six rows')
+           'the shared NetEase card carries Select only, hidden while Grid/List and the sorts pack in six rows')
     expect(ticks(m) == [1, 0, 0, 0, 1, 0] and all(sub_text(m, i) is None for i in range(4)),
            f'the playlist card starts on Default and Grid, with no direction line under Default ({ticks(m)})')
     m.click('vs_item2')
@@ -11578,11 +10789,13 @@ def view_sort_tests(ctx):
     m.site.reqs.clear()
     page_tap(m, text_y(m, 'The Delta'), x=300)
     expect(vis(m, 'rm_card') == (1, 1), 'the displayed row opens its row menu')
-    page_click(m, 'rm_item1')
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the like request runs')
-    like_reqs = [q for q in m.site.reqs if q['url'].endswith('/api/radio/like')]
-    expect(like_reqs and form_dict(like_reqs[-1]).get('trackId') == '15' and form_dict(like_reqs[-1]).get('like') == 'true',
-           f'the row menu likes the displayed row ({like_reqs and form_dict(like_reqs[-1])})')
+    page_click(m, 'rm_item3')
+    out = m.alloc(ROWS_SIZE); m.u.mem_write(out, bytes(ROWS_SIZE))
+    n = _s32(m.call(PSYMS['ne_dl_rows'], a0=out, count=10_000_000))
+    got = [_row(m, m.word(out) + i * ROW_SIZE) for i in range(n)]
+    m.call(PSYMS['ne_rows_free'], a0=out, count=1_000_000)
+    expect(n == 1 and got[0]['id'] == '15',
+           f'the row-menu Download targets the displayed row ({[r["id"] for r in got]})')
 
     # paging append rebuilds the display order under the active sort
     first = [pl(200 + i, f'P{i:02}', i + 1, 1000 + i) for i in range(50)]
@@ -11975,16 +11188,6 @@ def selection_tests(ctx):
                 return _body({'code': 200, 'album': {'id': 31}, 'songs': songs})
             if url.endswith('/api/search/get'):
                 return _body({'code': 200, 'result': {'songs': songs, 'hasMore': False}})
-            if url.endswith('/api/radio/like'):
-                form = form_dict(req)
-                if str(form.get('trackId', '')) in {str(x) for x in cfg.get('fail_likes', [])}:
-                    return {'rc': 0, 'code': 500, 'body': b''}
-                return _body({'code': 200})
-            if url.endswith('/api/playlist/manipulate/tracks'):
-                cfg.setdefault('edit_reqs', []).append(form_dict(req))
-                if cfg.get('edit_fail'):
-                    return {'rc': 0, 'code': 500, 'body': b''}
-                return _body({'code': 200})
             return base(req)
         return ans
 
@@ -12049,9 +11252,8 @@ def selection_tests(ctx):
     m = open_logged()
     enter(m, 'My Music', 'Albums'); load(m)
     page_tap(m, text_y(m, 'Album 1')); load(m); open_card(m)
-    expect(vis(m, 'vs_item6') == (1, 1) and vis(m, 'vs_item7') == (1, 1)
-           and m.wtext.get(m.widgets['vs_label7']) == 'Remove from My Albums',
-           'an album tracks list opened from My Albums offers Select and Remove from My Albums')
+    expect(vis(m, 'vs_item6') == (1, 1) and vis(m, 'vs_item7') == (0, 0),
+           'an album tracks list opened from My Albums offers Select and no album write action')
     m.click('vs_scrim')
 
     m = open_logged()
@@ -12075,9 +11277,8 @@ def selection_tests(ctx):
     expect(vis(m, 'rp_card') == (1, 1) and 'Select' in labels and labels.index('Select') == 3,
            f'a recently played popup offers Select ({labels})')
     page_click(m, 'rp_item3')
-    expect(vis(m, 'ne_bar') == (1, 1) and m.wtext.get(m.widgets['label_title']) == 'Select Items'
-           and vis(m, 'ne_pladd') == (1, 0) and vis(m, 'ne_pldel') == (0, 0),
-           'the recently played Select row enters selection mode without playlist removal')
+    expect(vis(m, 'ne_bar') == (1, 1) and m.wtext.get(m.widgets['label_title']) == 'Select Items',
+           'the recently played Select row enters selection mode')
     page_click(m, 'btn_return')
 
     # podcast programs are a non-sortable cloud list: its popup carries Select, no playlist add/remove
@@ -12089,9 +11290,8 @@ def selection_tests(ctx):
     expect(vis(m, 'rp_card') == (1, 1) and 'Select' in labels and labels.index('Select') == 3,
            f'podcast programs popup offers Select ({labels})')
     page_click(m, 'rp_item3')
-    expect(vis(m, 'ne_bar') == (1, 1) and m.wtext.get(m.widgets['label_title']) == 'Select Items'
-           and vis(m, 'ne_pladd') == (0, 0) and vis(m, 'ne_pldel') == (0, 0),
-           'podcast programs enter selection without playlist add/remove')
+    expect(vis(m, 'ne_bar') == (1, 1) and m.wtext.get(m.widgets['label_title']) == 'Select Items',
+           'podcast programs enter selection')
     page_click(m, 'btn_return')
 
     # chart tracks and artist hot songs are cloud song lists with Select in the view-sort card
@@ -12169,9 +11369,8 @@ def selection_tests(ctx):
            and vis(m, 'btn_return')[1] == 1,
            'selection shows Select All and the bar, the close x, and the title Select Items fitted to Select All')
     expect(all(m.props.get((m.widgets[n], 'enable')) == 0 and m.props.get((m.widgets[n], 'sensitive')) == 0
-               for n in ('ne_dl', 'ne_next', 'ne_after', 'ne_pladd'))
-           and vis(m, 'ne_pladd') == (1, 0) and vis(m, 'ne_pldel') == (0, 0),
-           'the bar buttons start dim and insensitive with nothing selected; Remove is absent outside owned playlists')
+               for n in ('ne_dl', 'ne_next', 'ne_after')),
+           'the bar buttons start dim and insensitive with nothing selected')
 
     # 3. marks and the shifted row layout; a row tap toggles instead of playing or opening the menu
     t, s, bl, fl = marks(m)
@@ -12204,13 +11403,13 @@ def selection_tests(ctx):
     m.calls = []; m.click('btn_selall')
     expect(m.wtext.get(m.widgets['label_title']) == '4 Selected' and m.wtext.get(m.widgets['btn_selall']) == 'Deselect All'
            and all(m.props.get((m.widgets[n], 'enable')) == 1 and m.props.get((m.widgets[n], 'sensitive')) == 1
-                   for n in ('ne_dl', 'ne_next', 'ne_after', 'ne_pladd')),
-           'Select All marks every row, reads Deselect All, and lights Download, Play Next, Play After and Add to Playlist')
+                   for n in ('ne_dl', 'ne_next', 'ne_after')),
+           'Select All marks every row, reads Deselect All, and lights Download, Play Next and Play After')
     t, s, bl, fl = marks(m)
     expect(sum(f[0] == O['LIST_SEL_FILL'] for f in fl) == 4, 'all four rows paint the selected fill')
     m.click('btn_selall')
     expect(m.wtext.get(m.widgets['label_title']) == 'Select Items' and m.wtext.get(m.widgets['btn_selall']) == 'Select All'
-           and all(m.props.get((m.widgets[n], 'sensitive')) == 0 for n in ('ne_dl', 'ne_next', 'ne_after', 'ne_pladd')),
+           and all(m.props.get((m.widgets[n], 'sensitive')) == 0 for n in ('ne_dl', 'ne_next', 'ne_after')),
            'Deselect All clears every mark, reads Select All and dims the bar again')
 
     # 5. Back/cancel exits and restores chrome, title width and row layout
@@ -12347,3783 +11546,6 @@ def selection_tests(ctx):
     ids = [_row(m, q[1] + i * ROW_SIZE)['id'] for i in range(q[2])]
     expect(ids == ['6004', '6001'] and vis(m, 'ne_bar') == (0, 0),
            f'Play After starts the marked rows in display order when nothing is playing ({ids})')
-
-    # 12. Add to Playlist: pick a created playlist, then POST /api/playlist/manipulate/tracks op=add
-    cfg = {}
-    m = open_daily(cfg)
-    src_title = m.wtext.get(m.widgets['label_title'])
-    select_enter(m)
-    page_tap(m, text_y(m, 'Song 1')); page_tap(m, text_y(m, 'Song 3'))
-    m.click('ne_pladd')
-    expect(vis(m, 'ne_bar') == (0, 0) and m.wtext.get(m.widgets['label_title']) == 'Add to Playlist'
-           and m.props.get((m.widgets['btn_backtoplayer'], 'style:normal:icon')) == 'ah_nav_np'
-           and m.props.get((m.widgets['btn_backtoplayer'], 'style:pressed:icon')) == 'ah_nav_np_down',
-           'Add to Playlist leaves selection mode, opens the target picker and uses the standalone Now Playing disc')
-    load(m)
-    texts = paint_text(m)
-    expect('Created 2' in texts and 'Liked' not in texts and 'Fav' not in texts and vis(m, 'btn_more') == (0, 0),
-           f'the target picker lists owned playlists but not Favorites or subscribed playlists, with no sort card ({texts})')
-    expect(not any('kind=10;' in _list_cache_info(m, p)['key'] for p in _list_files(m)),
-           'the picker fetch does not write a created-playlists cache file')
-    page_tap(m, text_y(m, 'Created 2'))
-    expect(m.wtext.get(m.widgets['label_title']) == src_title
-           and m.props.get((m.widgets['btn_backtoplayer'], 'style:normal:icon')) == 'ah_nav_play',
-           'choosing a target returns to the source song list with the capsule Now Playing icon')
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the playlist edit request runs')
-    page_tick(m); tt = toasts(m)
-    req = cfg.get('edit_reqs', [{}])[-1]
-    expect(req.get('op') == 'add' and req.get('pid') == '1' and req.get('imme') == 'true'
-           and json.loads(req.get('trackIds', 'null')) == ['6001', '6003'] and 'Added to Playlist' in tt,
-           f'Add to Playlist POSTs op=add, pid and the selected ids, then toasts ({req}, {tt})')
-
-    # 13. Remove from Playlist: owned created playlist only; API op=del; refreshes the page
-    cfg = {}
-    m = open_logged(cfg)
-    enter(m, 'My Music', 'Created Playlists'); load(m)
-    expect('Created 2' in paint_text(m), 'Created Playlists lists the owned playlist')
-    created_file = next(p for p in _list_files(m) if 'kind=10;' in _list_cache_info(m, p)['key'])
-    page_tap(m, text_y(m, 'Created 2'), x=200); load(m)
-    select_enter(m)
-    page_tap(m, text_y(m, 'Song 1')); page_tap(m, text_y(m, 'Song 2'))
-    expect(vis(m, 'ne_pldel') == (1, 1) and m.props.get((m.widgets['ne_pldel'], 'sensitive')) == 1,
-           'an owned playlist shows an active Remove from Playlist bar button')
-    m.click('ne_pldel')
-    expect(vis(m, 'ne_bar') == (0, 0) and m.call(PSYMS['ne_api_step'], count=200_000_000) == 1,
-           'Remove from Playlist exits selection and queues the edit request')
-    page_tick(m); tt = toasts(m)
-    req = cfg.get('edit_reqs', [{}])[-1]
-    expect(req.get('op') == 'del' and req.get('pid') == '1'
-           and json.loads(req.get('trackIds', 'null')) == ['6001', '6002'] and 'Removed from Playlist' in tt,
-           f'Remove from Playlist POSTs op=del, pid and the selected ids, then toasts ({req}, {tt})')
-    expect(created_file not in m.fs, 'a successful edit drops the cached playlist list whose track count changed')
-
-    # a public playlist has no Remove button; Favorites removal deletes via the liked playlist id and clears liked state
-    m = open_logged()
-    enter(m, 'Recommendations', 'Recommended Playlists'); load(m)
-    page_tap(m, text_y(m, 'PL 1')); load(m); select_enter(m)
-    expect(vis(m, 'ne_pldel') == (0, 0), 'a non-owned playlist hides Remove from Playlist')
-    page_click(m, 'btn_return'); page_click(m, 'btn_return')
-
-    # Favorites removal posts op=del for the liked playlist and forgets the local liked state
-    cfg = {'state': {'likes': ['6001', '6002']}, 'detail_songs': [songs[0], songs[1]]}
-    m = open_logged(cfg)
-    enter(m, 'My Music', 'Favorites')
-    load(m); load(m)
-    texts = paint_text(m)
-    expect('Song 1' in texts and 'Song 2' in texts and 'Song 3' not in texts,
-           f'Favorites lists only the liked songs ({texts})')
-    select_enter(m)
-    page_tap(m, text_y(m, 'Song 1')); page_tap(m, text_y(m, 'Song 2'))
-    m.click('ne_pldel')
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'Favorites removal queues its playlist edit')
-    page_tick(m); tt = toasts(m)
-    req = cfg.get('edit_reqs', [{}])[-1]
-    expect(req.get('op') == 'del' and req.get('pid') == '9'
-           and json.loads(req.get('trackIds', 'null')) == ['6001', '6002'] and 'Removed from Playlist' in tt,
-           f'Favorites removal POSTs op=del for the liked playlist ({req}, {tt})')
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'Favorites reloads after removal')
-    page_tick(m)
-    texts = paint_text(m)
-    expect('Song 1' not in texts and 'Song 2' not in texts,
-           f'removing from Favorites clears the local liked state and prunes the rows ({texts})')
-
-    # 14. a failed playlist edit toasts Try Again and restores the source selection marks
-    cfg = {'edit_fail': True}
-    m = open_daily(cfg)
-    select_enter(m); page_tap(m, text_y(m, 'Song 1'))
-    m.click('ne_pladd'); load(m); page_tap(m, text_y(m, 'Created 2'))
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the failing edit runs')
-    page_tick(m)
-    expect('Try Again' in toasts(m) and vis(m, 'ne_bar') == (1, 1)
-           and m.wtext.get(m.widgets['label_title']) == '1 Selected'
-           and m.props.get((m.widgets['ne_pladd'], 'sensitive')) == 1
-           and m.props.get((m.widgets['btn_return'], 'style:normal:icon')) == 'ah_nav_close',
-           f'a failed playlist edit toasts Try Again and restores the marked rows ({toasts(m)})')
-
-    # a failed Remove on an owned playlist also restores selection; retrying from the same page works
-    cfg = {'edit_fail': True}
-    m = open_logged(cfg)
-    enter(m, 'My Music', 'Created Playlists'); load(m)
-    page_tap(m, text_y(m, 'Created 2'), x=200); load(m); select_enter(m)
-    page_tap(m, text_y(m, 'Song 2'))
-    m.click('ne_pldel')
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the failing remove runs')
-    page_tick(m)
-    expect('Try Again' in toasts(m) and vis(m, 'ne_bar') == (1, 1)
-           and m.wtext.get(m.widgets['label_title']) == '1 Selected'
-           and m.props.get((m.widgets['ne_pldel'], 'sensitive')) == 1,
-           f'a failed Remove from Playlist restores the marked row ({toasts(m)})')
-
-    # 15. the picker reuses the created-playlists cache read-only; successful edits drop playlist list caches
-    cfg = {}
-    m = open_logged(cfg)
-    enter(m, 'My Music', 'Created Playlists'); load(m)
-    created_file = next(p for p in _list_files(m) if 'kind=10;' in _list_cache_info(m, p)['key'])
-    saved = bytes(m.fs[created_file])
-    expect(b'Created 2' in saved and b'Liked' in saved, 'Created Playlists caches the owned and liked rows')
-    page_click(m, 'btn_return'); page_click(m, 'btn_return')
-    page_tap(m, text_y(m, 'Recommendations')); page_tap(m, text_y(m, 'Recommended Playlists')); load(m)
-    rec_file = next(p for p in _list_files(m) if 'kind=2;' in _list_cache_info(m, p)['key'])
-    page_click(m, 'btn_return')
-    page_tap(m, text_y(m, 'Daily Recommendations')); load(m)
-    select_enter(m); page_tap(m, text_y(m, 'Song 1'))
-    m.calls = []
-    m.click('ne_pladd')
-    expect(vis(m, 'ne_bar') == (0, 0) and m.wtext.get(m.widgets['label_title']) == 'Add to Playlist'
-           and m.props.get((m.widgets['btn_backtoplayer'], 'style:normal:icon')) == 'ah_nav_np'
-           and m.call(PSYMS['ne_api_step'], count=200_000_000) == 0,
-           'the picker opens from the created-playlists cache without a request and uses the standalone Now Playing disc')
-    texts = paint_text(m)
-    expect('Created 2' in texts and 'Liked' not in texts and 'Fav' not in texts,
-           f'the cached picker still filters out liked and subscribed playlists ({texts})')
-    expect(m.fs[created_file] == saved, 'the picker filters its view without rewriting the created-playlists cache')
-    page_click(m, 'btn_return')
-    expect(vis(m, 'btn_more') == (1, 1)
-           and m.props.get((m.widgets['btn_backtoplayer'], 'style:normal:icon')) == 'ah_nav_play',
-           'leaving the picker restores the capsule and its Now Playing icon')
-    select_enter(m); page_tap(m, text_y(m, 'Song 1')); m.click('ne_pladd')
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 0, 'the picker reopens from cache without a request')
-    page_tap(m, text_y(m, 'Created 2'))
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the add request runs')
-    page_tick(m)
-    expect(created_file not in m.fs and rec_file not in m.fs,
-           'a successful edit invalidates the Created and Recommended playlist list caches')
-
-
-def playlist_info_tests(ctx):
-    """Playlist detail card actions, Collect/Uncollect, and the Edit Playlist Info page (patch/nepage.c): metadata flags/cache, NetEase-only callbacks, pending writes, fields and delete."""
-    expect = ctx.expect
-    ROW = O['LIST_ROW_H']
-    INFO_TOP = 60
-    ROW_H = ROW
-    FORBIDDEN = ('createPlayListItem', 'deletePlaylist', 'batch_delete_file', 'batch_add_file',
-                 'deleteMusicFromPlaylist', 'toolsUpdateDbTable', 'toolsInsertDbTable', 'so_remove_ids',
-                 'so_reorder_rows', 'stock_playlist_export', 'stock_playlist_import', 'pl_create')
-    SUB_KEY = 'kind=11;scope=3;id=42;area=-1;type=-1;init=-1;uid=42'
-
-    def pl(i, name, owned=True, special=0):
-        return {'id': i, 'name': name, 'userId': 42 if owned else 7, 'subscribed': not owned,
-                'specialType': special, 'trackCount': 2, 'picUrl': f'https://p1.music.126.net/pi{i}'}
-
-    def song(i, name=None):
-        return {'id': 7100 + i, 'name': name or f'Song {i}', 'ar': [{'name': 'Artist'}],
-                'al': {'name': 'Album', 'picUrl': f'https://p1.music.126.net/pis{i}'}, 'dt': 1000, 'fee': 0}
-
-    def mk_detail(cfg, pid, name='List', desc='', tags='', privacy=0, owner=True, subscribed=False, songs=None, special=0):
-        cfg.setdefault('details', {})[str(pid)] = {
-            'name': name, 'desc': desc, 'tags': tags, 'privacy': privacy,
-            'creator': 42 if owner else 7, 'subscribed': subscribed, 'special': special,
-            'songs': songs if songs is not None else [song(1), song(2)]}
-
-    def make_route(cfg):
-        base = _page_route({})
-
-        def ans(req):
-            url, form = req['url'], form_dict(req)
-            q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
-            if url.endswith('/api/search/get'):
-                cfg.setdefault('search_reqs', []).append(form)
-                return _body({'code': 200, 'result': {'playlists': list(cfg.get('search_playlists', [])), 'hasMore': False}})
-            if url.endswith('/api/song/enhance/player/url/v1'):
-                return _url_answer(_url_ids(req))
-            if url.endswith('/api/song/like/get'):
-                return _body({'code': 200, 'ids': cfg.get('likes', [])})
-            if url.endswith('/api/user/playlist'):
-                cfg['list_reqs'] = cfg.get('list_reqs', 0) + 1
-                if cfg.get('list_fail'):
-                    return {'rc': 0, 'code': 500, 'body': b''}
-                rows = list(cfg.get('created', [])) + list(cfg.get('subscribed', []))
-                return _body({'code': 200, 'playlist': rows, 'more': False, 'hasMore': False})
-            if url.endswith('/api/personalized/playlist'):
-                return _body({'code': 200, 'result': list(cfg.get('rec', []))})
-            if url.endswith('/api/v6/playlist/detail'):
-                pid = str(form.get('id', ''))
-                cfg.setdefault('detail_reqs', []).append((pid, form))
-                if cfg.get('detail_fail'):
-                    return {'rc': 0, 'code': 500, 'body': b''}
-                d = cfg.get('details', {}).get(pid)
-                if not d:
-                    return _body({'code': 200, 'playlist': {'trackCount': 0, 'trackIds': [], 'tracks': []}})
-                songs = d['songs']
-                return _body({'code': 200, 'playlist': {
-                    'name': d['name'], 'description': d['desc'],
-                    'tags': [t for t in d['tags'].split(';') if t],
-                    'privacy': d['privacy'], 'creator': {'userId': d['creator']},
-                    'subscribed': bool(d['subscribed']), 'specialType': d.get('special', 0), 'trackCount': len(songs),
-                    'trackIds': [{'id': s['id'], 'at': 1700000000000 + i * 1000} for i, s in enumerate(songs)],
-                    'tracks': songs,
-                    'privileges': [{'id': s['id'], 'st': 0} for s in songs]}})
-            if url.endswith(('/api/playlist/update/name', '/api/playlist/desc/update', '/api/playlist/tags/update',
-                             '/api/playlist/update/privacy')):
-                cfg.setdefault('meta_reqs', []).append({'url': url, 'form': form})
-                if cfg.get('meta_fail'):
-                    return {'rc': 0, 'code': 500, 'body': b''}
-                pid = str(form.get('id', ''))
-                d = cfg.get('details', {}).get(pid)
-                if url.endswith('/api/playlist/update/name'):
-                    if d: d['name'] = form.get('name', '')
-                elif url.endswith('/api/playlist/desc/update'):
-                    if d: d['desc'] = form.get('desc', '')
-                elif url.endswith('/api/playlist/tags/update'):
-                    if d: d['tags'] = form.get('tags', '')
-                elif url.endswith('/api/playlist/update/privacy'):
-                    if d: d['privacy'] = int(form.get('privacy', '0'))
-                return _body({'code': 200})
-            if url.endswith('/api/playlist/subscribe') or url.endswith('/api/playlist/unsubscribe'):
-                collect = url.endswith('/api/playlist/subscribe')
-                pid = str(form.get('id', ''))
-                cfg.setdefault('sub_reqs' if collect else 'unsub_reqs', []).append(form)
-                if cfg.get('sub_fail'):
-                    return {'rc': 0, 'code': 500, 'body': b''}
-                d = cfg.get('details', {}).get(pid)
-                if d: d['subscribed'] = collect
-                return _body({'code': 200})
-            if '/api/playlist/delete/' in url:
-                pid = (q.get('pid') or [''])[0]
-                cfg.setdefault('delete_reqs', []).append({'url': url, 'pid': pid, 'form': form, 'body': req['body']})
-                if cfg.get('delete_fail'):
-                    return {'rc': 0, 'code': 500, 'body': b''}
-                cfg['created'] = [r for r in cfg.get('created', []) if str(r['id']) != pid]
-                cfg['subscribed'] = [r for r in cfg.get('subscribed', []) if str(r['id']) != pid]
-                cfg.get('details', {}).pop(pid, None)
-                return _body({'code': 200})
-            return base(req)
-        return ans
-
-    def open_page(cfg):
-        m = page_m([make_route(cfg)], logged=True)
-        m.strings['msg_newplaylists'] = 'Enter a playlist name'
-        for n in ('pod_ic_vsedit', 'pod_ic_vseditinfo', 'pod_ic_vstrash', 'pod_ic_playlists', 'pod_ic_vssettings'):
-            m.images[n] = (24, 24, bytes((0xee, 0xee, 0xee, 255)) * (24 * 24))
-        assert page_open(m) == 0
-        expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the account request runs')
-        page_tick(m)
-        _drain_likes(m)
-        return m
-
-    def step(m, want=1):
-        r = m.call(PSYMS['ne_api_step'], count=200_000_000)
-        if want is not None:
-            expect(r == want, f'the worker step returns {want} ({r})')
-        return r
-
-    def to_list(m):
-        if not vis(m, 'vs_card')[0]: page_click(m, 'btn_more')
-        if m.props.get((m.widgets['vs_tick5'], 'visible'), 0) != 1:
-            page_click(m, 'vs_item5')
-        page_click(m, 'vs_scrim')
-
-    def open_list(m, which):
-        if which == 'Created Playlists' or which == 'Subscribed Playlists':
-            page_tap(m, text_y(m, 'My Music'))
-            page_tap(m, text_y(m, which))
-        else:
-            page_tap(m, text_y(m, 'Recommendations'))
-            page_tap(m, text_y(m, which))
-        step(m)
-        page_tick(m)
-        to_list(m)
-
-    def open_detail(cfg, which='Created Playlists', row='Owned One', want=1):
-        m = open_page(cfg)
-        open_list(m, which)
-        page_tap(m, text_y(m, row))
-        step(m, want=want)
-        page_tick(m)
-        return m
-
-    def open_card(m):
-        if not vis(m, 'vs_card')[0]: page_click(m, 'btn_more')
-
-    def close_card(m):
-        if vis(m, 'vs_card')[0]: page_click(m, 'btn_more')
-
-    def slot(m, i):
-        return (vis(m, f'vs_item{i}')[0], m.wtext.get(m.widgets[f'vs_label{i}']),
-                m.props.get((m.widgets[f'vs_glyph{i}'], 'image')))
-
-    def info_rows(m):
-        texts, styles, _, _ = page_paint(m)
-        out = {}
-        for (t, (x, y, w, h)), st in zip(texts, styles):
-            if st in ('label_row_title', 'label_row_sub'):
-                out.setdefault((y - INFO_TOP) // ROW_H, {})[st] = t
-        return out
-
-    def tap_info_row(m, row):
-        page_tap(m, INFO_TOP + row * ROW_H + ROW_H // 2, x=100)
-
-    def trap_kb(m):
-        m.traps[PSYMS['keyboard_open']] = 'kb'
-        m.handlers[PSYMS['keyboard_open']] = 'kb_trap'
-        m.trap_log = []
-        m.trap_args = []
-
-    def last_kb(m):
-        i = max(k for k, t in enumerate(m.trap_log) if t[0] == 'kb')
-        return m.trap_log[i], m.trap_args[i]
-
-    def kb_done(m, text):
-        kb, _ = last_kb(m)
-        return m.call(kb[4], a0=m.cstr(text), count=80_000_000)
-
-    def confirms(m):
-        return [c[1] for c in m.calls if c[0] == 'confirm']
-
-    def no_local(m, label):
-        expect(not [c for c in m.calls if c[0] in FORBIDDEN]
-               and not any(any(x in p for x in ('database.db', 'playlists-meta', 'playlist-covers')) for p in m.fs),
-               f'{label}: no local playlist/SQLite call or local playlist/DB write happened')
-
-    def open_info(cfg, which='Created Playlists', row='Old Name', pid='40'):
-        m = open_detail(cfg, which, row)
-        open_card(m)
-        page_click(m, 'vs_item8')
-        page_paint(m)
-        return m
-
-    # 1. detail metadata fills flags and card actions per state; M1NL4 detail flags are saved and restored on cache hit
-    cfg = {'likes': [7101, 7102]}
-    cfg['created'] = [pl(1, 'Owned One'), pl(9, 'Liked', special=5)]
-    mk_detail(cfg, 1, 'Owned One', privacy=10, owner=True, subscribed=False)
-    mk_detail(cfg, 9, 'Liked', privacy=0, owner=True, subscribed=False)
-    m = open_detail(cfg, 'Created Playlists', 'Owned One')
-    dfile = next(p for p in _list_files(m) if 'scope=4' in _list_cache_info(m, p)['key'])
-    expect(_list_cache_info(m, dfile)['detail_flags'] == (NE_ROW_OWNED | 64),
-           f'the owned+private detail saves M1NL4 detail flags ({_list_cache_info(m, dfile)["detail_flags"]})')
-    open_card(m)
-    expect(slot(m, 6) == (1, 'Select', 'pod_ic_vsselect')
-           and slot(m, 7) == (1, 'Edit', 'pod_ic_vsedit')
-           and slot(m, 8) == (1, 'Edit Info', 'pod_ic_vseditinfo')
-           and slot(m, 9) == (1, 'Sort', 'pod_ic_vssort')
-           and 'Collect' not in [m.wtext.get(m.widgets[f'vs_label{i}']) for i in (6, 7, 8, 9)],
-           f'the owned detail card offers Select, Edit, Edit Info, Sort and no Collect ({[slot(m, i) for i in range(6, 10)]})')
-    import mod_icons
-    glass8 = asset_path('vs_glass8')
-    expect(m.props.get((m.widgets['vs_card'], 'style:normal:bg_image')) == 'vs_glass8'
-           and os.path.isfile(glass8) and os.path.isfile(os.path.join(mod_icons.PNG, 'vs_glass8.png'))
-           and same_pixels(open(glass8, 'rb').read(),
-                           mod_icons.glass_image(*mod_icons.GLASS_VIEWSORT8, fill=mod_icons.GLASS_SHEET_FILL))
-           and m.props.get((m.widgets['vs_card'], 'y')) == 50
-           and m.props.get((m.widgets['vs_card'], 'h')) == 400
-           and m.props.get((m.widgets['vs_card'], 'y')) + m.props.get((m.widgets['vs_card'], 'h')) <= 450,
-           'the owned detail card computes an eight-row glass lifted to y 50 inside the 450 px window and the built asset has vs_glass8 from the generator')
-    close_card(m)
-    # liked playlist (from Created) shows only Select
-    page_click(m, 'btn_return')
-    page_tap(m, text_y(m, 'Liked'))
-    step(m, want=1)
-    page_tick(m)
-    open_card(m)
-    expect(slot(m, 6) == (1, 'Select', 'pod_ic_vsselect') and all(vis(m, f'vs_item{i}') == (0, 0) for i in (7, 8, 9)),
-           f'the liked/Favorites detail card offers only Select ({[slot(m, i) for i in range(6, 10)]})')
-    close_card(m)
-
-    # non-owned unsubscribed from Recommended Playlists: Select + Collect, no Edit/Edit Info
-    cfg = {}
-    cfg['rec'] = [pl(20, 'Rec Non', owned=False)]
-    mk_detail(cfg, 20, 'Rec Non', privacy=0, owner=False, subscribed=False)
-    m = open_detail(cfg, 'Recommended Playlists', 'Rec Non')
-    open_card(m)
-    expect(slot(m, 6) == (1, 'Select', 'pod_ic_vsselect')
-           and slot(m, 7) == (1, 'Collect', 'pod_ic_vscollect')
-           and vis(m, 'vs_item8') == (0, 0) and vis(m, 'vs_item9') == (0, 0),
-           f'a non-owned unsubscribed detail card offers Select and Collect only ({[slot(m, i) for i in range(6, 10)]})')
-    close_card(m)
-
-    # subscribed playlist from Subscribed Playlists: Select + Uncollect
-    cfg = {}
-    cfg['subscribed'] = [pl(30, 'Sub One', owned=False)]
-    mk_detail(cfg, 30, 'Sub One', privacy=0, owner=False, subscribed=True)
-    m = open_detail(cfg, 'Subscribed Playlists', 'Sub One')
-    open_card(m)
-    expect(slot(m, 6) == (1, 'Select', 'pod_ic_vsselect')
-           and slot(m, 7) == (1, 'Uncollect', 'pod_ic_vscollect')
-           and vis(m, 'vs_item8') == (0, 0) and vis(m, 'vs_item9') == (0, 0),
-           f'a subscribed detail card offers Select and Uncollect ({[slot(m, i) for i in range(6, 10)]})')
-    close_card(m)
-
-    # owned detail from a source with no owned flag: M1NL4 flags restored on cache hit;
-    # the cached open is quiet, metadata actions force detail Loading/retry
-    cfg = {}
-    cfg['rec'] = [pl(21, 'Butterfly', owned=False)]
-    cfg['subscribed'] = [pl(22, 'Other Sub', owned=False)]
-    mk_detail(cfg, 21, 'Butterfly', desc='From detail', tags='t1;t2', privacy=0, owner=True, subscribed=False)
-    m = open_detail(cfg, 'Recommended Playlists', 'Butterfly')
-    dfile = next(p for p in _list_files(m) if 'scope=4' in _list_cache_info(m, p)['key'])
-    expect(_list_cache_info(m, dfile)['detail_flags'] == NE_ROW_OWNED,
-           'the recommended-owned detail saves its owned flag in M1NL4')
-    page_click(m, 'btn_return')
-    reqs = len(m.site.reqs)
-    before_detail = len(cfg.get('detail_reqs', []))
-    cfg['detail_fail'] = True
-    page_tap(m, text_y(m, 'Butterfly'))
-    expect('Song 1' in paint_text(m) and m.props.get((m.widgets['label_status'], 'visible')) == 0
-           and m.props.get((m.widgets['ne_spin'], 'visible')) == 0 and len(m.site.reqs) == reqs
-           and len(cfg.get('detail_reqs', [])) == before_detail
-           and m.call(PSYMS['ne_api_step'], count=200_000_000) == 0,
-           'a fresh detail cache hit paints cached tracks quietly with no detail request or Loading')
-    open_card(m)
-    expect(slot(m, 6)[1] == 'Select' and slot(m, 7)[1] == 'Edit' and slot(m, 8)[1] == 'Edit Info'
-           and slot(m, 9)[1] == 'Sort',
-           f'the cache-hit detail restores owned flags from M1NL4 and shows Select/Edit/Edit Info/Sort ({[slot(m, i) for i in range(6, 10)]})')
-    cfg['detail_fail'] = False
-    page_click(m, 'vs_item8')
-    expect(m.wtext.get(m.widgets['nemusic_title']) == 'Edit Playlist Info'
-           and m.wtext.get(m.widgets['label_status']) == 'Loading…'
-           and m.props.get((m.widgets['ne_spin'], 'visible')) == 1,
-           'Edit Info on a cached detail forces a detail refresh with Loading')
-    cfg['detail_fail'] = True
-    expect(step(m) == 1 and len(cfg.get('detail_reqs', [])) == before_detail + 1,
-           'the Info page detail request runs')
-    page_tick(m)
-    expect(m.wtext.get(m.widgets['label_status']) == "Can't connect",
-           'the failed Info detail refresh shows the mapped retry')
-    cfg['detail_fail'] = False
-    page_click(m, 'label_status')
-    expect(m.wtext.get(m.widgets['label_status']) == 'Loading…'
-           and m.props.get((m.widgets['ne_spin'], 'visible')) == 1,
-           'tapping the failed status retries the detail refresh with Loading')
-    expect(step(m) == 1 and len(cfg.get('detail_reqs', [])) == before_detail + 2,
-           'the retried cached detail request runs')
-    page_tick(m)
-    expect(m.props.get((m.widgets['label_status'], 'visible')) == 0
-           and m.props.get((m.widgets['ne_spin'], 'visible')) == 0,
-           'the successful retried detail refresh clears the Loading/error status')
-    rows = info_rows(m)
-    expect(rows.get(0) == {'label_row_title': 'Name', 'label_row_sub': 'Butterfly'}
-           and rows.get(1, {}).get('label_row_sub') == 'From detail'
-           and rows.get(2, {}).get('label_row_sub') == 't1;t2',
-           f'a successful detail refresh fills the Info rows ({rows})')
-    no_local(m, 'detail/Info cache refresh')
-
-    # offline cached ordinary detail: rows and Select stay usable, quiet and request-free
-    cfg = {}
-    cfg['rec'] = [pl(24, 'Offline Owned', owned=False)]
-    mk_detail(cfg, 24, 'Offline Owned', desc='D', tags='t', privacy=0, owner=True, subscribed=False)
-    m = open_detail(cfg, 'Recommended Playlists', 'Offline Owned')
-    page_click(m, 'btn_return')
-    cfg['detail_reqs'] = []
-    reqs = len(m.site.reqs)
-    m.wifi = -1
-    page_tap(m, text_y(m, 'Offline Owned'))
-    expect('Song 1' in paint_text(m) and m.props.get((m.widgets['label_status'], 'visible')) == 0
-           and m.props.get((m.widgets['ne_spin'], 'visible')) == 0
-           and len(m.site.reqs) == reqs and not cfg['detail_reqs']
-           and m.call(PSYMS['ne_api_step'], count=200_000_000) == 0,
-           'offline cached detail opens without Loading, error overlay or network')
-    open_card(m)
-    expect(slot(m, 6) == (1, 'Select', 'pod_ic_vsselect')
-           and slot(m, 7) == (1, 'Edit', 'pod_ic_vsedit') and slot(m, 8) == (1, 'Edit Info', 'pod_ic_vseditinfo')
-           and slot(m, 9) == (1, 'Sort', 'pod_ic_vssort'),
-           f'offline cached owned detail keeps Select and cached owned actions ({[slot(m, i) for i in range(6, 10)]})')
-    close_card(m)
-    open_card(m); page_click(m, 'vs_item6')
-    expect(vis(m, 'btn_selall') == (1, 1) and vis(m, 'ne_bar') == (1, 1)
-           and m.props.get((m.widgets['btn_return'], 'style:normal:icon')) == 'ah_nav_close',
-           'Select is available on the offline cached detail despite a napping detail refresh')
-    page_click(m, 'btn_return')
-    m.wifi = 0
-    no_local(m, 'offline cached detail')
-
-    # offline cached Favorites: no forced detail refresh, cached rows and Select remain usable
-    cfg = {'likes': [7101, 7102]}
-    cfg['created'] = [pl(9, 'Liked', special=5)]
-    mk_detail(cfg, 9, 'Liked', owner=True, subscribed=False, special=5)
-    m = open_page(cfg)
-    page_tap(m, text_y(m, 'My Music'))
-    page_tap(m, text_y(m, 'Created Playlists'))
-    step(m); page_tick(m)
-    page_tap(m, text_y(m, 'Liked')); step(m); page_tick(m)
-    page_click(m, 'btn_return')
-    page_click(m, 'btn_return')
-    cfg['detail_reqs'] = []
-    reqs = len(m.site.reqs)
-    m.wifi = -1
-    page_tap(m, text_y(m, 'Favorites'))
-    expect(m.wtext.get(m.widgets['nemusic_title']) == 'Favorites' and 'Song 1' in paint_text(m)
-           and m.props.get((m.widgets['label_status'], 'visible')) == 0
-           and m.props.get((m.widgets['ne_spin'], 'visible')) == 0
-           and len(m.site.reqs) == reqs and not cfg['detail_reqs']
-           and m.call(PSYMS['ne_api_step'], count=200_000_000) == 0,
-           'offline cached Favorites opens quietly with no forced detail refresh')
-    open_card(m)
-    expect(slot(m, 6) == (1, 'Select', 'pod_ic_vsselect')
-           and all(vis(m, f'vs_item{i}') == (0, 0) for i in (7, 8, 9)),
-           f'offline cached Favorites card offers only Select ({[slot(m, i) for i in range(6, 10)]})')
-    close_card(m)
-    open_card(m); page_click(m, 'vs_item6')
-    expect(vis(m, 'btn_selall') == (1, 1) and vis(m, 'ne_bar') == (1, 1),
-           'Favorites Select remains available offline')
-    page_click(m, 'btn_return')
-    m.wifi = 0
-    no_local(m, 'offline cached Favorites')
-
-    # non-owned cached detail without fresh metadata: quiet open, card-open background metadata refresh, silent failure
-    cfg = {}
-    cfg['rec'] = [pl(23, 'Rec Cache', owned=False)]
-    mk_detail(cfg, 23, 'Rec Cache', owner=False, subscribed=False)
-    m = open_detail(cfg, 'Recommended Playlists', 'Rec Cache')
-    open_card(m)
-    expect(slot(m, 7)[1] == 'Collect', 'the initial non-owned detail offers Collect')
-    close_card(m)
-    page_click(m, 'btn_return')
-    reqs = len(m.site.reqs)
-    before_detail = len(cfg.get('detail_reqs', []))
-    page_tap(m, text_y(m, 'Rec Cache'))
-    expect('Song 1' in paint_text(m) and m.props.get((m.widgets['label_status'], 'visible')) == 0
-           and m.props.get((m.widgets['ne_spin'], 'visible')) == 0
-           and len(m.site.reqs) == reqs and len(cfg.get('detail_reqs', [])) == before_detail
-           and m.call(PSYMS['ne_api_step'], count=200_000_000) == 0,
-           'a cached non-owned detail opens quietly without eager Loading or a detail request')
-    open_card(m)
-    expect(vis(m, 'vs_item6') == (1, 1) and vis(m, 'vs_item7') == (0, 0),
-           'before fresh metadata the cached non-owned card shows Select and hides Collect')
-    cfg['detail_fail'] = True
-    expect(step(m) == 1 and len(cfg.get('detail_reqs', [])) == before_detail + 1,
-           'opening the non-owned card starts the background detail refresh')
-    page_tick(m)
-    expect('Song 1' in paint_text(m) and m.props.get((m.widgets['label_status'], 'visible')) == 0
-           and vis(m, 'vs_item7') == (0, 0),
-           'a failed card-open detail refresh stays silent and keeps cached rows/Select')
-    close_card(m)
-    cfg['detail_fail'] = False
-    open_card(m)
-    expect(step(m) == 1 and len(cfg.get('detail_reqs', [])) == before_detail + 2,
-           'reopening the card retries the background detail refresh')
-    page_tick(m)
-    expect(slot(m, 7) == (1, 'Collect', 'pod_ic_vscollect'),
-           f'after the background detail refresh the non-owned card shows Collect ({slot(m, 7)})')
-    close_card(m)
-    no_local(m, 'non-owned detail cache refresh')
-
-    # liked playlist (specialType 5) opened from Search with fav_id unknown: never editable/collectable/removable
-    cfg = {}
-    cfg['search_playlists'] = [{'id': 9, 'name': 'Search Liked', 'trackCount': 2,
-                                'creator': {'nickname': 'Me'}, 'picUrl': 'https://p1.music.126.net/sl9'}]
-    mk_detail(cfg, 9, 'Search Liked', owner=True, subscribed=False, special=5)
-    m = open_page(cfg)
-    m.traps[PSYMS['keyboard_open']] = 'kb'; m.handlers[PSYMS['keyboard_open']] = 'kb_trap'
-    m.traps[PSYMS['keyboard_set_categories']] = 'cats'; m.handlers[PSYMS['keyboard_set_categories']] = 'cats_trap'
-    m.trap_log = []
-    page_tap(m, text_y(m, 'Search'))
-    kb = next(t for t in m.trap_log if t[0] == 'kb')
-    cats = next(t for t in m.trap_log if t[0] == 'cats')
-    m.call(cats[2], a0=3, count=20_000_000)
-    m.call(kb[4], a0=m.cstr('liked'), count=80_000_000)
-    step(m); page_tick(m)
-    page_tap(m, text_y(m, 'Search Liked'))
-    step(m); page_tick(m)
-    dfile = next(p for p in _list_files(m) if 'scope=4' in _list_cache_info(m, p)['key'])
-    expect(m.wtext.get(m.widgets['nemusic_title']) == 'Search Liked' and 'Song 1' in paint_text(m)
-           and _list_cache_info(m, dfile)['detail_flags'] & NE_DETAIL_LIKED,
-           'the liked playlist opened from Search sets the liked detail flag')
-    open_card(m)
-    expect(slot(m, 6) == (1, 'Select', 'pod_ic_vsselect')
-           and all(vis(m, f'vs_item{i}') == (0, 0) for i in (7, 8, 9)),
-           f'a specialType 5 disliked-fav_id playlist exposes only Select ({[slot(m, i) for i in range(6, 10)]})')
-    close_card(m)
-    page_tap(m, text_y(m, 'Song 1'), x=300)
-    rm_labels = [m.wtext.get(m.widgets[f'rm_label{i}']) for i in range(8)
-                 if m.props.get((m.widgets[f'rm_item{i}'], 'visible'), 0) == 1]
-    expect('Add to Playlist' in rm_labels and 'Remove from Playlist' not in rm_labels,
-           f'a specialType 5 playlist track sheet never offers Remove ({rm_labels})')
-    page_click(m, 'rm_scrim')
-    open_card(m); page_click(m, 'vs_item6')
-    expect(vis(m, 'ne_pldel') == (0, 0),
-           'a specialType 5 playlist opened outside Favorites hides selection Remove')
-    page_click(m, 'btn_return')
-    no_local(m, 'liked playlist from Search')
-
-    # stale-owned cached frame opening Edit/Info/Sort then fresh detail disproves ownership
-    for mode in ('info', 'sort', 'edit'):
-        cfg = {}
-        cfg['rec'] = [pl(25, 'Stale Owned', owned=False)]
-        mk_detail(cfg, 25, 'Stale Owned', desc='D', tags='t', privacy=0, owner=True, subscribed=False)
-        m = open_detail(cfg, 'Recommended Playlists', 'Stale Owned')
-        page_click(m, 'btn_return')
-        mk_detail(cfg, 25, 'Stale Owned', desc='D', tags='t', privacy=0, owner=False, subscribed=False)
-        details_before = len(cfg.get('detail_reqs', []))
-        page_tap(m, text_y(m, 'Stale Owned'))
-        open_card(m)
-        expect(slot(m, 6)[1] == 'Select' and slot(m, 7)[1] == 'Edit'
-               and slot(m, 8)[1] == 'Edit Info' and slot(m, 9)[1] == 'Sort',
-               f'{mode}: the stale cached owned frame offers Edit/Edit Info/Sort before fresh detail')
-        if mode == 'info':
-            page_click(m, 'vs_item8')
-            expect(m.wtext.get(m.widgets['nemusic_title']) == 'Edit Playlist Info'
-                   and m.wtext.get(m.widgets['label_status']) == 'Loading…',
-                   'stale-owned Info opens with Loading while detail refreshes')
-        elif mode == 'sort':
-            page_click(m, 'vs_item9')
-            expect(m.wtext.get(m.widgets['nemusic_title']) == 'Change Song Sort'
-                   and m.wtext.get(m.widgets['label_status']) == 'Loading…',
-                   'stale-owned Sort opens with Loading while detail refreshes')
-        else:
-            page_click(m, 'vs_item7')
-            expect(vis(m, 'ne_edit_bar') == (1, 1)
-                   and m.wtext.get(m.widgets['label_status']) == 'Loading…',
-                   'stale-owned Edit enters with Loading while detail refreshes')
-        expect(step(m) == 1 and len(cfg.get('detail_reqs', [])) == details_before + 1,
-               f'{mode}: fresh detail request runs')
-        page_tick(m)
-        expect(m.wtext.get(m.widgets['nemusic_title']) == 'Stale Owned'
-               and m.props.get((m.widgets['label_status'], 'visible')) == 0
-               and vis(m, 'ne_edit_bar') == (0, 0),
-               f'{mode}: fresh non-owned detail closes the mode and returns to the detail page')
-        open_card(m)
-        expect(slot(m, 7) == (1, 'Collect', 'pod_ic_vscollect')
-               and vis(m, 'vs_item8') == (0, 0) and vis(m, 'vs_item9') == (0, 0),
-               f'{mode}: after revalidation the card shows Collect and no edit actions')
-        close_card(m)
-        no_local(m, f'stale-owned fresh-non-owned {mode}')
-
-    # 2. Collect/Uncollect: requests, confirm, toast, cache invalidation, failures, single pending and stale results
-    cfg = {}
-    cfg['rec'] = [pl(20, 'Rec Non', owned=False)]
-    mk_detail(cfg, 20, 'Rec Non', owner=False, subscribed=False)
-    sub_st = _list_write(m, [{'kind': NE_ROW_PLAYLIST, 'id': '20', 'title': 'Rec Non'}])
-    _list_save(m, SUB_KEY, sub_st)
-    sub_path = _list_file(SUB_KEY)
-    expect(sub_path in m.fs, 'a Subscribed Playlists cache is planted before Collect')
-    m = open_detail(cfg, 'Recommended Playlists', 'Rec Non')
-    open_card(m)
-    page_click(m, 'vs_item7')  # Collect
-    expect(vis(m, 'vs_card') == (0, 0), 'Collect closes the card')
-    open_card(m)
-    page_click(m, 'vs_item7')  # duplicate while pending: ignored
-    expect(step(m) == 1, 'the Collect subscribe request runs')
-    reqs = cfg.get('sub_reqs') or []
-    expect(len(reqs) == 1 and reqs[0].get('id') == '20' and reqs[0].get('csrf_token') == 'csrf'
-           and cfg['details']['20']['subscribed'],
-           f'Collect posts /api/playlist/subscribe with id and csrf; a duplicate click sends nothing ({reqs})')
-    base_t = len(toasts(m))
-    page_tick(m)
-    expect('Collected' in toasts(m)[base_t:] and sub_path not in m.fs,
-           f'Collect success toasts Collected and invalidates the Subscribed cache ({toasts(m)[base_t:]})')
-    open_card(m)
-    expect(slot(m, 7)[1] == 'Uncollect', f'Collect flips the action row to Uncollect ({slot(m, 7)})')
-    close_card(m)
-    # accepted write triggers a background detail refresh; failure keeps the accepted state and never resends
-    cfg['detail_fail'] = True
-    expect(step(m, want=1) == 1, 'the post-collect detail refresh runs')
-    base_t = len(toasts(m))
-    page_tick(m)
-    expect(not cfg.get('sub_reqs', [])[1:] and 'Collected' not in toasts(m)[base_t:],
-           'a failed refresh after Collect keeps the accepted state without resending')
-    open_card(m)
-    expect(slot(m, 7)[1] == 'Uncollect', 'the flipped Uncollect row survives a failed refresh')
-    close_card(m)
-    cfg['detail_fail'] = False
-    no_local(m, 'collect success/refresh paths')
-
-    # Uncollect asks first; No sends nothing; Yes posts unsubscribe and toasts Uncollected
-    cfg = {}
-    cfg['subscribed'] = [pl(30, 'Sub One', owned=False)]
-    mk_detail(cfg, 30, 'Sub One', owner=False, subscribed=True)
-    m = open_detail(cfg, 'Subscribed Playlists', 'Sub One')
-    open_card(m)
-    page_click(m, 'vs_item7')
-    expect(confirms(m) == ['Uncollect Playlist?'] and not cfg.get('unsub_reqs')
-           and vis(m, 'vs_card') == (0, 0),
-           f'Uncollect asks Uncollect Playlist? before posting ({confirms(m)})')
-    m.confirm_yes = False
-    open_card(m); page_click(m, 'vs_item7')
-    expect(confirms(m)[-1] == 'Uncollect Playlist?' and not cfg.get('unsub_reqs'),
-           'declining the Uncollect confirm sends nothing')
-    m.confirm_yes = True
-    open_card(m); page_click(m, 'vs_item7')
-    expect(step(m) == 1, 'the unsubscribe request runs')
-    reqs = cfg.get('unsub_reqs') or []
-    expect(len(reqs) == 1 and reqs[0].get('id') == '30' and reqs[0].get('csrf_token') == 'csrf'
-           and not cfg['details']['30']['subscribed'],
-           f'Uncollect posts /api/playlist/unsubscribe with id and csrf ({reqs})')
-    base_t = len(toasts(m))
-    page_tick(m)
-    expect('Uncollected' in toasts(m)[base_t:], 'Uncollect success toasts Uncollected')
-    open_card(m)
-    expect(slot(m, 7)[1] == 'Collect', 'Uncollect flips the action row to Collect')
-    close_card(m)
-    expect(step(m, want=1) == 1, 'the post-uncollect detail refresh runs')
-    page_tick(m)
-    open_card(m)
-    expect(slot(m, 7)[1] == 'Collect', 'the refreshed detail keeps Collect')
-    close_card(m)
-    no_local(m, 'uncollect paths')
-
-    # unsubscribe failure keeps Uncollect + Try Again; collect failure keeps Collect + Try Again
-    cfg = {}
-    cfg['subscribed'] = [pl(30, 'Sub One', owned=False)]
-    cfg['rec'] = [pl(20, 'Rec Non', owned=False)]
-    mk_detail(cfg, 30, 'Sub One', owner=False, subscribed=True)
-    mk_detail(cfg, 20, 'Rec Non', owner=False, subscribed=False)
-    m = open_detail(cfg, 'Subscribed Playlists', 'Sub One')
-    cfg['sub_fail'] = True
-    m.confirm_yes = True
-    open_card(m); page_click(m, 'vs_item7')
-    expect(step(m) == 1, 'the failing unsubscribe request runs')
-    base_t = len(toasts(m))
-    page_tick(m)
-    expect('Try Again' in toasts(m)[base_t:] and cfg['details']['30']['subscribed'],
-           f'a failed Uncollect toasts Try Again and keeps the old state ({toasts(m)[base_t:]})')
-    open_card(m)
-    expect(slot(m, 7)[1] == 'Uncollect', 'the Uncollect row stays after failure')
-    close_card(m)
-    page_click(m, 'btn_return'); page_click(m, 'btn_return'); page_click(m, 'btn_return')
-    page_tap(m, text_y(m, 'Recommendations')); page_tap(m, text_y(m, 'Recommended Playlists'))
-    step(m); page_tick(m); to_list(m)
-    page_tap(m, text_y(m, 'Rec Non')); step(m); page_tick(m)
-    open_card(m); page_click(m, 'vs_item7')
-    expect(step(m) == 1, 'the failing Collect request runs')
-    base_t = len(toasts(m))
-    page_tick(m)
-    expect('Try Again' in toasts(m)[base_t:] and not cfg['details']['20']['subscribed'],
-           'a failed Collect toasts Try Again and keeps Collect')
-    open_card(m); expect(slot(m, 7)[1] == 'Collect', 'the Collect row stays after failure'); close_card(m)
-    no_local(m, 'collect/uncollect failure paths')
-
-    # stale collect result dropped on Back and on close
-    cfg = {}
-    cfg['rec'] = [pl(20, 'Rec Non', owned=False)]
-    mk_detail(cfg, 20, 'Rec Non', owner=False, subscribed=False)
-    m = open_detail(cfg, 'Recommended Playlists', 'Rec Non')
-    open_card(m); page_click(m, 'vs_item7')
-    expect(step(m) == 1, 'the Collect request runs before Back')
-    base_t = len(toasts(m))
-    page_click(m, 'btn_return')
-    page_tick(m)
-    expect('Collected' not in toasts(m)[base_t:] and 'Rec Non' in paint_text(m),
-           'a stale Collect result is dropped after Back')
-    no_local(m, 'stale collect result after Back')
-    cfg = {}
-    cfg['rec'] = [pl(20, 'Rec Non', owned=False)]
-    mk_detail(cfg, 20, 'Rec Non', owner=False, subscribed=False)
-    m = open_detail(cfg, 'Recommended Playlists', 'Rec Non')
-    open_card(m); page_click(m, 'vs_item7')
-    expect(step(m) == 1, 'the Collect request runs before close')
-    d = m.bound[(m.window, O['EVT_DESTROY'])]
-    m.call(d[0], a0=d[1], a1=0, count=10_000_000)
-    base_t = len(toasts(m))
-    m.site = ApiSite(m, [make_route(cfg)]); m.curl_site = m.site
-    expect(page_open(m) == 0 and m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the page reopens')
-    page_tick(m); _drain_likes(m)
-    expect('Collected' not in toasts(m)[base_t:] and 'Recommendations' in paint_text(m),
-           'a stale Collect result is dropped after close')
-    no_local(m, 'collect/close paths')
-
-    # 3. Edit Playlist Info page: rows, red Delete, keyboard fields, tags/privacy normalization, delete and cleanup
-    cfg = {}
-    cfg['created'] = [pl(40, 'Old Name'), pl(41, 'Keep Me')]
-    mk_detail(cfg, 40, 'Old Name', desc='Old desc', tags='rock;90s', privacy=0, owner=True)
-    mk_detail(cfg, 41, 'Keep Me', desc='', tags='', privacy=0, owner=True)
-    m = open_info(cfg)
-    expect(m.wtext.get(m.widgets['nemusic_title']) == 'Edit Playlist Info'
-           and m.wtext.get(m.widgets['label_title']) == 'Old Name'
-           and vis(m, 'btn_more') == (0, 0),
-           'the Info page uses Edit Playlist Info as its large title and the playlist name as its nav title')
-    rows = info_rows(m)
-    expect(rows.get(0) == {'label_row_title': 'Name', 'label_row_sub': 'Old Name'}
-           and rows.get(1) == {'label_row_title': 'Description', 'label_row_sub': 'Old desc'}
-           and rows.get(2) == {'label_row_title': 'Tags', 'label_row_sub': 'rock;90s'}
-           and rows.get(3) == {'label_row_title': 'Privacy', 'label_row_sub': 'Public'}
-           and rows.get(4, {}).get('label_row_title') == 'Delete Playlist'
-           and rows.get(4, {}).get('label_row_sub', '') == '',
-           f'the Info page rows show Name, Description, Tags, Privacy and Delete Playlist ({rows})')
-    expect(any(w == m.widgets['label_row_title'] and k == 'style:normal:text_color' and v == '#FF6B6B'
-               for (w, k, v) in m.prop_log)
-           and m.props.get((m.widgets['label_row_title'], 'style:normal:text_color')) == '#FFFFFF',
-           'the Delete Playlist row paints red and restores the label previous text colour')
-    dfile = next((p for p in _list_files(m) if 'scope=4' in _list_cache_info(m, p)['key']), None)
-    lfile = next((p for p in _list_files(m) if 'kind=10;' in _list_cache_info(m, p)['key']), None)
-    expect(dfile is not None and lfile is not None, 'the playlist detail and list caches exist before edits')
-
-    # Name: KB_MAX keyboard, validation, same-name no-op, success updates titles/cache and refresh; failure keeps old
-    trap_kb(m); tap_info_row(m, 0)
-    kb, args = last_kb(m)
-    expect(m.read_cstr(kb[1]) == 'Rename Playlist' and m.read_cstr(kb[2]) == 'Enter a playlist name'
-           and m.read_cstr(kb[3]) == 'Old Name' and args[1] == 2,
-           f'Name opens keyboard_open(Rename Playlist, msg_newplaylists, Old Name, KB_DONE) ({m.read_cstr(kb[2])!r}, flags {args[1]})')
-    for bad in ('', '   ', 'x' * 64, 'bad\x01name', 'Old Name', '  Old Name  '):
-        kb_done(m, bad)
-    expect(not cfg.get('meta_reqs'), 'empty/overlong/control/same names send no update')
-    kb_done(m, '  New Name  ')
-    expect(not cfg.get('meta_reqs') and vis(m, 'btn_more') == (0, 0), 'a valid rename waits as a pending write')
-    trap_kb(m); tap_info_row(m, 0)
-    expect(not m.trap_log, 'a pending write blocks opening Name again')
-    expect(step(m) == 1, 'the rename request runs')
-    req = (cfg.get('meta_reqs') or [{}])[-1]
-    expect(req.get('url', '').endswith('/api/playlist/update/name')
-           and req.get('form') == {'id': '40', 'name': 'New Name', 'csrf_token': 'csrf'},
-           f'rename posts name/update with the trimmed name and csrf ({req})')
-    base_t = len(toasts(m))
-    page_tick(m)
-    rows = info_rows(m)
-    expect(rows.get(0, {}).get('label_row_sub') == 'New Name'
-           and m.wtext.get(m.widgets['label_title']) == 'New Name'
-           and m.wtext.get(m.widgets['nemusic_title']) == 'Edit Playlist Info'
-           and not cfg.get('meta_fail') and dfile not in m.fs and lfile not in m.fs,
-           'rename success updates the Info row/title and invalidates the detail and list caches')
-    expect(step(m, want=1) == 1, 'the post-rename detail refresh runs')
-    page_tick(m)
-    expect(info_rows(m).get(0, {}).get('label_row_sub') == 'New Name', 'the refreshed canonical name is shown')
-    page_click(m, 'btn_return')
-    expect(step(m, want=1) == 1, 'Back refreshes the invalidated detail page')
-    page_tick(m)
-    expect(m.wtext.get(m.widgets['nemusic_title']) == 'New Name' and 'Song 1' in paint_text(m),
-           'the back detail frame shows the new name')
-    no_local(m, 'Info name success path')
-    # name failure keeps old value and Try Again
-    cfg = {}
-    cfg['created'] = [pl(40, 'Old Name')]
-    mk_detail(cfg, 40, 'Old Name', desc='D', tags='t', privacy=0, owner=True)
-    m = open_info(cfg)
-    trap_kb(m); tap_info_row(m, 0); kb_done(m, 'Broken')
-    cfg['meta_fail'] = True
-    expect(step(m) == 1, 'the failing rename request runs')
-    base_t = len(toasts(m))
-    page_tick(m)
-    expect('Try Again' in toasts(m)[base_t:] and info_rows(m).get(0, {}).get('label_row_sub') == 'Old Name'
-           and m.wtext.get(m.widgets['label_title']) == 'Old Name' and len(cfg['meta_reqs']) == 1,
-           'a failed rename toasts Try Again and keeps the old name')
-    page_tick(m)
-    expect(len(cfg['meta_reqs']) == 1, 'a failed rename is never resent')
-    no_local(m, 'Info name failure path')
-
-    # Description: KB_LONG 255 cap, display truncation, empty clears, failure keeps old
-    cfg = {}
-    cfg['created'] = [pl(40, 'Old Name')]
-    mk_detail(cfg, 40, 'Old Name', desc='D', tags='t', privacy=0, owner=True)
-    m = open_info(cfg)
-    trap_kb(m); tap_info_row(m, 1)
-    kb, args = last_kb(m)
-    expect(m.read_cstr(kb[1]) == 'Description' and m.read_cstr(kb[3]) == 'D' and args[1] == (2 | 4),
-           f'Description opens keyboard_open(Description, initial, KB_DONE|KB_LONG) ({m.read_cstr(kb[3])!r}, flags {args[1]})')
-    kb_done(m, 'x' * 256)
-    expect(not cfg.get('meta_reqs'), 'a 256-byte description is refused without posting')
-    kb_done(m, 'd' * 255)
-    expect(step(m) == 1, 'the 255-byte description request runs')
-    req = cfg['meta_reqs'][-1]
-    expect(req['url'].endswith('/api/playlist/desc/update') and req['form'].get('desc') == 'd' * 255
-           and req['form'].get('csrf_token') == 'csrf',
-           'Description posts desc/update with the exact 255-byte text')
-    page_tick(m)
-    rows = info_rows(m)
-    expect(rows.get(1, {}).get('label_row_sub', '')[-1:] in ('…', '.')
-           and len(rows.get(1, {}).get('label_row_sub', '')) < 60,
-           f'long descriptions are truncated for display ({rows.get(1)})')
-    expect(step(m, want=1) == 1, 'the post-description detail refresh runs')
-    page_tick(m)
-    trap_kb(m); tap_info_row(m, 1); kb_done(m, '')
-    expect(step(m) == 1, 'clearing the description posts an empty desc')
-    expect(cfg['meta_reqs'][-1]['form'].get('desc') == '', 'an empty description sends desc=')
-    page_tick(m)
-    expect(info_rows(m).get(1, {}).get('label_row_sub') == 'Add a description',
-           'an empty description displays the Add a description placeholder')
-    expect(step(m, want=1) == 1, 'the empty-description refresh runs')
-    page_tick(m)
-    cfg['meta_fail'] = True
-    trap_kb(m); tap_info_row(m, 1); kb_done(m, 'Will Fail')
-    expect(step(m) == 1, 'the failing description request runs')
-    base_t = len(toasts(m))
-    page_tick(m)
-    expect('Try Again' in toasts(m)[base_t:] and info_rows(m).get(1, {}).get('label_row_sub') == 'Add a description',
-           'a failed description update keeps the old value and toasts Try Again')
-    cfg['meta_fail'] = False
-    no_local(m, 'Info description path')
-
-    # Tags: trim/dedup/empty segments join, KB_LONG, failure keeps old
-    cfg = {}
-    cfg['created'] = [pl(40, 'Old Name')]
-    mk_detail(cfg, 40, 'Old Name', desc='D', tags='rock;90s', privacy=0, owner=True)
-    m = open_info(cfg)
-    trap_kb(m); tap_info_row(m, 2)
-    kb, args = last_kb(m)
-    expect(m.read_cstr(kb[1]) == 'Tags' and m.read_cstr(kb[2]) == 'Separate tags with ;'
-           and m.read_cstr(kb[3]) == 'rock;90s' and args[1] == (2 | 4),
-           f'Tags opens keyboard_open(Tags, Separate tags with ;, current, KB_DONE|KB_LONG) ({m.read_cstr(kb[2])!r}, {m.read_cstr(kb[3])!r}, flags {args[1]})')
-    kb_done(m, ' pop ; rock ; pop ;; ')
-    expect(step(m) == 1, 'the normalized tags request runs')
-    req = cfg['meta_reqs'][-1]
-    expect(req['url'].endswith('/api/playlist/tags/update') and req['form'].get('tags') == 'pop;rock'
-           and req['form'].get('csrf_token') == 'csrf',
-           f'Tags posts tags/update trimmed, deduplicated and ;-joined ({req["form"]})')
-    page_tick(m)
-    expect(info_rows(m).get(2, {}).get('label_row_sub') == 'pop;rock', 'the Tags row shows the normalized tags')
-    expect(step(m, want=1) == 1, 'the post-tags detail refresh runs')
-    page_tick(m)
-    trap_kb(m); tap_info_row(m, 2); kb_done(m, ' ; ; ')
-    expect(step(m) == 1, 'clearing tags posts an empty tags string')
-    expect(cfg['meta_reqs'][-1]['form'].get('tags') == '', 'empty/segments-only tags normalize to empty')
-    page_tick(m)
-    expect(info_rows(m).get(2, {}).get('label_row_sub') == 'None', 'empty tags display None')
-    expect(step(m, want=1) == 1, 'the empty-tags refresh runs')
-    page_tick(m)
-    cfg['meta_fail'] = True
-    trap_kb(m); tap_info_row(m, 2); kb_done(m, 'fail')
-    expect(step(m) == 1, 'the failing tags request runs')
-    base_t = len(toasts(m))
-    page_tick(m)
-    expect('Try Again' in toasts(m)[base_t:] and info_rows(m).get(2, {}).get('label_row_sub') == 'None',
-           'a failed tags update keeps the old tags and toasts Try Again')
-    cfg['meta_fail'] = False
-    no_local(m, 'Info tags path')
-
-    # Privacy: card highlights the current value; current tap is a no-op; other posts privacy=0|10
-    cfg = {}
-    cfg['created'] = [pl(40, 'Old Name')]
-    mk_detail(cfg, 40, 'Old Name', desc='D', tags='t', privacy=0, owner=True)
-    m = open_info(cfg)
-    tap_info_row(m, 3)
-    expect(vis(m, 'vs_card') == (1, 1) and m.wtext.get(m.widgets['vs_label0']) == 'Public'
-           and m.wtext.get(m.widgets['vs_label1']) == 'Private'
-           and m.props.get((m.widgets['vs_tick0'], 'visible')) == 1
-           and m.props.get((m.widgets['vs_tick1'], 'visible')) == 0,
-           'the Privacy card offers Public/Private with the current value ticked')
-    page_click(m, 'vs_item0')
-    expect(vis(m, 'vs_card') == (0, 0) and not cfg.get('meta_reqs'), 'tapping the current privacy value is a no-op')
-    tap_info_row(m, 3)
-    page_click(m, 'vs_item1')
-    expect(step(m) == 1, 'choosing Private posts the privacy update')
-    req = cfg['meta_reqs'][-1]
-    expect(req['url'].endswith('/api/playlist/update/privacy')
-           and req['form'] == {'id': '40', 'privacy': '10', 'csrf_token': 'csrf'},
-           f'privacy posts update/privacy with privacy=10 and csrf ({req})')
-    page_tick(m)
-    expect(info_rows(m).get(3, {}).get('label_row_sub') == 'Private', 'the Privacy row shows Private')
-    expect(step(m, want=1) == 1, 'the post-privacy detail refresh runs')
-    page_tick(m)
-    cfg['meta_fail'] = True
-    tap_info_row(m, 3)
-    expect(m.props.get((m.widgets['vs_tick1'], 'visible')) == 1, 'the Privacy card reopens on the new current value')
-    page_click(m, 'vs_item0')
-    expect(step(m) == 1, 'the failing privacy request runs')
-    base_t = len(toasts(m))
-    page_tick(m)
-    expect('Try Again' in toasts(m)[base_t:] and info_rows(m).get(3, {}).get('label_row_sub') == 'Private',
-           'a failed privacy update keeps Private and toasts Try Again')
-    cfg['meta_fail'] = False
-    no_local(m, 'Info privacy path')
-
-    # Delete Playlist: confirm, request, success pops Info+detail and refreshes the list; failure stays
-    cfg = {}
-    cfg['created'] = [pl(40, 'Old Name'), pl(41, 'Keep Me')]
-    mk_detail(cfg, 40, 'Old Name', desc='D', tags='t', privacy=0, owner=True)
-    mk_detail(cfg, 41, 'Keep Me', desc='', tags='', privacy=0, owner=True)
-    m = open_info(cfg)
-    m.confirm_yes = False
-    tap_info_row(m, 4)
-    expect(confirms(m) == ['Delete Playlist?'] and not cfg.get('delete_reqs')
-           and m.wtext.get(m.widgets['nemusic_title']) == 'Edit Playlist Info',
-           'Delete Playlist asks Delete Playlist? and declining sends nothing')
-    m.confirm_yes = True
-    tap_info_row(m, 4)
-    expect(step(m) == 1, 'the delete request runs')
-    dels = cfg.get('delete_reqs') or []
-    expect(len(dels) == 1 and dels[0]['pid'] == '40' and dels[0]['url'].endswith('/api/playlist/delete/?pid=40')
-           and dels[0]['body'] == b'' and dels[0]['form'] == {},
-           f'Delete Playlist posts /api/playlist/delete/?pid=40 with an empty body ({dels})')
-    base_t = len(toasts(m))
-    page_tick(m)
-    expect('Playlist Deleted' in toasts(m)[base_t:]
-           and m.wtext.get(m.widgets['nemusic_title']) == 'Created Playlists'
-           and 'Edit Playlist Info' not in paint_text(m),
-           f'Delete success pops Info and detail back to the Created list ({toasts(m)[base_t:]})')
-    expect(step(m, want=1) == 1, 'the Created list refreshes after delete')
-    page_tick(m)
-    texts = paint_text(m)
-    expect('Old Name' not in texts and 'Keep Me' in texts,
-           f'the refreshed Created list no longer shows the deleted playlist ({texts})')
-    no_local(m, 'Info delete success path')
-
-    cfg = {}
-    cfg['created'] = [pl(40, 'Old Name')]
-    mk_detail(cfg, 40, 'Old Name', desc='D', tags='t', privacy=0, owner=True)
-    m = open_info(cfg)
-    cfg['delete_fail'] = True
-    m.confirm_yes = True
-    tap_info_row(m, 4)
-    expect(step(m) == 1, 'the failing delete request runs')
-    base_t = len(toasts(m))
-    page_tick(m)
-    expect('Try Again' in toasts(m)[base_t:]
-           and m.wtext.get(m.widgets['nemusic_title']) == 'Edit Playlist Info'
-           and info_rows(m).get(0, {}).get('label_row_title') == 'Name'
-           and len(cfg.get('delete_reqs', [])) == 1,
-           'a failed delete toasts Try Again and stays on the Info page')
-    page_tick(m)
-    expect(len(cfg.get('delete_reqs', [])) == 1, 'a failed delete is never resent')
-    no_local(m, 'Info delete failure path')
-
-    # a newly created playlist whose detail was not loaded yet shows Loading/retry on Info
-    cfg = {}
-    cfg['created'] = [pl(42, 'Fresh New')]
-    mk_detail(cfg, 42, 'Fresh New', desc='D', tags='t', privacy=0, owner=True)
-    cfg['detail_fail'] = True
-    m = open_page(cfg)
-    open_list(m, 'Created Playlists')
-    page_tap(m, text_y(m, 'Fresh New'))
-    expect(step(m) == 1, 'the new detail request runs')
-    page_tick(m)
-    open_card(m)
-    expect(slot(m, 8) == (1, 'Edit Info', 'pod_ic_vseditinfo'),
-           'a source-owned playlist with failed detail metadata still offers Edit Info')
-    page_click(m, 'vs_item8')
-    expect(m.wtext.get(m.widgets['nemusic_title']) == 'Edit Playlist Info'
-           and m.wtext.get(m.widgets['label_status']) == 'Loading…'
-           and m.props.get((m.widgets['ne_spin'], 'visible')) == 1,
-           'opening Info without metadata shows Loading')
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the Info page forces a detail request')
-    page_tick(m)
-    expect(m.wtext.get(m.widgets['label_status']) == "Can't connect", 'the missing metadata failure shows retry')
-    cfg['detail_fail'] = False
-    page_click(m, 'label_status')
-    expect(m.wtext.get(m.widgets['label_status']) == 'Loading…', 'tapping retry reloads the Info metadata')
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the retry detail request runs')
-    page_tick(m)
-    expect(info_rows(m).get(0) == {'label_row_title': 'Name', 'label_row_sub': 'Fresh New'},
-           'the retried Info page fills its rows')
-    no_local(m, 'Info detail loading/retry path')
-
-    # new write ops: kill switch and timeout clear pending with Try Again, keep state and never resend
-    for mode in ('guard', 'timeout', 'interrupt'):
-        cfg = {}
-        cfg['rec'] = [pl(20, 'Rec Non', owned=False)]
-        mk_detail(cfg, 20, 'Rec Non', owner=False, subscribed=False)
-        m = open_detail(cfg, 'Recommended Playlists', 'Rec Non')
-        open_card(m)
-        if mode == 'guard':
-            m.present.add('/mnt/mmc/m1plus-off')
-            m.site.reqs.clear()
-            page_click(m, 'vs_item7')
-            expect(not m.site.reqs and not cfg.get('sub_reqs') and 'Try Again' in toasts(m),
-                   f'kill switch refuses Collect with Try Again and no request ({toasts(m)})')
-            m.present.discard('/mnt/mmc/m1plus-off')
-            open_card(m)
-            expect(slot(m, 7)[1] == 'Collect', 'a refused Collect keeps the Collect row')
-            close_card(m)
-        elif mode == 'timeout':
-            page_click(m, 'vs_item7')
-            expect(not cfg.get('sub_reqs'), 'Collect waits as a pending write before timeout')
-            base_t = len(toasts(m))
-            m.clock += 15001
-            page_tick(m)
-            expect('Try Again' in toasts(m)[base_t:] and not cfg.get('sub_reqs')
-                   and m.call(PSYMS['ne_api_step'], count=200_000_000) == 0,
-                   f'a Collect timeout toasts Try Again and sends nothing ({toasts(m)[base_t:]})')
-            page_tick(m)
-            expect(not cfg.get('sub_reqs'), 'a timed-out Collect is never resent')
-            open_card(m)
-            expect(slot(m, 7)[1] == 'Collect', 'a timed-out Collect keeps the Collect row')
-            close_card(m)
-        else:
-            page_click(m, 'vs_item7')
-            expect(step(m) == 1, 'the Collect request runs before the kill switch')
-            base_t = len(toasts(m))
-            m.present.add('/mnt/mmc/m1plus-off')
-            page_tick(m)
-            expect('Try Again' in toasts(m)[base_t:] and len(cfg.get('sub_reqs', [])) == 1,
-                   f'an in-flight Collect interrupted by the kill switch toasts Try Again ({toasts(m)[base_t:]})')
-            m.present.discard('/mnt/mmc/m1plus-off')
-            page_tick(m)
-            expect(len(cfg.get('sub_reqs', [])) == 1, 'an interrupted Collect is never resent')
-            open_card(m)
-            expect(slot(m, 7)[1] == 'Collect', 'an interrupted Collect keeps the old Collect row')
-            close_card(m)
-        no_local(m, f'Collect {mode}')
-
-    def field_act(m, which):
-        if which == 'name':
-            trap_kb(m); tap_info_row(m, 0); kb_done(m, 'New Name')
-        elif which == 'desc':
-            trap_kb(m); tap_info_row(m, 1); kb_done(m, 'New desc')
-        elif which == 'tags':
-            trap_kb(m); tap_info_row(m, 2); kb_done(m, 'newtag')
-        else:
-            tap_info_row(m, 3); page_click(m, 'vs_item1')
-
-    for name, row, old_sub, which in (('Name', 0, 'Old Name', 'name'), ('Description', 1, 'Old desc', 'desc'),
-                                      ('Tags', 2, 'oldtag', 'tags'), ('Privacy', 3, 'Public', 'privacy')):
-        for mode in ('guard', 'timeout'):
-            cfg = {}
-            cfg['created'] = [pl(40, 'Old Name')]
-            mk_detail(cfg, 40, 'Old Name', desc='Old desc', tags='oldtag', privacy=0, owner=True)
-            m = open_info(cfg)
-            if mode == 'guard':
-                m.present.add('/mnt/mmc/m1plus-off')
-                field_act(m, which)
-                expect(not cfg.get('meta_reqs') and 'Try Again' in toasts(m)
-                       and info_rows(m).get(row, {}).get('label_row_sub') == old_sub,
-                       f'kill switch refuses Info {name} with Try Again and keeps the old value ({toasts(m)})')
-                m.present.discard('/mnt/mmc/m1plus-off')
-            else:
-                field_act(m, which)
-                expect(not cfg.get('meta_reqs'), f'Info {name} waits as a pending write before timeout')
-                base_t = len(toasts(m))
-                m.clock += 15001
-                page_tick(m)
-                expect('Try Again' in toasts(m)[base_t:] and not cfg.get('meta_reqs')
-                       and m.call(PSYMS['ne_api_step'], count=200_000_000) == 0
-                       and info_rows(m).get(row, {}).get('label_row_sub') == old_sub,
-                       f'Info {name} timeout toasts Try Again and keeps the old value ({toasts(m)[base_t:]})')
-                page_tick(m)
-                expect(not cfg.get('meta_reqs'), f'a timed-out Info {name} write is never resent')
-            no_local(m, f'Info {name} {mode}')
-
-    cfg = {}
-    cfg['created'] = [pl(40, 'Old Name')]
-    mk_detail(cfg, 40, 'Old Name', desc='Old desc', tags='oldtag', privacy=0, owner=True)
-    m = open_info(cfg)
-    trap_kb(m); tap_info_row(m, 0); kb_done(m, 'Interrupted Name')
-    expect(step(m) == 1, 'the rename request runs before the kill switch')
-    base_t = len(toasts(m))
-    m.present.add('/mnt/mmc/m1plus-off')
-    page_tick(m)
-    expect('Try Again' in toasts(m)[base_t:] and len(cfg.get('meta_reqs', [])) == 1
-           and info_rows(m).get(0, {}).get('label_row_sub') == 'Old Name',
-           f'an in-flight rename interrupted by the kill switch toasts Try Again and keeps the old value ({toasts(m)[base_t:]})')
-    m.present.discard('/mnt/mmc/m1plus-off')
-    page_tick(m)
-    expect(len(cfg.get('meta_reqs', [])) == 1, 'an interrupted rename is never resent')
-    no_local(m, 'Info rename kill interruption')
-
-    for mode in ('guard', 'timeout', 'interrupt'):
-        cfg = {}
-        cfg['created'] = [pl(40, 'Old Name')]
-        mk_detail(cfg, 40, 'Old Name', desc='Old desc', tags='oldtag', privacy=0, owner=True)
-        m = open_info(cfg)
-        m.confirm_yes = True
-        if mode == 'guard':
-            m.present.add('/mnt/mmc/m1plus-off')
-            m.site.reqs.clear()
-            tap_info_row(m, 4)
-            expect(not m.site.reqs and not cfg.get('delete_reqs') and 'Try Again' in toasts(m)
-                   and m.wtext.get(m.widgets['nemusic_title']) == 'Edit Playlist Info'
-                   and info_rows(m).get(0, {}).get('label_row_title') == 'Name',
-                   f'kill switch refuses Delete Playlist with Try Again and keeps the Info page ({toasts(m)})')
-            m.present.discard('/mnt/mmc/m1plus-off')
-        elif mode == 'timeout':
-            tap_info_row(m, 4)
-            expect(not cfg.get('delete_reqs'), 'Delete Playlist waits as a pending write before timeout')
-            base_t = len(toasts(m))
-            m.clock += 15001
-            page_tick(m)
-            expect('Try Again' in toasts(m)[base_t:] and not cfg.get('delete_reqs')
-                   and m.call(PSYMS['ne_api_step'], count=200_000_000) == 0
-                   and m.wtext.get(m.widgets['nemusic_title']) == 'Edit Playlist Info'
-                   and info_rows(m).get(0, {}).get('label_row_title') == 'Name',
-                   f'a Delete Playlist timeout toasts Try Again and stays on Info ({toasts(m)[base_t:]})')
-            page_tick(m)
-            expect(not cfg.get('delete_reqs'), 'a timed-out Delete Playlist is never resent')
-        else:
-            tap_info_row(m, 4)
-            expect(step(m) == 1, 'the Delete Playlist request runs before the kill switch')
-            base_t = len(toasts(m))
-            m.present.add('/mnt/mmc/m1plus-off')
-            page_tick(m)
-            expect('Try Again' in toasts(m)[base_t:] and len(cfg.get('delete_reqs', [])) == 1
-                   and m.wtext.get(m.widgets['nemusic_title']) == 'Edit Playlist Info',
-                   f'an in-flight Delete Playlist interrupted by the kill switch toasts Try Again ({toasts(m)[base_t:]})')
-            m.present.discard('/mnt/mmc/m1plus-off')
-            page_tick(m)
-            expect(len(cfg.get('delete_reqs', [])) == 1, 'an interrupted Delete Playlist is never resent')
-        no_local(m, f'Info delete {mode}')
-
-    # closing and auth reset clear Info page state; forbidden local calls never occur
-    cfg = {}
-    cfg['created'] = [pl(40, 'Old Name')]
-    mk_detail(cfg, 40, 'Old Name', desc='D', tags='t', privacy=0, owner=True)
-    m = open_info(cfg)
-    trap_kb(m); tap_info_row(m, 1); kb_done(m, 'Pending Close')
-    expect(not cfg.get('meta_reqs'), 'the Info edit is pending before close')
-    d = m.bound[(m.window, O['EVT_DESTROY'])]
-    m.call(d[0], a0=d[1], a1=0, count=10_000_000)
-    m.site = ApiSite(m, [make_route(cfg)]); m.curl_site = m.site
-    expect(page_open(m) == 0 and m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the page reopens at the root')
-    page_tick(m); _drain_likes(m)
-    expect('Recommendations' in paint_text(m) and m.wtext.get(m.widgets['nemusic_title']) != 'Edit Playlist Info'
-           and not cfg.get('meta_reqs'),
-           'closing clears the Info page and drops its pending write')
-    m = open_info(cfg)
-    g = m.call(PSYMS['ne_auth_gen'], count=100000) + 1
-    m.fs[NE_IMPORT] = b'Cookie: MUSIC_U=info-reset; __csrf=ic\r\n'
-    m.call(PSYMS['ne_api_import'], a0=g, count=2_000_000)
-    m.call(PSYMS['ne_api_step'], count=200_000_000)
-    page_tick(m); page_tick(m)
-    expect(m.wtext.get(m.widgets['nemusic_title']) != 'Edit Playlist Info',
-           'an auth reset leaves the Info page')
-    no_local(m, 'Info auth reset')
-
-
-def playlist_songs_tests(ctx):
-    """Playlist Edit mode, batch delete, empty Add Songs row, row sheet Add/Remove and the Add Songs search page (patch/nepage.c)."""
-    expect = ctx.expect
-    import mod_icons
-    SG_TOP, ROW, MARK, MARK_X, SEL_COL, TX = (O[k] for k in ('SG_TOP', 'LIST_ROW_H', 'SG_MARK', 'SG_MARK_X', 'SG_SEL_COL', 'LIST_TEXT_X'))
-    PX = O['RM_DOTS_PX']
-    ADD_TILE = O['SG_ADD_TILE_RGB']
-    DONE_RGB = O['SG_HANDLE_RGB'] & 0xffffff
-    FORBIDDEN_CALLS = ('createPlayListItem', 'deletePlaylist', 'batch_delete_file', 'batch_add_file',
-                       'deleteMusicFromPlaylist', 'toolsUpdateDbTable', 'toolsInsertDbTable', 'so_remove_ids',
-                       'so_reorder_rows', 'stock_playlist_export', 'stock_playlist_import', 'loadLocalClassList',
-                       'songs_open_playlist', 'playlist_page', 'pl_create', 'pl_delete', 'picker_add', 'picker_open',
-                       'pins_pin_song', 'plm_updated')
-
-    def song(i, name=None):
-        return {'id': 7000 + i, 'name': name or f'Song {i}', 'ar': [{'name': 'Artist'}],
-                'al': {'name': 'Album', 'picUrl': f'https://p1.music.126.net/ps{i}'}, 'dt': 1000, 'fee': 0}
-
-    def pl(i, name, owned=True, special=0):
-        return {'id': i, 'name': name, 'userId': 42 if owned else 7, 'subscribed': not owned,
-                'specialType': special, 'trackCount': 4, 'picUrl': f'https://p1.music.126.net/pp{i}'}
-
-    CATALOG = {str(7000 + i): song(i) for i in range(1, 60)}
-    CATALOG.update({str(7000 + i): song(i, f'Track {i}') for i in range(1, 60)})
-    for i in range(1, 7): CATALOG[str(7000 + i)] = song(i, f'New Song {i}' if i >= 5 else f'Song {i}')
-
-    def mk_cfg(overrides=None):
-        cfg = {
-            'created': [pl(1, 'Owned One'), pl(2, 'Big List'), pl(9, 'Liked', special=5), pl(41, 'Empty One')],
-            'subscribed': [pl(30, 'Sub One', owned=False)],
-            'rec': [pl(20, 'Rec Non', owned=False)],
-            'details': {
-                '1': {'name': 'Owned One', 'songs': [song(1), song(2), song(3), song(4)], 'owner': True},
-                '2': {'name': 'Big List', 'songs': [song(i, f'Track {i}') for i in range(1, 41)], 'owner': True},
-                '41': {'name': 'Empty One', 'songs': [], 'owner': True},
-                '9': {'name': 'Liked', 'songs': [song(1), song(2)], 'owner': True},
-                '20': {'name': 'Rec Non', 'songs': [song(1), song(2)], 'owner': False},
-                '30': {'name': 'Sub One', 'songs': [song(1), song(2)], 'owner': False, 'subscribed': True},
-            },
-            'search_songs': [song(1, 'Song 1'), song(5, 'New Song 5'), song(6, 'New Song 6')],
-        }
-        if overrides:
-            for k, v in overrides.items():
-                if k == 'details': cfg['details'].update(v)
-                else: cfg[k] = v
-        return cfg
-
-    def make_route(cfg):
-        base = _page_route({})
-
-        def ans(req):
-            url, form = req['url'], form_dict(req)
-            if url.endswith('/api/song/enhance/player/url/v1'):
-                return _url_answer(_url_ids(req))
-            if url.endswith('/api/song/like/get'):
-                return _body({'code': 200, 'ids': cfg.get('likes', [])})
-            if url.endswith('/api/user/playlist'):
-                return _body({'code': 200, 'playlist': list(cfg.get('created', [])) + list(cfg.get('subscribed', [])),
-                              'more': False, 'hasMore': False})
-            if url.endswith('/api/personalized/playlist'):
-                return _body({'code': 200, 'result': list(cfg.get('rec', []))})
-            if url.endswith('/api/v6/playlist/detail'):
-                pid = str(form.get('id', ''))
-                cfg.setdefault('detail_reqs', []).append(pid)
-                if cfg.get('detail_fail'):
-                    return {'rc': 0, 'code': 500, 'body': b''}
-                d = cfg['details'].get(pid)
-                if not d:
-                    return _body({'code': 200, 'playlist': {'trackCount': 0, 'trackIds': [], 'tracks': []}})
-                songs = d['songs']
-                tc = d.get('track_count', len(songs))
-                playlist = {'name': d.get('name', 'List'), 'description': d.get('desc', ''),
-                            'tags': [t for t in d.get('tags', '').split(';') if t], 'privacy': d.get('privacy', 0),
-                            'creator': {'userId': 42 if d.get('owner', True) else 7},
-                            'subscribed': bool(d.get('subscribed', False)), 'trackCount': tc,
-                            'tracks': songs,
-                            'privileges': [{'id': s['id'], 'st': 0} for s in songs]}
-                if d.get('complete', True):
-                    playlist['trackIds'] = [{'id': s['id'], 'at': 1700000000000 + i * 1000} for i, s in enumerate(songs)]
-                return _body({'code': 200, 'playlist': playlist})
-            if url.endswith('/api/playlist/manipulate/tracks'):
-                cfg.setdefault('edit_reqs', []).append(form)
-                pid = str(form.get('pid', ''))
-                if pid in set(cfg.get('edit_fail_pids', [])) or cfg.get('edit_fail'):
-                    return {'rc': 0, 'code': 500, 'body': b''}
-                op = form.get('op')
-                ids = json.loads(form.get('trackIds', '[]'))
-                d = cfg.get('details', {}).get(pid)
-                if d and cfg.get('mutate', True):
-                    if op == 'add':
-                        have = {str(s['id']) for s in d['songs']}
-                        for sid in ids:
-                            if str(sid) not in have and str(sid) in CATALOG:
-                                d['songs'].append(dict(CATALOG[str(sid)]))
-                                have.add(str(sid))
-                    elif op == 'del':
-                        drop = {str(x) for x in ids}
-                        d['songs'][:] = [s for s in d['songs'] if str(s['id']) not in drop]
-                return _body({'code': 200})
-            if url.endswith('/api/search/get'):
-                cfg.setdefault('search_reqs', []).append(form)
-                if form.get('type') != '1':
-                    return _body({'code': 200, 'result': {'songs': [], 'hasMore': False}})
-                return _body({'code': 200, 'result': {'songs': cfg.get('search_songs', []), 'hasMore': False}})
-            return base(req)
-        return ans
-
-    def open_page(cfg, cache_ids=()):
-        m = page_m([make_route(cfg)], logged=True)
-        m.images['unselect'] = (MARK, MARK, struct.pack('<I', 0xff111111) * MARK * MARK)
-        m.images['selected'] = (MARK, MARK, struct.pack('<I', 0xff2222ee) * MARK * MARK)
-        si = mod_icons.songs_images()
-        for k in ('sg_padd', 'sg_pdone'):
-            m.images[k] = (PX, PX, b''.join(struct.pack('<4B', c, c, c, 255) for c in si[k].getchannel('A').tobytes()))
-        if cache_ids:
-            entries = []
-            for sid in cache_ids:
-                sid = str(sid)
-                _cache_file(m, sid, 'flac', b'fLaC' + bytes([int(sid) & 0xff]) * 24)
-                entries.append({'id': sid, 'title': f'Cached {sid}', 'sub': f'Artist {sid}', 'album': f'Album {sid}',
-                                'art': f'https://p1.music.126.net/{sid}.jpg', 'size': 1000 + int(sid), 'type': 'flac'})
-            _cache_index(m, entries, next_seq=100)
-        assert page_open(m) == 0
-        expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the account request runs')
-        page_tick(m)
-        _drain_likes(m)
-        return m
-
-    def step(m, want=1):
-        r = m.call(PSYMS['ne_api_step'], count=200_000_000)
-        if want is not None:
-            expect(r == want, f'the worker step returns {want} ({r})')
-        page_tick(m)
-        return r
-
-    def to_list(m):
-        if not vis(m, 'vs_card')[0]: page_click(m, 'btn_more')
-        if m.props.get((m.widgets['vs_tick5'], 'visible'), 0) != 1: page_click(m, 'vs_item5')
-        page_click(m, 'vs_scrim')
-
-    def open_detail(cfg, which='Created Playlists', row='Owned One'):
-        m = open_page(cfg)
-        if which == 'Recommended Playlists':
-            page_tap(m, text_y(m, 'Recommendations'))
-            page_tap(m, text_y(m, 'Recommended Playlists'))
-        elif which == 'Subscribed Playlists':
-            page_tap(m, text_y(m, 'My Music'))
-            page_tap(m, text_y(m, which))
-        else:
-            page_tap(m, text_y(m, 'My Music'))
-            page_tap(m, text_y(m, which))
-        step(m)
-        to_list(m)
-        page_tap(m, text_y(m, row))
-        step(m, want=None)
-        return m
-
-    def card_open(m):
-        if not vis(m, 'vs_card')[0]:
-            page_click(m, 'btn_more')
-
-    def enter_edit(m):
-        card_open(m)
-        page_click(m, 'vs_item7')
-        page_paint(m)
-
-    def labels(m):
-        return [m.wtext.get(m.widgets[f'rm_label{i}']) for i in range(8)
-                if m.props.get((m.widgets[f'rm_item{i}'], 'visible'), 0) == 1]
-
-    def rm_item(m, label):
-        return next(i for i in range(8) if m.props.get((m.widgets[f'rm_item{i}'], 'visible'), 0) == 1
-                    and m.wtext.get(m.widgets[f'rm_label{i}']) == label)
-
-    def confirm_list(m):
-        return [c[1] for c in m.calls if c[0] == 'confirm']
-
-    def mark_blits(m, off=0):
-        _, _, blits, fills = page_paint(m, off)
-        return [b for b in blits if b[2][2:] == (MARK, MARK)], fills
-
-    def add_marks(m):
-        _, _, blits, _ = page_paint(m)
-        out = []
-        for b in blits:
-            if b[2][2:] == (PX, PX) and b[2][0] > 230 and b[0] in m.bitmaps:
-                data, w, h = m.bitmaps[b[0]]
-                px = struct.unpack('<I', bytes(m.u.mem_read(data + 4 * (h * (w // 2) + w // 2), 4)))[0]
-                rgb = px & 0xffffff
-                out.append((b[2][1], 'add' if rgb == 0xffffff else 'done' if rgb == DONE_RGB else hex(rgb)))
-        return [s for _, s in sorted(out)]
-
-    def enter_query(m, text):
-        m.traps[PSYMS['keyboard_open']] = 'kb'; m.handlers[PSYMS['keyboard_open']] = 'kb_trap'
-        m.traps[PSYMS['keyboard_set_categories']] = 'cats'; m.handlers[PSYMS['keyboard_set_categories']] = 'cats_trap'
-        m.trap_log = []
-        page_field_tap(m)
-        kb = next(t for t in m.trap_log if t[0] == 'kb')
-        expect(not any(t[0] == 'cats' for t in m.trap_log),
-               'Add Songs opens the keyboard without interactive category chips')
-        expect(m.read_cstr(kb[1]) == 'Search' and m.read_cstr(kb[2]) == 'Search',
-               f'the Add Songs search opens keyboard_open(Search, Search) ({m.read_cstr(kb[1])!r}, {m.read_cstr(kb[2])!r})')
-        m.call(kb[4], a0=m.cstr(text), count=80_000_000)
-        return kb
-
-    def no_local(m, label):
-        expect(not [c for c in m.calls if c[0] in FORBIDDEN_CALLS or any(c[0].startswith(p) for p in ('sg_', 'so_remove', 'so_reorder', 'picker_', 'pins_', 'plm_', 'pl_'))]
-               and not any(('database.db' in p or 'playlists-meta' in p or 'playlist-covers' in p or 'playlists-sort' in p or 'plorder' in p)
-                           for p in m.fs),
-               f'{label}: never calls local playlist/DB/page functions or writes local files ({[c[0] for c in m.calls if c[0] in FORBIDDEN_CALLS][:4]})')
-
-    # 1. Edit mode from an owned ordinary playlist: chrome, marks, default sort reset, Select All, exit
-    cfg = mk_cfg()
-    cfg['details']['1']['songs'] = [song(1, 'Song 4'), song(2, 'Song 2'), song(3, 'Song 3'), song(4, 'Song 1')]
-    m = open_detail(cfg)
-    card_open(m); page_click(m, 'vs_item1')   # Title sort: Song 1, Song 2, Song 3, Song 4
-    expect(text_y(m, 'Song 1') < text_y(m, 'Song 4'), 'Title sort reorders the playlist display')
-    enter_edit(m)
-    expect(vis(m, 'vs_card') == (0, 0) and vis(m, 'ne_play') == (0, 0) and vis(m, 'ne_shuffle') == (0, 0)
-           and vis(m, 'btn_more') == (0, 0) and vis(m, 'btn_listplus') == (0, 0)
-           and m.props.get((m.widgets['btn_return'], 'style:normal:icon')) == 'ah_nav_done'
-           and vis(m, 'ne_edit_bar') == (1, 1) and vis(m, 'ne_edit_del') == (1, 0) and vis(m, 'ne_edit_add') == (1, 1)
-           and vis(m, 'btn_selall') == (1, 1) and m.wtext.get(m.widgets['label_title']) == 'Select Items',
-           'Edit closes the card, hides the pills/.../list-plus, shows the check disc and Delete/+ bar, and starts unmarked')
-    expect(text_y(m, 'Song 4') < text_y(m, 'Song 1'),
-           'entering Edit resets a non-Default song display sort to Default')
-    marks, _ = mark_blits(m)
-    expect(len(marks) == 4 and all(b[2][0] == MARK_X for b in marks),
-           f'Edit paints a 26 px mark on every track row at x {MARK_X} ({len(marks)})')
-    page_tap(m, text_y(m, 'Song 2'))
-    _, fills = mark_blits(m)
-    expect(m.wtext.get(m.widgets['label_title']) == '1 Selected'
-           and m.props.get((m.widgets['ne_edit_del'], 'sensitive')) == 1
-           and any(f[0] == O['LIST_SEL_FILL'] for f in fills),
-           'tapping a row marks it, fills it and lights the Delete button')
-    page_click(m, 'btn_selall')
-    expect(m.wtext.get(m.widgets['label_title']) == '4 Selected' and m.wtext.get(m.widgets['btn_selall']) == 'Deselect All',
-           'Select All marks every row in Edit mode')
-    page_click(m, 'btn_selall')
-    expect(m.wtext.get(m.widgets['label_title']) == 'Select Items' and m.wtext.get(m.widgets['btn_selall']) == 'Select All'
-           and m.props.get((m.widgets['ne_edit_del'], 'sensitive')) == 0,
-           'Deselect All clears the marks and dims Delete')
-    page_click(m, 'btn_return')
-    expect(vis(m, 'ne_edit_bar') == (0, 0) and vis(m, 'btn_selall') == (0, 0) and vis(m, 'btn_more') == (1, 1)
-           and vis(m, 'ne_play') == (1, 1) and vis(m, 'ne_shuffle') == (1, 1)
-           and m.props.get((m.widgets['btn_return'], 'style:normal:icon')) == 'ah_nav_back'
-           and m.wtext.get(m.widgets['label_title']) == 'Owned One'
-           and not mark_blits(m)[0],
-           'Back leaves Edit and restores the normal detail chrome and title')
-    no_local(m, 'Edit chrome')
-
-    # 2. Empty owned playlist: Add Songs row, Edit works, Add Songs row opens the search page; non-owned/liked never get Add Songs/Edit/Remove
-    cfg = mk_cfg()
-    cfg['details']['9']['songs'] = []
-    m = open_detail(cfg, row='Empty One')
-    t, _, _, fills = page_paint(m)
-    add_t = [r for txt, r in t if txt == 'Add Songs']
-    expect(add_t and add_t[0][0] == 56 and any(f[0] == ADD_TILE for f in fills)
-           and vis(m, 'ne_play') == (0, 0) and vis(m, 'ne_shuffle') == (0, 0)
-           and m.wtext.get(m.widgets['label_status']) != 'No Results',
-           f'the empty owned playlist paints one Add Songs row with its dark tile and no pills/No Results ({add_t}, {fills[:3]})')
-    enter_edit(m)
-    expect(vis(m, 'ne_edit_bar') == (1, 1) and vis(m, 'ne_edit_del') == (1, 0) and vis(m, 'ne_edit_add') == (1, 1)
-           and not mark_blits(m)[0], 'Edit works on an empty owned playlist with Delete dim and + on')
-    page_click(m, 'btn_return')
-    page_tap(m, text_y(m, 'Add Songs'))
-    expect(m.wtext.get(m.widgets['label_title']) == 'Add to Empty One'
-           and vis(m, 'nemusic_title')[0] == 1 and m.wtext.get(m.widgets['nemusic_title']) == 'Add to Empty One'
-           and m.props.get((m.widgets['btn_return'], 'style:normal:icon')) == 'ah_nav_done'
-           and shows(m, 'ne_sfield') and not shows(m, 'ne_play') and not shows(m, 'ne_shuffle'),
-           'tapping the empty Add Songs row opens Add Songs search with the check disc, visible Add to title and no pills')
-    no_local(m, 'empty Add Songs row')
-
-    cfg = mk_cfg()
-    cfg['details']['9']['songs'] = []
-    m = open_detail(cfg, row='Liked')
-    card_open(m)
-    liked_labels = [m.wtext.get(m.widgets[f'vs_label{i}']) for i in range(10) if vis(m, f'vs_item{i}')[0] == 1]
-    expect('Edit' not in liked_labels and 'Edit Info' not in liked_labels and 'Sort' not in liked_labels,
-           f'a liked/Favorites playlist exposes no Edit/Edit Info/Sort ({liked_labels})')
-    page_click(m, 'vs_scrim')
-    expect('Add Songs' not in paint_text(m) and m.wtext.get(m.widgets['label_status']) == 'No Results',
-           'an empty liked playlist keeps No Results and no Add Songs row')
-    m = open_detail(mk_cfg(), which='Recommended Playlists', row='Rec Non')
-    card_open(m)
-    non_labels = [m.wtext.get(m.widgets[f'vs_label{i}']) for i in range(10) if vis(m, f'vs_item{i}')[0] == 1]
-    expect('Edit' not in non_labels and 'Edit Info' not in non_labels and 'Sort' not in non_labels,
-           f'a non-owned playlist exposes no Edit/Edit Info/Sort ({non_labels})')
-    page_click(m, 'vs_scrim')
-    no_local(m, 'non-owned/liked gating')
-
-    # 3. Edit Delete: none marked inert, exact confirms, batch <=32 in order, success keeps Edit clear marks, failure restores, pending/Back/destroy
-    cfg = mk_cfg()
-    m = open_detail(cfg); enter_edit(m)
-    m.calls = []; page_click(m, 'ne_edit_del')
-    expect(not confirm_list(m) and not cfg.get('edit_reqs'), 'Delete with nothing marked is inert')
-    page_tap(m, text_y(m, 'Song 2'))
-    m.confirm_yes = False; page_click(m, 'ne_edit_del')
-    expect(confirm_list(m) == ['Remove 1 song from this playlist?'] and not cfg.get('edit_reqs')
-           and m.wtext.get(m.widgets['label_title']) == '1 Selected',
-           f'a single delete asks Remove 1 song from this playlist?; No sends nothing ({confirm_list(m)})')
-    m.confirm_yes = True; page_tick; m.calls = []; page_click(m, 'ne_edit_del')
-    expect(confirm_list(m) == ['Remove 1 song from this playlist?'], 'the single delete confirm matches the local key')
-    m.calls = []
-    step(m)
-    req = (cfg.get('edit_reqs') or [{}])[-1]
-    expect(req.get('op') == 'del' and req.get('pid') == '1' and json.loads(req.get('trackIds', '[]')) == ['7002']
-           and 'Removed from Playlist' in toasts(m) and vis(m, 'ne_edit_bar') == (1, 1)
-           and m.wtext.get(m.widgets['label_title']) == 'Select Items' and not mark_blits(m)[0],
-           f'a single delete POSTs op=del, toasts Removed from Playlist and keeps Edit with marks cleared ({req}, {toasts(m)})')
-    step(m)
-    expect('Song 2' not in paint_text(m) and 'Song 1' in paint_text(m) and vis(m, 'ne_edit_bar') == (1, 1),
-           'the detail reload after Delete drops the removed row and keeps Edit')
-    no_local(m, 'Edit single delete')
-
-    # plural 40-song batch delete: 32 + 8 sequential, exact plural confirm, duplicate click ignored
-    cfg = mk_cfg()
-    m = open_detail(cfg, row='Big List'); enter_edit(m)
-    page_click(m, 'btn_selall')
-    expect(m.wtext.get(m.widgets['label_title']) == '40 Selected', 'all 40 songs marked for batch delete')
-    m.confirm_yes = True; page_click(m, 'ne_edit_del')
-    expect(confirm_list(m) == ['Remove 40 songs from this playlist?'], 'the plural delete confirm reads Remove 40 songs from this playlist?')
-    page_click(m, 'ne_edit_del')
-    expect(not confirm_list(m) and not cfg.get('edit_reqs'), 'a repeat Delete click while the batch is pending is ignored')
-    step(m)
-    reqs = cfg.get('edit_reqs') or []
-    expect(len(reqs) == 1 and reqs[0].get('op') == 'del' and reqs[0].get('pid') == '2'
-           and json.loads(reqs[0].get('trackIds', '[]')) == [str(7000 + i) for i in range(1, 33)],
-           f'the first delete batch carries 32 ids in order ({reqs[:1]})')
-    step(m)
-    reqs = cfg.get('edit_reqs') or []
-    expect(len(reqs) == 2 and json.loads(reqs[1].get('trackIds', '[]')) == [str(7000 + i) for i in range(33, 41)],
-           f'the second delete batch carries the remaining 8 ids ({reqs[1:]})')
-    tt = toasts(m)
-    step(m)
-    expect('Removed from Playlist' in tt and vis(m, 'ne_edit_bar') == (1, 1)
-           and m.wtext.get(m.widgets['label_title']) == 'Select Items' and not mark_blits(m)[0],
-           f'the 40-song delete success keeps Edit with cleared marks and toasts Removed from Playlist ({tt}, {toasts(m)})')
-    no_local(m, 'Edit batch delete')
-
-    # failure restores marks and Try Again, no automatic resend
-    cfg = mk_cfg({'edit_fail': True})
-    m = open_detail(cfg); enter_edit(m)
-    page_tap(m, text_y(m, 'Song 1')); page_tap(m, text_y(m, 'Song 3'))
-    m.confirm_yes = True; m.calls = []; page_click(m, 'ne_edit_del')
-    step(m)
-    expect('Try Again' in toasts(m) and vis(m, 'ne_edit_bar') == (1, 1)
-           and m.wtext.get(m.widgets['label_title']) == '2 Selected' and len(mark_blits(m)[0]) == 4
-           and any(f[0] == O['LIST_SEL_FILL'] for f in mark_blits(m)[1])
-           and m.props.get((m.widgets['ne_edit_del'], 'sensitive')) == 1
-           and len(cfg.get('edit_reqs', [])) == 1,
-           f'a failed Edit delete toasts Try Again and restores the marks ({toasts(m)})')
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 0, 'a failed Edit delete is never retried')
-    no_local(m, 'Edit delete failure')
-
-    # Back/destroy drop unsent batches
-    cfg = mk_cfg()
-    m = open_detail(cfg, row='Big List'); enter_edit(m); page_click(m, 'btn_selall')
-    m.confirm_yes = True; page_click(m, 'ne_edit_del'); step(m)
-    expect(len(cfg.get('edit_reqs', [])) == 1, 'the first batch ran before Back')
-    page_click(m, 'btn_return')
-    expect(vis(m, 'ne_edit_bar') == (0, 0) and vis(m, 'btn_more') == (1, 1)
-           and m.props.get((m.widgets['btn_return'], 'style:normal:icon')) == 'ah_nav_back',
-           'Back during a pending Edit batch leaves Edit mode and restores normal chrome')
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 0 and len(cfg.get('edit_reqs', [])) == 1,
-           'Back cancels the unsent delete batch')
-    cfg = mk_cfg()
-    m = open_detail(cfg, row='Big List'); enter_edit(m); page_click(m, 'btn_selall')
-    m.confirm_yes = True; page_click(m, 'ne_edit_del'); step(m)
-    d = m.bound[(m.window, O['EVT_DESTROY'])]
-    m.call(d[0], a0=d[1], a1=0, count=10_000_000)
-    expect(m.call(PSYMS['nemusic_active'], count=200_000) == 0
-           and m.call(PSYMS['ne_api_step'], count=200_000_000) == 0 and len(cfg.get('edit_reqs', [])) == 1,
-           'destroying the page cancels the unsent delete batch')
-    no_local(m, 'Edit Back/destroy batch cancel')
-
-    # 4. Row sheet: Add to Playlist on track rows opens the picker with that row id; owned playlist tracks add red Remove from Playlist last; Favorites/non-owned exclude it
-    cfg = mk_cfg()
-    m = open_detail(cfg, row='Owned One')
-    page_tap(m, text_y(m, 'Song 1'), x=300)
-    lab = labels(m)
-    expect(vis(m, 'rm_card') == (1, 1) and 'Add to Playlist' in lab and lab[-1] == 'Remove from Playlist'
-           and lab.index('Add to Playlist') < lab.index('Remove from Playlist'),
-           f'an owned playlist track row sheet appends Add to Playlist and a last Remove from Playlist group ({lab})')
-    wi = next(i for i in range(8) if m.props.get((m.widgets[f'rm_item{i}'], 'visible'), 0) == 1 and m.wtext.get(m.widgets[f'rm_label{i}']) == 'Remove from Playlist')
-    ai = next(i for i in range(8) if m.props.get((m.widgets[f'rm_item{i}'], 'visible'), 0) == 1 and m.wtext.get(m.widgets[f'rm_label{i}']) == 'Add to Playlist')
-    expect(m.props.get((m.widgets[f'rm_icon{wi}'], 'image')) == 'pod_ic_remove_red'
-           and m.props.get((m.widgets[f'rm_label{wi}'], 'style:normal:text_color')) == '#FF6B6B'
-           and m.props.get((m.widgets[f'rm_icon{ai}'], 'image')) == 'rm_ic_add',
-           'Remove from Playlist is red with the local list-x glyph and Add to Playlist uses rm_ic_add')
-    page_click(m, 'rm_scrim')
-    # Add to Playlist from a track row: picker with that row id, then op=add
-    page_tap(m, text_y(m, 'Song 1'), x=300)
-    page_click(m, f'rm_item{ai}')
-    expect(m.wtext.get(m.widgets['label_title']) == 'Add to Playlist' and 'Big List' in paint_text(m)
-           and 'Liked' not in paint_text(m), 'row Add to Playlist opens the reused created-playlist picker')
-    page_tap(m, text_y(m, 'Big List'))
-    step(m, want=None)
-    if not cfg.get('edit_reqs'): step(m, want=None)
-    req = (cfg.get('edit_reqs') or [{}])[-1]
-    expect(req.get('op') == 'add' and req.get('pid') == '2' and json.loads(req.get('trackIds', '[]')) == ['7001']
-           and 'Added to Playlist' in toasts(m),
-           f'row Add to Playlist adds only that row id to the picked playlist ({req}, {toasts(m)})')
-    no_local(m, 'row Add to Playlist')
-
-    # owned playlist single Remove from Playlist: no confirm, success reloads with scroll preserved
-    cfg = mk_cfg()
-    cfg['details']['1']['songs'] = [song(i) for i in range(1, 13)]
-    m = open_detail(cfg, row='Owned One')
-    scroll_to(m, 300)
-    page_tap(m, text_y(m, 'Song 8', off=300), x=300, off=300)
-    lab = labels(m)
-    wi = next(i for i in range(8) if m.props.get((m.widgets[f'rm_item{i}'], 'visible'), 0) == 1 and m.wtext.get(m.widgets[f'rm_label{i}']) == 'Remove from Playlist')
-    m.calls = []; page_click(m, f'rm_item{wi}')
-    expect(not confirm_list(m) and not cfg.get('edit_reqs'), 'Remove from Playlist has no confirmation dialog')
-    step(m)
-    req = (cfg.get('edit_reqs') or [{}])[-1]
-    expect(req.get('op') == 'del' and req.get('pid') == '1' and json.loads(req.get('trackIds', '[]')) == ['7008']
-           and 'Removed from Playlist' in toasts(m),
-           f'row Remove from Playlist POSTs one-id op=del without confirm and toasts ({req}, {toasts(m)})')
-    step(m)
-    expect('Song 8' not in paint_text(m, off=300) and m.props.get((m.sv, 'yoffset')) == 300,
-           f'row Remove success reloads the detail and keeps the scroll offset ({m.props.get((m.sv, "yoffset"))})')
-    no_local(m, 'row Remove from Playlist')
-
-    # failure toasts Try Again and keeps the row
-    cfg = mk_cfg({'edit_fail': True})
-    m = open_detail(cfg, row='Owned One')
-    page_tap(m, text_y(m, 'Song 2'), x=300)
-    wi = next(i for i in range(8) if m.props.get((m.widgets[f'rm_item{i}'], 'visible'), 0) == 1 and m.wtext.get(m.widgets[f'rm_label{i}']) == 'Remove from Playlist')
-    m.calls = []; page_click(m, f'rm_item{wi}'); step(m)
-    expect('Try Again' in toasts(m) and 'Song 2' in paint_text(m)
-           and len(cfg.get('edit_reqs', [])) == 1 and not confirm_list(m),
-           f'a failed row Remove toasts Try Again and keeps the row ({toasts(m)})')
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 0, 'a failed row Remove is never retried')
-    no_local(m, 'row Remove failure')
-
-    # Favorites/liked and non-owned track sheets have Add to Playlist but no Remove from Playlist
-    m = open_detail(mk_cfg({'likes': [7001, 7002]}), row='Liked')
-    page_tap(m, text_y(m, 'Song 1'), x=300)
-    lab = labels(m)
-    expect('Add to Playlist' in lab and 'Remove from Playlist' not in lab,
-           f'a Favorites/liked track sheet has Add to Playlist and no Remove ({lab})')
-    page_click(m, 'rm_scrim')
-    m = open_detail(mk_cfg(), which='Recommended Playlists', row='Rec Non')
-    page_tap(m, text_y(m, 'Song 1'), x=300)
-    lab = labels(m)
-    expect('Add to Playlist' in lab and 'Remove from Playlist' not in lab,
-           f'a non-owned playlist track sheet has Add to Playlist and no Remove ({lab})')
-    no_local(m, 'row sheet visibility')
-
-    # 5. Add Songs search: + opens Add to <name>, forced Songs, check/plus marks, one-id add, failure, back restores Edit/marks
-    cfg = mk_cfg()
-    cfg['details']['1']['songs'] = [song(1), song(2)]
-    m = open_detail(cfg, row='Owned One'); enter_edit(m)
-    page_tap(m, text_y(m, 'Song 2'))
-    expect(m.wtext.get(m.widgets['label_title']) == '1 Selected', 'one row marked before opening Add Songs')
-    page_click(m, 'ne_edit_add')
-    expect(m.wtext.get(m.widgets['label_title']) == 'Add to Owned One'
-           and vis(m, 'nemusic_title')[0] == 1 and m.wtext.get(m.widgets['nemusic_title']) == 'Add to Owned One'
-           and m.props.get((m.widgets['btn_return'], 'style:normal:icon')) == 'ah_nav_done'
-           and shows(m, 'ne_sfield') and not shows(m, 'ne_play') and not shows(m, 'ne_shuffle')
-           and not shows(m, 'ne_select') and vis(m, 'ne_edit_bar') == (0, 0)
-           and not shows(m, 'btn_more') and not shows(m, 'btn_backtoplayer'),
-           f'+ opens Add Songs search: visible Add to title, check disc, search field, no chips/pills/Now Playing/Edit bar ({m.wtext.get(m.widgets["nemusic_title"])!r})')
-    expect(m.wtext.get(m.widgets['label_status']) == 'No Results' and not add_marks(m),
-           'Add Songs with no query shows no results and no markers')
-    m.traps[PSYMS['ne_play_start']] = 'play'; m.handlers[PSYMS['ne_play_start']] = 'play_trap'; m.trap_log = []
-    enter_query(m, 'q')   # Add Songs forces Songs (type=1) and has no category chips
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the Add Songs search request runs')
-    page_tick(m)
-    reqs = cfg.get('search_reqs') or []
-    expect(len(reqs) == 1 and reqs[0] == {'s': 'q', 'type': '1', 'limit': '50', 'offset': '0'}
-           and [r['url'] for r in m.site.reqs if 'search' in r['url']] and
-           all(r['url'].endswith('/api/search/get') for r in m.site.reqs if 'search' in r['url']),
-           f'Add Songs searches only NetEase /api/search/get Songs type 1 ({reqs})')
-    expect('Song 1' in paint_text(m) and 'New Song 5' in paint_text(m) and 'New Song 6' in paint_text(m),
-           f'the Add Songs search lists the NetEase song results ({paint_text(m)})')
-    mk = add_marks(m)
-    expect(sorted(mk) == ['add', 'add', 'done'], f'Add Songs paints grey checks for playlist members and white plus for others ({mk})')
-    m.trap_log = []
-    page_tap(m, text_y(m, 'Song 1'))
-    expect(not cfg.get('edit_reqs') and not m.trap_log and not toasts(m),
-           'a song already in the playlist is inert in Add Songs')
-    page_tap(m, text_y(m, 'New Song 5'))
-    page_tap(m, text_y(m, 'New Song 6'))
-    expect(not m.trap_log, 'tapping an Add Songs row never plays it')
-    step(m)
-    req = (cfg.get('edit_reqs') or [{}])[-1]
-    expect(len(cfg.get('edit_reqs', [])) == 1 and req.get('op') == 'add' and req.get('pid') == '1'
-           and json.loads(req.get('trackIds', '[]')) == ['7005'] and 'Added to Playlist' in toasts(m),
-           f'a single pending Add Songs add sends one-id op=add, ignores other taps and toasts Added to Playlist ({req}, {toasts(m)})')
-    expect(sorted(add_marks(m)) == ['add', 'done', 'done'],
-           'after add success the row flips from plus to grey check')
-    cfg['edit_fail'] = True
-    base_t = len(toasts(m))
-    page_tap(m, text_y(m, 'New Song 6'))
-    step(m)
-    expect('Try Again' in toasts(m)[base_t:]
-           and len(cfg.get('edit_reqs', [])) == 2
-           and json.loads(cfg['edit_reqs'][1].get('trackIds', '[]')) == ['7006']
-           and sorted(add_marks(m)) == ['add', 'done', 'done'],
-           f'a failed Add Songs add toasts Try Again and keeps the plus marker ({toasts(m)[base_t:]}, {add_marks(m)})')
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 0, 'a failed Add Songs add is never retried')
-    cfg['edit_fail'] = False
-    # add New Song 6 successfully so the return reload shows it at the end
-    page_tap(m, text_y(m, 'New Song 6')); step(m)
-    expect(sorted(add_marks(m)) == ['done', 'done', 'done'], 'the retried row adds and turns to a check')
-    page_click(m, 'btn_return')
-    expect(m.wtext.get(m.widgets['label_title']) == 'Owned One' and vis(m, 'ne_edit_bar') == (0, 0),
-           'back from Add Songs returns to the playlist detail while the detail refreshes')
-    step(m)
-    expect(vis(m, 'ne_edit_bar') == (1, 1) and vis(m, 'ne_edit_add') == (1, 1)
-           and m.props.get((m.widgets['btn_return'], 'style:normal:icon')) == 'ah_nav_done'
-           and m.wtext.get(m.widgets['label_title']) == '1 Selected'
-           and 'New Song 6' in paint_text(m)
-           and text_y(m, 'New Song 6') > text_y(m, 'Song 2'),
-           f'back from Add Songs restores Edit with the marked row kept by id and new songs at the end ({paint_text(m)})')
-    no_local(m, 'Add Songs search/add')
-
-    # 6. Complete snapshot gate: stale detail shows Loading then Playlist is too large; fresh incomplete refuses immediately; no markers
-    cfg = mk_cfg()
-    cfg['details']['1']['complete'] = False
-    m = open_detail(cfg, row='Owned One')
-    enter_edit(m)
-    m.calls = []; page_click(m, 'ne_edit_add')
-    expect('Playlist is too large' in toasts(m) and m.wtext.get(m.widgets['label_title']) != 'Add to Owned One'
-           and shows(m, 'ne_sfield') is False and not add_marks(m) and not cfg.get('search_reqs'),
-           f'an incomplete snapshot refuses Add Songs with Playlist is too large and no markers ({toasts(m)})')
-    no_local(m, 'Add Songs incomplete snapshot')
-
-    # cached owned detail with no fresh metadata: opens quietly, entering Edit forces Loading, then an incomplete response refuses
-    cfg = mk_cfg()
-    m = open_detail(cfg, row='Owned One')
-    page_click(m, 'btn_return'); step(m, want=None)
-    cfg['details']['1']['complete'] = False
-    before_detail = len(cfg.get('detail_reqs', []))
-    page_tap(m, text_y(m, 'Owned One'))
-    expect('Song 1' in paint_text(m)
-           and m.props.get((m.widgets['label_status'], 'visible')) == 0
-           and m.props.get((m.widgets['ne_spin'], 'visible')) == 0
-           and len(cfg.get('detail_reqs', [])) == before_detail,
-           'reopening the cached detail stays quiet without a forced refresh')
-    card_open(m); page_click(m, 'vs_item7')
-    expect(m.wtext.get(m.widgets['label_status']) == 'Loading…' and shows(m, 'ne_spin'),
-           'entering Edit on the cached detail forces a detail refresh with Loading')
-    page_click(m, 'ne_edit_add')
-    expect(m.wtext.get(m.widgets['label_title']) != 'Add to Owned One' and shows(m, 'ne_sfield') is False,
-           'Add Songs waits for the forced detail instead of opening over stale metadata')
-    step(m)
-    expect(len(cfg.get('detail_reqs', [])) == before_detail + 1
-           and 'Playlist is too large' in toasts(m) and not add_marks(m),
-           f'the forced detail result is incomplete: toast Playlist is too large with no markers ({toasts(m)})')
-    no_local(m, 'Add Songs stale snapshot gate')
-
-    # 7. Empty row + add songs auth/close cleanup doesn't leak or touch local state
-    cfg = mk_cfg()
-    m = open_detail(cfg, row='Owned One'); enter_edit(m); page_click(m, 'ne_edit_add')
-    enter_query(m, 'q'); step(m)
-    page_tap(m, text_y(m, 'New Song 5'))
-    step(m)
-    g = m.call(PSYMS['ne_auth_gen'], count=100000) + 1
-    m.fs[NE_IMPORT] = b'Cookie: MUSIC_U=songs-reset; __csrf=ic\r\n'
-    m.call(PSYMS['ne_api_import'], a0=g, count=2_000_000)
-    m.call(PSYMS['ne_api_step'], count=200_000_000)
-    page_tick(m); page_tick(m)
-    expect('Recommendations' in paint_text(m) and m.wtext.get(m.widgets['label_title']) != 'Add to Owned One'
-           and not vis(m, 'ne_edit_bar')[1],
-           'an auth reset leaves the Add Songs/Edit page and drops its state')
-    no_local(m, 'Add Songs auth reset')
-
-    # 8. Add Songs snapshot gate after an accepted Edit delete: + during reload waits, then uses the post-delete membership
-    cfg = mk_cfg()
-    cfg['details']['1']['songs'] = [song(1), song(2), song(3)]
-    cfg['search_songs'] = [song(1), song(2), song(3)]
-    m = open_detail(cfg, row='Owned One'); enter_edit(m)
-    page_tap(m, text_y(m, 'Song 2'))
-    m.confirm_yes = True; page_click(m, 'ne_edit_del')
-    step(m)
-    expect(vis(m, 'ne_edit_bar') == (1, 1) and 'Removed from Playlist' in toasts(m)
-           and m.wtext.get(m.widgets['label_status']) == 'Loading…',
-           'accepted Edit delete reloads the detail with Loading while Edit stays visible')
-    page_click(m, 'ne_edit_add')
-    expect(m.wtext.get(m.widgets['label_title']) != 'Add to Owned One' and not shows(m, 'ne_sfield')
-           and not cfg.get('search_reqs'),
-           '+ tapped during the post-delete reload does not open Add Songs over the stale snapshot')
-    step(m)
-    expect(m.wtext.get(m.widgets['label_title']) == 'Add to Owned One' and shows(m, 'ne_sfield')
-           and vis(m, 'nemusic_title')[0] == 1 and m.wtext.get(m.widgets['nemusic_title']) == 'Add to Owned One',
-           '+ opens Add Songs once the post-delete detail arrives, with the visible Add to title')
-    enter_query(m, 'q'); step(m)
-    expect(add_marks(m) == ['done', 'add', 'done'],
-           f'Add Songs uses the refreshed post-delete membership: the deleted song is not checked ({add_marks(m)})')
-    no_local(m, 'Add Songs post-delete reload')
-
-    # + after a failed post-delete reload forces a detail retry with Loading instead of opening over the stale snapshot
-    cfg = mk_cfg()
-    cfg['details']['1']['songs'] = [song(1), song(2), song(3)]
-    cfg['search_songs'] = [song(1), song(2), song(3)]
-    m = open_detail(cfg, row='Owned One'); enter_edit(m)
-    page_tap(m, text_y(m, 'Song 2'))
-    m.confirm_yes = True; page_click(m, 'ne_edit_del')
-    step(m)
-    cfg['detail_fail'] = True
-    page_click(m, 'ne_edit_add')
-    expect(m.wtext.get(m.widgets['label_title']) != 'Add to Owned One' and not shows(m, 'ne_sfield'),
-           '+ during the failing post-delete reload stays on the detail')
-    step(m)
-    expect(m.wtext.get(m.widgets['label_status']) == "Can't connect"
-           and m.wtext.get(m.widgets['label_title']) != 'Add to Owned One'
-           and not shows(m, 'ne_sfield') and not cfg.get('search_reqs'),
-           f'a failed post-delete reload does not open Add Songs over the stale snapshot ({m.wtext.get(m.widgets["label_status"])})')
-    page_click(m, 'ne_edit_add')
-    expect(m.wtext.get(m.widgets['label_status']) == 'Loading…'
-           and m.wtext.get(m.widgets['label_title']) != 'Add to Owned One' and not shows(m, 'ne_sfield'),
-           '+ after a failed post-delete reload forces a fresh detail with Loading')
-    cfg['detail_fail'] = False
-    step(m)
-    expect(m.wtext.get(m.widgets['label_title']) == 'Add to Owned One' and shows(m, 'ne_sfield')
-           and vis(m, 'nemusic_title')[0] == 1 and m.wtext.get(m.widgets['nemusic_title']) == 'Add to Owned One',
-           'the retried post-delete detail then opens Add Songs with the visible Add to title')
-    enter_query(m, 'q'); step(m)
-    expect(add_marks(m) == ['done', 'add', 'done'],
-           f'Add Songs after retry uses the post-delete membership ({add_marks(m)})')
-    page_tap(m, text_y(m, 'Song 2')); step(m)
-    req = (cfg.get('edit_reqs') or [{}])[-1]
-    expect(req.get('op') == 'add' and req.get('pid') == '1'
-           and json.loads(req.get('trackIds', '[]')) == ['7002']
-           and 'Added to Playlist' in toasts(m),
-           f'the deleted song is addable again after the fresh snapshot ({req}, {toasts(m)})')
-    no_local(m, 'Add Songs failed post-delete reload')
-
-    # Add Songs Back while an add write is pending drops the unsent write and restores Edit with marks
-    cfg = mk_cfg()
-    cfg['details']['1']['songs'] = [song(1), song(2)]
-    m = open_detail(cfg, row='Owned One'); enter_edit(m)
-    page_tap(m, text_y(m, 'Song 2'))
-    page_click(m, 'ne_edit_add')
-    enter_query(m, 'q'); step(m)
-    page_tap(m, text_y(m, 'New Song 5'))
-    expect(not cfg.get('edit_reqs'), 'the Add Songs add waits as a pending write before Back')
-    page_click(m, 'btn_return')
-    expect(m.wtext.get(m.widgets['label_title']) != 'Add to Owned One' and not cfg.get('edit_reqs'),
-           'Back while an Add Songs write is pending returns to the detail and drops the unsent write')
-    step(m)
-    expect(not cfg.get('edit_reqs') and 'New Song 5' not in paint_text(m)
-           and vis(m, 'ne_edit_bar') == (1, 1) and m.wtext.get(m.widgets['label_title']) == '1 Selected'
-           and m.props.get((m.widgets['btn_return'], 'style:normal:icon')) == 'ah_nav_done',
-           f'Back with a pending Add Songs write restores Edit with marks and no added row ({paint_text(m)})')
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 0,
-           'the dropped pending Add Songs write is never sent or retried')
-    no_local(m, 'Add Songs pending Back')
-
-    # actual >1000/truncated detail snapshot refuses Add Songs with Playlist is too large and no markers
-    cfg = mk_cfg()
-    cfg['details']['2'] = {'name': 'Big List', 'songs': [song(1)], 'owner': True, 'track_count': 1001}
-    m = open_detail(cfg, row='Big List')
-    enter_edit(m)
-    m.calls = []; page_click(m, 'ne_edit_add')
-    expect('Playlist is too large' in toasts(m) and m.wtext.get(m.widgets['label_title']) != 'Add to Big List'
-           and not shows(m, 'ne_sfield') and not add_marks(m) and not cfg.get('search_reqs')
-           and 'Showing first 1000 tracks' in paint_text(m),
-           f'a >1000-track detail snapshot refuses Add Songs with Playlist is too large and no markers ({toasts(m)})')
-    no_local(m, 'Add Songs >1000 snapshot')
-
-    # 9. Row sheet Add to Playlist from browse, search and Cached Songs rows
-    cfg = mk_cfg()
-    m = open_page(cfg)
-    page_tap(m, text_y(m, 'Recommendations'))
-    page_tap(m, text_y(m, 'Daily Recommendations'))
-    step(m)
-    page_tap(m, text_y(m, 'Song A'), x=300)
-    ai = rm_item(m, 'Add to Playlist')
-    expect('Remove from Playlist' not in labels(m), 'a browse track row sheet offers Add to Playlist without Remove')
-    page_click(m, f'rm_item{ai}')
-    expect(m.wtext.get(m.widgets['label_title']) == 'Add to Playlist',
-           'browse row Add to Playlist opens the picker')
-    step(m)
-    page_tap(m, text_y(m, 'Empty One'))
-    step(m, want=None)
-    if not cfg.get('edit_reqs'): step(m, want=1)
-    req = (cfg.get('edit_reqs') or [{}])[-1]
-    expect(req.get('op') == 'add' and req.get('pid') == '41'
-           and json.loads(req.get('trackIds', '[]')) == ['1001'] and 'Added to Playlist' in toasts(m),
-           f'browse row Add to Playlist adds only that row id to the picked playlist ({req}, {toasts(m)})')
-    no_local(m, 'browse row Add to Playlist')
-
-    cfg = mk_cfg()
-    m = open_page(cfg)
-    m.traps[PSYMS['keyboard_open']] = 'kb'; m.handlers[PSYMS['keyboard_open']] = 'kb_trap'; m.trap_log = []
-    page_tap(m, text_y(m, 'Search'))
-    kb = m.trap_log[-1]
-    m.call(kb[4], a0=m.cstr('q'), count=80_000_000)
-    sx, sy, sw, sh = next(r for t, r in page_paint(m)[0] if t == 'Songs' and r[3] == 26)
-    page_tap(m, sy + sh // 2, x=sx + sw // 2)
-    step(m)
-    page_tap(m, text_y(m, 'Song 1'), x=300)
-    ai = rm_item(m, 'Add to Playlist')
-    expect('Remove from Playlist' not in labels(m), 'a search song row sheet offers Add to Playlist without Remove')
-    page_click(m, f'rm_item{ai}')
-    expect(m.wtext.get(m.widgets['label_title']) == 'Add to Playlist',
-           'search row Add to Playlist opens the picker')
-    step(m)
-    page_tap(m, text_y(m, 'Empty One'))
-    step(m, want=None)
-    if not cfg.get('edit_reqs'): step(m, want=1)
-    req = (cfg.get('edit_reqs') or [{}])[-1]
-    expect(req.get('op') == 'add' and req.get('pid') == '41'
-           and json.loads(req.get('trackIds', '[]')) == ['7001'] and 'Added to Playlist' in toasts(m),
-           f'search row Add to Playlist adds only that row id to the picked playlist ({req}, {toasts(m)})')
-    no_local(m, 'search row Add to Playlist')
-
-    cfg = mk_cfg()
-    m = open_page(cfg, cache_ids=[9101])
-    page_tap(m, text_y(m, 'Cached Songs'))
-    page_tap(m, text_y(m, 'Artist 9101'))
-    page_tap(m, text_y(m, 'Album 9101'))
-    page_tap(m, text_y(m, 'Cached 9101'), x=300)
-    ai = rm_item(m, 'Add to Playlist')
-    expect('Remove from Playlist' not in labels(m),
-           'a Cached Songs row sheet offers Add to Playlist without Remove from Playlist')
-    page_click(m, f'rm_item{ai}')
-    expect(m.wtext.get(m.widgets['label_title']) == 'Add to Playlist',
-           'Cached Songs row Add to Playlist opens the picker')
-    step(m)
-    page_tap(m, text_y(m, 'Empty One'))
-    step(m, want=None)
-    if not cfg.get('edit_reqs'): step(m, want=1)
-    req = (cfg.get('edit_reqs') or [{}])[-1]
-    expect(req.get('op') == 'add' and req.get('pid') == '41'
-           and json.loads(req.get('trackIds', '[]')) == ['9101'] and 'Added to Playlist' in toasts(m),
-           f'Cached Songs row Add to Playlist adds only that row id to the picked playlist ({req}, {toasts(m)})')
-    no_local(m, 'Cached Songs row Add to Playlist')
-
-    # refreshed list becoming empty clears the scroll restore flag before a later list load
-    cfg = mk_cfg()
-    cfg['created'] = [pl(1, 'Owned One')] + [pl(100 + i, f'Extra {i}') for i in range(1, 15)]
-    cfg['details']['1']['songs'] = [song(i) for i in range(1, 13)]
-    m = open_detail(cfg, row='Owned One')
-    scroll_to(m, 300)
-    page_tap(m, text_y(m, 'Song 8', off=300), x=300, off=300)
-    wi = rm_item(m, 'Remove from Playlist')
-    page_click(m, f'rm_item{wi}')
-    cfg['details']['1']['songs'] = []
-    step(m)
-    step(m)
-    expect('Add Songs' in paint_text(m) and m.props.get((m.sv, 'yoffset')) == 0,
-           f'a row delete whose refreshed detail is empty clamps the scroll to 0 ({m.props.get((m.sv, "yoffset"))})')
-    page_click(m, 'btn_return')
-    step(m)
-    expect('Owned One' in paint_text(m) and m.props.get((m.sv, 'yoffset')) == 0,
-           f'the empty refresh clears the stale scroll restore flag before the list reloads ({m.props.get((m.sv, "yoffset"))})')
-    no_local(m, 'stale scroll restore flag')
-
-
-def playlist_manage_tests(ctx):
-    """NetEase playlist list actions, New Playlist, picker row and Manage mode (patch/nepage.c): list-plus card, keyboard/privacy create, picker auto-add, marks/delete/uncollect and guards."""
-    expect = ctx.expect
-    SG_TOP, ROW, MARK, MARK_X, SEL_COL = (O[k] for k in ('SG_TOP', 'LIST_ROW_H', 'SG_MARK', 'SG_MARK_X', 'SG_SEL_COL'))
-    NAVT, CFX, SELALLX = O['NAV_TITLE_X'], O['NAV_CF_X'], O['SG_SELALL_X']
-    COVER, MARGIN = O['GRID_COVER'], O['GRID_MARGIN']
-    COL_PITCH = O['GRID_COVER'] + O['GRID_GAP']
-    GRID_ORIGIN = O['SG_TITLE_H'] + O['GRID_ROW_GAP']
-
-    def pl(i, name, owned=True, special=0):
-        return {'id': i, 'name': name, 'userId': 42 if owned else 7, 'subscribed': not owned,
-                'specialType': special, 'trackCount': 3, 'picUrl': f'https://p1.music.126.net/mp{i}'}
-
-    def song(i, name=None):
-        return {'id': 6000 + i, 'name': name or f'Song {i}', 'ar': [{'name': 'Artist'}],
-                'al': {'name': 'Album', 'picUrl': f'https://p1.music.126.net/ms{i}'}, 'dt': 1000, 'fee': 0}
-
-    def make_route(cfg):
-        base = _page_route(cfg.get('state', {}))
-        cfg.setdefault('created', [pl(9, 'Liked', special=5), pl(1, 'Created A'), pl(2, 'Created B')])
-        cfg.setdefault('subscribed', [pl(10, 'Sub A', owned=False), pl(11, 'Sub B', owned=False)])
-
-        def ans(req):
-            url, form = req['url'], form_dict(req)
-            q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
-            if url.endswith('/api/song/enhance/player/url/v1'):
-                return _url_answer(_url_ids(req))
-            if url.endswith('/api/user/playlist'):
-                cfg['list_reqs'] = cfg.get('list_reqs', 0) + 1
-                if cfg.get('list_fail'):
-                    return {'rc': 0, 'code': 500, 'body': b''}
-                return _body({'code': 200, 'playlist': list(cfg['created']) + list(cfg['subscribed']),
-                              'more': False, 'hasMore': False})
-            if url.endswith('/api/playlist/create'):
-                cfg.setdefault('create_reqs', []).append(form)
-                if cfg.get('create_fail'):
-                    return {'rc': 0, 'code': 500, 'body': b''}
-                nid = str(cfg.get('new_id', 555))
-                name = form.get('name', '')
-                new = pl(int(nid), name)
-                at = 1 if cfg['created'] and cfg['created'][0].get('specialType') == 5 else 0
-                cfg['created'].insert(at, new)
-                cfg['new_name'] = name
-                return _body({'code': 200, 'id': int(nid)})
-            if '/api/playlist/delete/' in url:
-                pid = (q.get('pid') or [''])[0]
-                cfg.setdefault('delete_reqs', []).append({'url': url, 'pid': pid, 'form': form, 'body': req['body']})
-                if pid in cfg.get('delete_fail_ids', []):
-                    return {'rc': 0, 'code': 500, 'body': b''}
-                cfg['created'] = [r for r in cfg['created'] if str(r['id']) != pid]
-                return _body({'code': 200})
-            if url.endswith('/api/playlist/unsubscribe'):
-                pid = str(form.get('id', ''))
-                cfg.setdefault('unsub_reqs', []).append(form)
-                if pid in cfg.get('unsub_fail_ids', []):
-                    return {'rc': 0, 'code': 500, 'body': b''}
-                cfg['subscribed'] = [r for r in cfg['subscribed'] if str(r['id']) != pid]
-                return _body({'code': 200})
-            if url.endswith('/api/playlist/order/update'):
-                cfg['order_reqs'] = cfg.get('order_reqs', 0) + 1
-                return _body({'code': 200})
-            if url.endswith('/api/playlist/manipulate/tracks'):
-                cfg.setdefault('edit_reqs', []).append(form)
-                if cfg.get('add_fail'):
-                    return {'rc': 0, 'code': 500, 'body': b''}
-                return _body({'code': 200})
-            if url.endswith('/api/v6/playlist/detail'):
-                pid = str(form.get('id', ''))
-                cfg.setdefault('detail_reqs', []).append(pid)
-                if pid in cfg.get('detail_fail_ids', []) or (cfg.get('detail_fail_new') and pid == str(cfg.get('new_id', 555))):
-                    return {'rc': 0, 'code': 500, 'body': b''}
-                if pid == str(cfg.get('new_id', 555)):
-                    return _body({'code': 200, 'playlist': {'name': cfg.get('new_name', ''), 'trackCount': 0, 'trackIds': [],
-                                                            'tracks': [], 'privileges': [], 'creator': {'userId': 42},
-                                                            'subscribed': False}})
-                return _body({'code': 200, 'playlist': {'name': 'PL', 'trackCount': 0, 'trackIds': [], 'tracks': []}})
-            if url.endswith('/api/v3/discovery/recommend/songs') and 'daily' in cfg:
-                return _body({'code': 200, 'data': {'dailySongs': cfg['daily']}})
-            return base(req)
-        return ans
-
-    def open_page(cfg):
-        m = page_m([make_route(cfg)], logged=True)
-        m.strings['msg_newplaylists'] = 'Enter a playlist name'
-        m.images['unselect'] = (MARK, MARK, struct.pack('<I', 0xff111111) * MARK * MARK)
-        m.images['selected'] = (MARK, MARK, struct.pack('<I', 0xff2222ee) * MARK * MARK)
-        assert page_open(m) == 0
-        expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the page account request runs')
-        page_tick(m)
-        _drain_likes(m)
-        return m
-
-    def step(m, want=1):
-        r = m.call(PSYMS['ne_api_step'], count=200_000_000)
-        if want is not None:
-            expect(r == want, f'the worker step returns {want} ({r})')
-        page_tick(m)
-
-    def open_list(cfg, which):
-        m = open_page(cfg)
-        page_tap(m, text_y(m, 'My Music'))
-        page_tap(m, text_y(m, which))
-        step(m)
-        return m
-
-    def open_daily(cfg):
-        m = open_page(cfg)
-        page_tap(m, text_y(m, 'Recommendations'))
-        page_tap(m, text_y(m, 'Daily Recommendations'))
-        step(m)
-        return m
-
-    def trap_kb(m):
-        m.traps[PSYMS['keyboard_open']] = 'kb'
-        m.handlers[PSYMS['keyboard_open']] = 'kb_trap'
-        m.trap_log = []
-
-    def last_kb(m):
-        return next(t for t in reversed(m.trap_log) if t[0] == 'kb')
-
-    def set_view(m, v):
-        if not vis(m, 'vs_card')[0]:
-            page_click(m, 'btn_more')
-        page_click(m, f'vs_item{v}')
-        if vis(m, 'vs_card')[0]:
-            page_click(m, 'vs_scrim')
-
-    def enter_manage(m, created=True):
-        if not vis(m, 'vs_card')[0]:
-            page_click(m, 'btn_listplus')
-        page_click(m, 'vs_item9' if created else 'vs_item8')
-
-    def confirms(m):
-        return [c[1] for c in m.calls if c[0] == 'confirm']
-
-    def mark_blits(m, off=0):
-        _, _, blits, fills = page_paint(m, off)
-        return [b for b in blits if b[2][2:] == (MARK, MARK)], fills
-
-    # 1. list-plus button and the list action card on Created and Subscribed; local-only actions never appear
-    cfg = {}
-    m = open_list(cfg, 'Created Playlists')
-    expect(vis(m, 'btn_listplus') == (1, 1) and vis(m, 'btn_more') == (1, 1)
-           and m.props.get((m.widgets['btn_more'], 'style:normal:icon')) == 'pod_nav_moremid'
-           and m.props.get((m.widgets['btn_more'], 'style:pressed:icon')) == 'pod_nav_moremid_down'
-           and m.props.get((m.widgets['label_title'], 'w')) == CFX - NAVT == 110,
-           'Created Playlists shows list-plus, switches ... to the middle capsule piece and shortens the small title to x168')
-    page_click(m, 'btn_listplus')
-    labels = [m.wtext.get(m.widgets[f'vs_label{i}']) for i in range(10)]
-    expect(vis(m, 'vs_card') == (1, 1) and labels[8:] == ['New Playlist', 'Manage Playlists']
-           and m.props.get((m.widgets['vs_glyph8'], 'image')) == 'pod_ic_vsnew'
-           and m.props.get((m.widgets['vs_glyph9'], 'image')) == 'pod_ic_vsmanage'
-           and [vis(m, f'vs_item{i}') for i in (8, 9)] == [(1, 1)] * 2
-           and all(vis(m, f'vs_item{i}') == (0, 0) for i in range(8))
-           and all(x not in labels for x in ('Import', 'Export', 'Delete Playlists')),
-           f'the Created list-plus card offers New Playlist and Manage Playlists only ({labels})')
-    page_click(m, 'btn_more')
-    expect(vis(m, 'vs_card') == (1, 1) and m.wtext.get(m.widgets['vs_label0']) == 'Default'
-           and all(vis(m, f'vs_item{i}') == (0, 0) for i in (8, 9)),
-           '... switches the action card to the View & Sort card')
-    page_click(m, 'btn_listplus')
-    labels = [m.wtext.get(m.widgets[f'vs_label{i}']) for i in range(10)]
-    expect(vis(m, 'vs_card') == (1, 1) and labels[8:] == ['New Playlist', 'Manage Playlists'],
-           'list-plus switches back to the list actions card')
-    page_click(m, 'btn_return')
-    expect(vis(m, 'vs_card') == (0, 0) and 'Created A' in paint_text(m), 'Back closes the action card and stays on the list')
-
-    cfg = {}
-    m = open_list(cfg, 'Subscribed Playlists')
-    expect(vis(m, 'btn_listplus') == (1, 1) and vis(m, 'btn_more') == (1, 1)
-           and m.props.get((m.widgets['btn_more'], 'style:normal:icon')) == 'pod_nav_moremid'
-           and m.props.get((m.widgets['label_title'], 'w')) == CFX - NAVT == 110,
-           'Subscribed Playlists shows list-plus and uses the middle capsule piece')
-    page_click(m, 'btn_listplus')
-    labels = [m.wtext.get(m.widgets[f'vs_label{i}']) for i in range(10)]
-    expect(vis(m, 'vs_card') == (1, 1) and labels[8] == 'Manage Playlists'
-           and m.props.get((m.widgets['vs_glyph8'], 'image')) == 'pod_ic_vsmanage'
-           and vis(m, 'vs_item8') == (1, 1) and vis(m, 'vs_item9') == (0, 0)
-           and all(vis(m, f'vs_item{i}') == (0, 0) for i in range(8))
-           and all(x not in labels for x in ('New Playlist', 'Import', 'Export', 'Delete Playlists')),
-           f'the Subscribed list-plus card offers Manage Playlists only ({labels})')
-
-    # 2. New Playlist: keyboard, validation, privacy card highlight, create form/csrf, success opens the new detail page
-    cfg = {}
-    m = open_list(cfg, 'Created Playlists')
-    cache_before = [p for p in _list_files(m) if 'kind=10;' in _list_cache_info(m, p)['key']]
-    expect(cache_before, 'Created Playlists keeps its list cache before creating')
-    search_key = 'kind=24;scope=17;id=search-playlists-deadbeef;area=-1;type=-1;init=-1'
-    _st = _list_write(m, [{'kind': NE_ROW_PLAYLIST, 'id': '77', 'title': 'Old Search'}])
-    expect(_list_save(m, search_key, _st) == 0 and _list_file(search_key) in m.fs,
-           'a cached Search Playlists result is planted before creating')
-    m.listing[NE_LIST_DIR] = [(p.rsplit('/', 1)[1], 8) for p in m.fs if p.startswith(NE_LIST_DIR + '/')]
-    trap_kb(m)
-    page_click(m, 'btn_listplus')
-    page_click(m, 'vs_item8')
-    kb = last_kb(m)
-    expect(m.read_cstr(kb[1]) == 'New Playlist' and m.read_cstr(kb[2]) == 'Enter a playlist name'
-           and vis(m, 'vs_card') == (0, 0),
-           f'New Playlist opens keyboard_open(New Playlist, Enter a playlist name) ({m.read_cstr(kb[1])!r}, {m.read_cstr(kb[2])!r})')
-    bad_names = ('', '   ', 'bad\x01name', 'x' * 64)
-    for i, bad in enumerate(bad_names):
-        if i:
-            page_click(m, 'btn_listplus')
-            page_click(m, 'vs_item8')
-            kb = last_kb(m)
-        m.call(kb[4], a0=m.cstr(bad), count=80_000_000)
-        expect(vis(m, 'vs_card') == (0, 0) and not cfg.get('create_reqs'),
-               f'an invalid playlist name {bad!r} does not post or open the privacy card')
-    page_click(m, 'btn_listplus')
-    page_click(m, 'vs_item8')
-    kb = last_kb(m)
-    m.call(kb[4], a0=m.cstr('  Road Trip  '), count=80_000_000)
-    expect(vis(m, 'vs_card') == (1, 1) and m.wtext.get(m.widgets['vs_label0']) == 'Public'
-           and m.wtext.get(m.widgets['vs_label1']) == 'Private'
-           and m.props.get((m.widgets['vs_tick0'], 'visible')) == 1
-           and m.props.get((m.widgets['vs_tick1'], 'visible')) == 0
-           and not cfg.get('create_reqs'),
-           'Done opens the Public/Private card with Public ticked and posts nothing yet')
-    page_click(m, 'vs_item1')
-    expect(vis(m, 'vs_card') == (0, 0) and m.call(PSYMS['ne_api_step'], count=200_000_000) == 1,
-           'choosing Private queues the create request')
-    req = (cfg.get('create_reqs') or [{}])[-1]
-    expect(req.get('name') == 'Road Trip' and req.get('privacy') == '10' and req.get('csrf_token') == 'csrf'
-           and req.get('type') == 'NORMAL' and req.get('subType') == 'NORMAL',
-           f'create posts the trimmed name, privacy=10 and csrf ({req})')
-    page_tick(m)
-    expect(cfg.get('detail_reqs') == ['555'] or m.call(PSYMS['ne_api_step'], count=200_000_000) == 1,
-           'create success opens the new playlist detail page and requests it')
-    if cfg.get('detail_reqs') != ['555']:
-        expect(cfg.get('detail_reqs') == ['555'], f'detail requested for the new id ({cfg.get("detail_reqs")})')
-    page_tick(m)
-    expect(m.wtext.get(m.widgets['label_title']) == 'Road Trip' and m.wtext.get(m.widgets['nemusic_title']) == 'Road Trip'
-           and 'Add Songs' in paint_text(m) and not (vis(m, 'label_status')[0] == 1
-                                                     and m.wtext.get(m.widgets['label_status']) == 'No Results')
-           and len(cfg.get('create_reqs', [])) == 1,
-           'the new empty owned playlist page shows its title and Add Songs row, not No Results')
-    expect(not any(os.path.exists(p) for p in cache_before) and _list_file(search_key) not in m.fs,
-           'create success invalidates the Created Playlists and Search Playlists caches (refreshed when returning)')
-    page_click(m, 'btn_return')
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'returning refreshes the Created Playlists list')
-    page_tick(m)
-    expect('Road Trip' in paint_text(m) and 'Liked' in paint_text(m),
-           f'the refreshed Created Playlists shows the new playlist ({paint_text(m)})')
-
-    # Back closes the New Playlist privacy card without posting
-    cfg = {}
-    m = open_list(cfg, 'Created Playlists')
-    trap_kb(m); page_click(m, 'btn_listplus'); page_click(m, 'vs_item8'); kb = last_kb(m)
-    m.call(kb[4], a0=m.cstr('Cancel Me'), count=80_000_000)
-    expect(vis(m, 'vs_card') == (1, 1) and m.wtext.get(m.widgets['vs_label0']) == 'Public',
-           'the privacy card is open before Back')
-    page_click(m, 'btn_return')
-    expect(vis(m, 'vs_card') == (0, 0) and 'Created A' in paint_text(m) and not cfg.get('create_reqs')
-           and m.wtext.get(m.widgets['label_title']) == 'Created Playlists',
-           'Back cancels the New Playlist privacy card without posting')
-
-    # create failure toasts Try Again and stays on the list
-    cfg = {'create_fail': True}
-    m = open_list(cfg, 'Created Playlists')
-    trap_kb(m); page_click(m, 'btn_listplus'); page_click(m, 'vs_item8'); kb = last_kb(m)
-    m.call(kb[4], a0=m.cstr('Broken'), count=80_000_000)
-    page_click(m, 'vs_item0')
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the failing create request runs')
-    page_tick(m)
-    expect('Try Again' in toasts(m) and not cfg.get('detail_reqs') and 'Created A' in paint_text(m)
-           and m.wtext.get(m.widgets['label_title']) == 'Created Playlists',
-           f'a failed create toasts Try Again and stays on the Created list ({toasts(m)})')
-
-    # 3. picker synthetic New Playlist row, create then auto-add in 32-batches, success closes the picker
-    cfg = {'daily': [song(i, f'Song {i}') for i in range(1, 41)]}
-    m = open_daily(cfg)
-    page_click(m, 'btn_more')
-    page_click(m, 'vs_item6')   # Select
-    page_click(m, 'btn_selall')
-    expect(m.wtext.get(m.widgets['label_title']) == '40 Selected', 'all 40 songs marked before Add to Playlist')
-    page_click(m, 'ne_pladd')
-    step(m, want=1)
-    texts = paint_text(m)
-    expect(m.wtext.get(m.widgets['label_title']) == 'Add to Playlist'
-           and vis(m, 'btn_more') == (0, 0) and vis(m, 'btn_listplus') == (0, 0)
-           and 'New Playlist' in texts and 'Created A' in texts and 'Created B' in texts
-           and texts.index('New Playlist') < texts.index('Created A') < texts.index('Created B')
-           and 'Liked' not in texts and 'Sub A' not in texts,
-           f'the picker lists the synthetic New Playlist row first and no list buttons ({texts})')
-    expect(not any('kind=10;' in _list_cache_info(m, p)['key'] for p in _list_files(m)),
-           'the picker does not cache its synthetic New Playlist row or its list')
-    trap_kb(m)
-    page_tap(m, text_y(m, 'New Playlist'))
-    kb = last_kb(m)
-    expect(m.read_cstr(kb[1]) == 'New Playlist' and m.read_cstr(kb[2]) == 'Enter a playlist name',
-           'tapping the picker New Playlist row opens the same keyboard')
-    m.call(kb[4], a0=m.cstr('From Picker'), count=80_000_000)
-    expect(vis(m, 'vs_card') == (1, 1) and m.wtext.get(m.widgets['vs_label0']) == 'Public'
-           and m.props.get((m.widgets['vs_tick0'], 'visible')) == 1
-           and m.props.get((m.widgets['vs_tick1'], 'visible')) == 0,
-           'the picker privacy card opens with Public highlighted')
-    page_click(m, 'vs_item0')
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the picker create request runs')
-    page_tick(m)
-    expect(len(cfg.get('create_reqs', [])) == 1 and not cfg.get('edit_reqs'),
-           'create success starts the picker batch add')
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the first add batch runs')
-    first = (cfg.get('edit_reqs') or [{}])[0]
-    expect(first.get('op') == 'add' and first.get('pid') == '555'
-           and json.loads(first.get('trackIds', '[]')) == [str(6000 + i) for i in range(1, 33)],
-           f'the first auto-add batch carries 32 picker song ids ({first})')
-    page_tick(m)
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the second add batch runs')
-    second = (cfg.get('edit_reqs') or [{}, {}])[1]
-    expect(json.loads(second.get('trackIds', '[]')) == [str(6000 + i) for i in range(33, 41)],
-           f'the second auto-add batch carries the remaining 8 ids ({second})')
-    page_tick(m)
-    expect('Added to Playlist' in toasts(m) and m.wtext.get(m.widgets['nemusic_title']) == 'Daily Recommendations'
-           and m.wtext.get(m.widgets['label_title']) != 'Add to Playlist'
-           and m.props.get((m.widgets['btn_backtoplayer'], 'style:normal:icon')) == 'ah_nav_play'
-           and vis(m, 'btn_listplus') == (0, 0),
-           f'auto-add success toasts Added to Playlist and closes the picker ({toasts(m)})')
-    expect(len(cfg.get('edit_reqs', [])) == 2 and not cfg.get('detail_reqs'),
-           'two add batches, one create request, no detail page opened from the picker')
-
-    # picker add failure leaves the picker and the new playlist, toasts Try Again; tapping the new playlist adds again
-    cfg = {'daily': [song(1, 'One'), song(2, 'Two')], 'add_fail': True}
-    m = open_daily(cfg)
-    page_click(m, 'btn_more'); page_click(m, 'vs_item6'); page_click(m, 'btn_selall'); page_click(m, 'ne_pladd')
-    step(m)
-    trap_kb(m); page_tap(m, text_y(m, 'New Playlist')); kb = last_kb(m)
-    m.call(kb[4], a0=m.cstr('Picker Fail'), count=80_000_000)
-    page_click(m, 'vs_item1')
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the picker create request runs')
-    page_tick(m)
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the failing picker add request runs')
-    page_tick(m)
-    tt = toasts(m)
-    texts = paint_text(m)
-    expect('Try Again' in tt and m.wtext.get(m.widgets['label_title']) == 'Add to Playlist'
-           and 'New Playlist' in texts and 'Picker Fail' in texts
-           and len(cfg.get('create_reqs', [])) == 1 and len(cfg.get('edit_reqs', [])) == 1,
-           f'a picker add failure stays in the picker with the new playlist and toasts Try Again ({texts}, {tt})')
-    cfg['add_fail'] = False
-    page_tap(m, text_y(m, 'Picker Fail'))
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'tapping the new playlist retries the add')
-    page_tick(m)
-    expect('Added to Playlist' in toasts(m) and m.wtext.get(m.widgets['nemusic_title']) == 'Daily Recommendations'
-           and len(cfg.get('edit_reqs', [])) == 2 and cfg['edit_reqs'][1].get('pid') == '555',
-           f'tapping the new playlist adds the picker songs and closes the picker ({toasts(m)})')
-
-    # a pending picker create and a pending auto-add both ignore tapping an existing playlist row
-    cfg = {'daily': [song(1, 'One'), song(2, 'Two')]}
-    m = open_daily(cfg)
-    page_click(m, 'btn_more'); page_click(m, 'vs_item6'); page_click(m, 'btn_selall'); page_click(m, 'ne_pladd')
-    step(m)
-    trap_kb(m); page_tap(m, text_y(m, 'New Playlist')); kb = last_kb(m)
-    m.call(kb[4], a0=m.cstr('Pending Pick'), count=80_000_000)
-    page_click(m, 'vs_item0')
-    page_tap(m, text_y(m, 'Created A'))
-    expect(m.wtext.get(m.widgets['label_title']) == 'Add to Playlist' and not cfg.get('edit_reqs')
-           and len(cfg.get('create_reqs', [])) == 0,
-           'a pending picker create ignores tapping an existing playlist row and stays on the picker')
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the picker create request runs after the ignored tap')
-    expect(len(cfg.get('create_reqs', [])) == 1, 'only one picker create request is queued')
-    page_tick(m)
-    expect(m.wtext.get(m.widgets['label_title']) == 'Add to Playlist' and 'Pending Pick' in paint_text(m)
-           and not cfg.get('edit_reqs'),
-           'create success inserts the new playlist and starts the picker auto-add while the picker stays open')
-    page_tap(m, text_y(m, 'Created A'))
-    expect(m.wtext.get(m.widgets['label_title']) == 'Add to Playlist' and 'Pending Pick' in paint_text(m)
-           and not cfg.get('edit_reqs'),
-           'a pending picker auto-add ignores tapping an existing playlist row')
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the picker auto-add batch runs')
-    page_tick(m)
-    expect(cfg.get('edit_reqs', [{}])[0].get('pid') == '555' and 'Added to Playlist' in toasts(m)
-           and m.wtext.get(m.widgets['nemusic_title']) == 'Daily Recommendations'
-           and len(cfg.get('create_reqs', [])) == 1,
-           'the pending create and auto-add complete normally for the new playlist')
-
-    # list-plus and Manage entry are refused while a create write is pending
-    cfg = {}
-    m = open_list(cfg, 'Created Playlists')
-    trap_kb(m); page_click(m, 'btn_listplus'); page_click(m, 'vs_item8'); kb = last_kb(m)
-    m.call(kb[4], a0=m.cstr('Busy List'), count=80_000_000)
-    page_click(m, 'vs_item0')
-    expect(vis(m, 'btn_listplus') == (0, 0), 'list-plus hides while a create write is pending')
-    page_click(m, 'btn_listplus')
-    expect(vis(m, 'vs_card') == (0, 0), 'tapping list-plus while a create write is pending opens no card')
-    page_click(m, 'vs_item9')
-    expect(vis(m, 'ne_manage_bar') == (0, 0) and m.wtext.get(m.widgets['label_title']) == 'Created Playlists',
-           'Manage entry is refused while a create write is pending')
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the pending create still runs')
-    page_tick(m)
-    expect(len(cfg.get('create_reqs', [])) == 1 and not cfg.get('delete_reqs'),
-           'the pending create completes normally without Manage or a delete')
-
-    # 4. Created Manage mode: chrome, marks in list and grid, Favorites unmarkable, Select All/Deselect All, Back restores
-    cfg = {}
-    m = open_list(cfg, 'Created Playlists')
-    set_view(m, 5)
-    enter_manage(m)
-    expect(vis(m, 'btn_selall') == (1, 1) and vis(m, 'ne_manage_bar') == (1, 1) and vis(m, 'ne_manage_act') == (1, 0)
-           and vis(m, 'ne_bar') == (0, 0) and vis(m, 'btn_listplus') == (0, 0) and vis(m, 'btn_more') == (0, 0)
-           and vis(m, 'btn_backtoplayer') == (0, 0)
-           and m.props.get((m.widgets['btn_return'], 'style:normal:icon')) == 'ah_nav_close'
-           and m.wtext.get(m.widgets['label_title']) == 'Select Items'
-           and m.props.get((m.widgets['label_title'], 'w')) == SELALLX - NAVT
-           and m.wtext.get(m.widgets['btn_selall']) == 'Select All'
-           and m.wtext.get(m.widgets['ne_manage_act']) == 'Delete'
-           and m.props.get((m.widgets['ne_manage_act'], 'enable')) == 0
-           and m.props.get((m.widgets['ne_manage_act'], 'sensitive')) == 0,
-           'Created Manage shows Select All and the Delete pill, hides list-plus/.../Now Playing and the normal bar')
-    marks, _ = mark_blits(m)
-    expect(len(marks) == 2 and all(b[2][0] == MARK_X for b in marks),
-           f'the Favorites row is unmarkable: only the two owned rows draw marks ({len(marks)})')
-    page_tap(m, text_y(m, 'Liked'))
-    expect(m.wtext.get(m.widgets['label_title']) == 'Select Items'
-           and m.props.get((m.widgets['ne_manage_act'], 'sensitive')) == 0,
-           'tapping the Favorites row does not mark it')
-    page_tap(m, text_y(m, 'Created A'))
-    _, fills = mark_blits(m)
-    expect(m.wtext.get(m.widgets['label_title']) == '1 Selected'
-           and m.props.get((m.widgets['ne_manage_act'], 'enable')) == 1
-           and m.props.get((m.widgets['ne_manage_act'], 'sensitive')) == 1
-           and any(f[0] == O['LIST_SEL_FILL'] for f in fills),
-           'tapping an owned row marks it, fills it and lights Delete')
-    page_click(m, 'btn_selall')
-    expect(m.wtext.get(m.widgets['label_title']) == '2 Selected'
-           and m.wtext.get(m.widgets['btn_selall']) == 'Deselect All',
-           'Select All marks the two owned rows and skips Favorites')
-    page_click(m, 'btn_selall')
-    expect(m.wtext.get(m.widgets['label_title']) == 'Select Items'
-           and m.wtext.get(m.widgets['btn_selall']) == 'Select All'
-           and m.props.get((m.widgets['ne_manage_act'], 'sensitive')) == 0,
-           'Deselect All clears the marks and dims Delete')
-    page_click(m, 'btn_return')
-    expect(vis(m, 'ne_manage_bar') == (0, 0) and vis(m, 'btn_selall') == (0, 0)
-           and vis(m, 'btn_listplus') == (1, 1) and vis(m, 'btn_more') == (1, 1)
-           and vis(m, 'btn_backtoplayer') == (1, 1)
-           and m.props.get((m.widgets['btn_return'], 'style:normal:icon')) == 'ah_nav_back'
-           and m.wtext.get(m.widgets['label_title']) == 'Created Playlists'
-           and m.props.get((m.widgets['label_title'], 'w')) == CFX - NAVT,
-           'Back leaves Manage and restores the normal navbar and list-plus')
-
-    # an auth reset while managing also leaves Manage and restores the normal chrome
-    cfg = {}
-    m = open_list(cfg, 'Created Playlists')
-    set_view(m, 5)
-    enter_manage(m)
-    page_tap(m, text_y(m, 'Created A'))
-    g = m.call(PSYMS['ne_auth_gen'], count=100000) + 1
-    m.fs[NE_IMPORT] = b'Cookie: MUSIC_U=manage-reset; __csrf=ic\r\n'
-    m.call(PSYMS['ne_api_import'], a0=g, count=2_000_000)
-    m.call(PSYMS['ne_api_step'], count=200_000_000)
-    page_tick(m)
-    page_tick(m)
-    expect(vis(m, 'ne_manage_bar') == (0, 0) and vis(m, 'btn_selall') == (0, 0)
-           and vis(m, 'btn_listplus') == (0, 0)
-           and m.props.get((m.widgets['btn_return'], 'style:normal:icon')) == 'ah_nav_back'
-           and vis(m, 'btn_backtoplayer')[0] == 1,
-           'an auth reset leaves Manage and restores the root chrome')
-
-    # Grid view: circular marks on the two owned cells; tapping toggles marks; Favorites stays inert
-    m = open_list({}, 'Created Playlists')
-    expect(vis(m, 'btn_listplus') == (1, 1), 'grid Created Playlists has list-plus')
-    enter_manage(m)
-    marks, _ = mark_blits(m)
-    expect(len(marks) == 2 and all(b[2][2:] == (MARK, MARK) for b in marks),
-           f'grid Manage draws 26 px marks on the two markable cells only ({len(marks)})')
-    page_tap(m, GRID_ORIGIN + COVER // 2, x=MARGIN + COVER // 2)
-    expect(m.wtext.get(m.widgets['label_title']) == 'Select Items', 'tapping the Favorites grid cell does not mark it')
-    page_tap(m, GRID_ORIGIN + COVER // 2, x=MARGIN + COL_PITCH + COVER // 2)
-    expect(m.wtext.get(m.widgets['label_title']) == '1 Selected', 'tapping an owned grid cell marks it')
-    page_click(m, 'btn_return')
-
-    # single delete with exact confirm; refused confirm sends nothing; success exits Manage and refreshes the list
-    cfg = {}
-    m = open_list(cfg, 'Created Playlists')
-    set_view(m, 5)
-    enter_manage(m)
-    page_tap(m, text_y(m, 'Created A'))
-    m.confirm_yes = False
-    page_click(m, 'ne_manage_act')
-    expect(confirms(m) == ['Delete Playlist?'] and not cfg.get('delete_reqs')
-           and m.wtext.get(m.widgets['label_title']) == '1 Selected',
-           f'a refused single delete sends nothing ({confirms(m)})')
-    m.confirm_yes = True
-    page_click(m, 'ne_manage_act')
-    expect(confirms(m) == ['Delete Playlist?'], f'the single delete confirm reads Delete Playlist? ({confirms(m)})')
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the single delete request runs')
-    dels = cfg.get('delete_reqs') or []
-    expect(len(dels) == 1 and dels[0]['pid'] == '1' and dels[0]['url'].endswith('/api/playlist/delete/?pid=1')
-           and dels[0]['body'] == b'' and dels[0]['form'] == {},
-           f'delete posts /api/playlist/delete/?pid=1 with an empty body ({dels})')
-    page_tick(m)
-    expect('Playlist Deleted' in toasts(m) and vis(m, 'ne_manage_bar') == (0, 0)
-           and vis(m, 'btn_listplus') == (1, 1) and vis(m, 'btn_more') == (1, 1)
-           and m.wtext.get(m.widgets['label_title']) == 'Created Playlists',
-           f'single delete success toasts Playlist Deleted and exits Manage ({toasts(m)})')
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the list refreshes after deleting')
-    page_tick(m)
-    texts = paint_text(m)
-    expect('Created A' not in texts and 'Created B' in texts and 'Liked' in texts,
-           f'the refreshed list drops the deleted playlist ({texts})')
-
-    # plural delete: one request at a time in display order, success toast and exit; Favorites absent from payload
-    cfg = {}
-    m = open_list(cfg, 'Created Playlists')
-    set_view(m, 5)
-    enter_manage(m)
-    page_click(m, 'btn_selall')
-    m.confirm_yes = True
-    page_click(m, 'ne_manage_act')
-    expect(confirms(m) == ['Delete 2 playlists?'], f'plural delete confirm reads Delete 2 playlists? ({confirms(m)})')
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the first sequential delete runs')
-    expect([r['pid'] for r in cfg.get('delete_reqs', [])] == ['1'],
-           f'the first delete is in flight alone ({cfg.get("delete_reqs")})')
-    page_tick(m)
-    expect([r['pid'] for r in cfg.get('delete_reqs', [])] == ['1'],
-           'the second delete waits until the first result is handled')
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the second sequential delete runs')
-    expect([r['pid'] for r in cfg.get('delete_reqs', [])] == ['1', '2'],
-           f'sequential deletes follow display order and never include Favorites ({cfg.get("delete_reqs")})')
-    page_tick(m)
-    expect('Playlists Deleted' in toasts(m) and vis(m, 'ne_manage_bar') == (0, 0),
-           f'plural delete success toasts Playlists Deleted and exits Manage ({toasts(m)})')
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the list refreshes after the plural delete')
-    page_tick(m)
-    texts = paint_text(m)
-    expect('Created A' not in texts and 'Created B' not in texts and 'Liked' in texts,
-           f'both owned rows are gone and Favorites remains ({texts})')
-    expect(not cfg.get('order_reqs'), 'Manage sends no playlist-order request and draws no drag handles')
-
-    # partial delete failure: Try Again, stay in Manage, retain the failed row's mark, refresh keeps it
-    cfg = {'delete_fail_ids': ['1']}
-    m = open_list(cfg, 'Created Playlists')
-    set_view(m, 5)
-    enter_manage(m)
-    page_click(m, 'btn_selall')
-    m.confirm_yes = True
-    page_click(m, 'ne_manage_act')
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the first failing delete runs')
-    page_tick(m)
-    expect('Try Again' not in toasts(m), 'a batch failure is reported once at the end')
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the second delete still runs after the first failed')
-    page_tick(m)
-    expect('Try Again' in toasts(m) and vis(m, 'ne_manage_bar') == (1, 1)
-           and m.wtext.get(m.widgets['label_title']) == '1 Selected',
-           f'partial delete failure toasts Try Again and keeps the failed mark ({toasts(m)})')
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the list refreshes after partial failure')
-    page_tick(m)
-    texts = paint_text(m)
-    marks, _ = mark_blits(m)
-    expect('Created A' in texts and 'Created B' not in texts and len(marks) == 1
-           and m.wtext.get(m.widgets['label_title']) == '1 Selected',
-           f'after refresh only the failed row and its mark remain ({texts}, {len(marks)})')
-    page_click(m, 'btn_return')
-    expect(vis(m, 'ne_manage_bar') == (0, 0) and vis(m, 'btn_listplus') == (1, 1),
-           'leaving Manage after a partial failure restores the normal list')
-
-    # 5. Subscribed Manage: Uncollect pill, exact confirms, sequential unsubscribe, failure handling, no order request
-    cfg = {}
-    m = open_list(cfg, 'Subscribed Playlists')
-    set_view(m, 5)
-    enter_manage(m, created=False)
-    expect(vis(m, 'ne_manage_bar') == (1, 1) and m.wtext.get(m.widgets['ne_manage_act']) == 'Uncollect'
-           and m.props.get((m.widgets['ne_manage_act'], 'sensitive')) == 0
-           and vis(m, 'btn_listplus') == (0, 0) and vis(m, 'btn_more') == (0, 0)
-           and m.wtext.get(m.widgets['label_title']) == 'Select Items',
-           'Subscribed Manage shows the dim Uncollect pill and hides list-plus/...')
-    marks, _ = mark_blits(m)
-    texts, styles, _, _ = page_paint(m)
-    tx = 56 + SEL_COL
-    rows_t = [r for (_, r), st in zip(texts, styles) if st == 'label_row_title']
-    expect(len(marks) == 2 and len(rows_t) == 2 and all(r[0] == tx and r[2] == O['LIST_CHEV_X'] - 10 - tx for r in rows_t),
-           f'both subscribed rows are markable and draw no drag handles; text keeps its full width ({len(marks)}, {rows_t})')
-    page_tap(m, text_y(m, 'Sub A'))
-    m.confirm_yes = True
-    page_click(m, 'ne_manage_act')
-    expect(confirms(m) == ['Uncollect Playlist?'], f'single Uncollect confirm reads Uncollect Playlist? ({confirms(m)})')
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the unsubscribe request runs')
-    reqs = cfg.get('unsub_reqs') or []
-    expect(len(reqs) == 1 and reqs[0].get('id') == '10' and reqs[0].get('csrf_token') == 'csrf',
-           f'unsubscribe posts the id and csrf ({reqs})')
-    page_tick(m)
-    expect('Uncollected' in toasts(m) and vis(m, 'ne_manage_bar') == (0, 0)
-           and m.wtext.get(m.widgets['nemusic_title']) == 'Subscribed Playlists',
-           f'uncollect success toasts Uncollected and exits Manage ({toasts(m)})')
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the subscribed list refreshes')
-    page_tick(m)
-    texts = paint_text(m)
-    expect('Sub A' not in texts and 'Sub B' in texts, f'the uncollected playlist leaves the subscribed list ({texts})')
-    expect(not cfg.get('order_reqs'), 'Subscribed Manage sends no playlist-order request')
-
-    cfg = {}
-    m = open_list(cfg, 'Subscribed Playlists')
-    set_view(m, 5)
-    enter_manage(m, created=False)
-    page_click(m, 'btn_selall')
-    m.confirm_yes = True
-    page_click(m, 'ne_manage_act')
-    expect(confirms(m) == ['Uncollect 2 playlists?'], f'plural Uncollect confirm reads Uncollect 2 playlists? ({confirms(m)})')
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the first sequential unsubscribe runs')
-    expect([r.get('id') for r in cfg.get('unsub_reqs', [])] == ['10'],
-           f'the first unsubscribe is in flight alone ({cfg.get("unsub_reqs")})')
-    page_tick(m)
-    expect([r.get('id') for r in cfg.get('unsub_reqs', [])] == ['10'],
-           'the second unsubscribe waits for the first result')
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the second sequential unsubscribe runs')
-    expect([r.get('id') for r in cfg.get('unsub_reqs', [])] == ['10', '11'],
-           f'sequential unsubscribes follow display order ({cfg.get("unsub_reqs")})')
-    page_tick(m)
-    expect('Uncollected Playlists' in toasts(m) and vis(m, 'ne_manage_bar') == (0, 0),
-           f'plural uncollect success toasts Uncollected Playlists and exits Manage ({toasts(m)})')
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the subscribed list refreshes after plural uncollect')
-    page_tick(m)
-    texts = paint_text(m)
-    expect('Sub A' not in texts and 'Sub B' not in texts, f'both subscribed rows are gone ({texts})')
-    expect(not cfg.get('order_reqs'), 'Subscribed Manage never sends a playlist-order request')
-
-    cfg = {'unsub_fail_ids': ['10']}
-    m = open_list(cfg, 'Subscribed Playlists')
-    set_view(m, 5)
-    enter_manage(m, created=False)
-    page_click(m, 'btn_selall')
-    m.confirm_yes = True
-    page_click(m, 'ne_manage_act')
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the first failing unsubscribe runs')
-    page_tick(m)
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the second unsubscribe still runs')
-    page_tick(m)
-    expect('Try Again' in toasts(m) and vis(m, 'ne_manage_bar') == (1, 1)
-           and m.wtext.get(m.widgets['label_title']) == '1 Selected',
-           f'partial unsubscribe failure toasts Try Again and keeps the failed mark ({toasts(m)})')
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the subscribed list refreshes after failure')
-    page_tick(m)
-    texts = paint_text(m)
-    marks, _ = mark_blits(m)
-    expect('Sub A' in texts and 'Sub B' not in texts and len(marks) == 1,
-           f'after refresh the failed subscribed row stays marked ({texts}, {len(marks)})')
-    page_click(m, 'btn_return')
-
-    # 6. guards refuse create/delete/unsubscribe with mapped toast and no requests; duplicate clicks are ignored
-    for label, arm, want in (('Wi-Fi', lambda x: setattr(x, 'wifi', -1), 'No Wi-Fi'),
-                             ('kill switch', lambda x: x.present.add('/mnt/mmc/m1plus-off'), 'Try Again')):
-        # create
-        cfg = {}
-        m = open_list(cfg, 'Created Playlists')
-        trap_kb(m); page_click(m, 'btn_listplus'); page_click(m, 'vs_item8'); kb = last_kb(m)
-        m.call(kb[4], a0=m.cstr('Guarded'), count=80_000_000)
-        arm(m); m.site.reqs.clear()
-        page_click(m, 'vs_item0')
-        expect(not m.site.reqs and not cfg.get('create_reqs') and want in toasts(m)
-               and vis(m, 'vs_card') == (0, 0),
-               f'{label} guard refuses create with {want!r} and no request ({toasts(m)})')
-        # delete
-        cfg = {}
-        m = open_list(cfg, 'Created Playlists')
-        set_view(m, 5); enter_manage(m); page_tap(m, text_y(m, 'Created A'))
-        arm(m); m.site.reqs.clear(); m.confirm_yes = True
-        page_click(m, 'ne_manage_act')
-        expect(not m.site.reqs and not cfg.get('delete_reqs') and want in toasts(m)
-               and vis(m, 'ne_manage_bar') == (1, 1),
-               f'{label} guard refuses delete with {want!r}, no request, keep state ({toasts(m)})')
-        # unsubscribe
-        cfg = {}
-        m = open_list(cfg, 'Subscribed Playlists')
-        set_view(m, 5); enter_manage(m, created=False); page_tap(m, text_y(m, 'Sub A'))
-        arm(m); m.site.reqs.clear(); m.confirm_yes = True
-        page_click(m, 'ne_manage_act')
-        expect(not m.site.reqs and not cfg.get('unsub_reqs') and want in toasts(m)
-               and vis(m, 'ne_manage_bar') == (1, 1),
-               f'{label} guard refuses unsubscribe with {want!r}, no request, keep state ({toasts(m)})')
-
-    # duplicate create click and duplicate Manage pill click are ignored while the write is pending
-    cfg = {}
-    m = open_list(cfg, 'Created Playlists')
-    trap_kb(m); page_click(m, 'btn_listplus'); page_click(m, 'vs_item8'); kb = last_kb(m)
-    m.call(kb[4], a0=m.cstr('Once'), count=80_000_000)
-    page_click(m, 'vs_item0')
-    page_click(m, 'vs_item0')
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the create request runs')
-    page_tick(m)
-    expect(len(cfg.get('create_reqs', [])) == 1, 'a duplicate privacy click while pending is ignored')
-
-    cfg = {}
-    m = open_list(cfg, 'Created Playlists')
-    set_view(m, 5); enter_manage(m); page_click(m, 'btn_selall')
-    m.confirm_yes = True
-    page_click(m, 'ne_manage_act')
-    page_click(m, 'ne_manage_act')
-    expect(not cfg.get('delete_reqs') and not any(c[0] == 'confirm' for c in m.calls),
-           'a duplicate Manage pill click while a delete batch is pending is ignored')
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the first delete runs once')
-    page_tick(m)
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the second delete runs')
-    page_tick(m)
-    expect(len(cfg.get('delete_reqs', [])) == 2, 'the pending delete batch sends each marked id exactly once')
-
-    # a pending create that gets no result within 15 s times out with Try Again and is not retried
-    cfg = {}
-    m = open_list(cfg, 'Created Playlists')
-    trap_kb(m); page_click(m, 'btn_listplus'); page_click(m, 'vs_item8'); kb = last_kb(m)
-    m.call(kb[4], a0=m.cstr('Timeout'), count=80_000_000)
-    page_click(m, 'vs_item0')
-    m.clock += 15001
-    page_tick(m)
-    expect('Try Again' in toasts(m) and not cfg.get('create_reqs')
-           and m.call(PSYMS['ne_api_step'], count=200_000_000) == 0,
-           f'a pending create times out with Try Again and sends no request ({toasts(m)})')
-
-    # kill switch interruption during an in-flight create drops the result with Try Again and never retries
-    cfg = {}
-    m = open_list(cfg, 'Created Playlists')
-    trap_kb(m); page_click(m, 'btn_listplus'); page_click(m, 'vs_item8'); kb = last_kb(m)
-    m.call(kb[4], a0=m.cstr('Interrupted'), count=80_000_000)
-    page_click(m, 'vs_item0')
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the create request runs before the kill switch')
-    m.present.add('/mnt/mmc/m1plus-off')
-    page_tick(m)
-    expect('Try Again' in toasts(m) and len(cfg.get('create_reqs', [])) == 1 and not cfg.get('detail_reqs')
-           and m.wtext.get(m.widgets['label_title']) == 'Created Playlists'
-           and vis(m, 'btn_listplus') == (1, 1) and vis(m, 'btn_more') == (1, 1)
-           and m.props.get((m.widgets['btn_more'], 'style:normal:icon')) == 'pod_nav_moremid'
-           and m.props.get((m.widgets['label_title'], 'w')) == CFX - NAVT,
-           f'an in-flight create interrupted by the kill switch toasts Try Again, drops the result and restores list-plus/... nav geometry ({toasts(m)})')
-    m.present.discard('/mnt/mmc/m1plus-off')
-    page_tick(m)
-    expect(len(cfg.get('create_reqs', [])) == 1 and not cfg.get('detail_reqs'),
-           'the dropped create result is not retried after the kill switch clears')
-
-    # kill switch interruption during an in-flight Manage delete keeps Manage and Try Again
-    cfg = {}
-    m = open_list(cfg, 'Created Playlists')
-    set_view(m, 5); enter_manage(m); page_tap(m, text_y(m, 'Created A'))
-    m.confirm_yes = True
-    page_click(m, 'ne_manage_act')
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the delete request runs before the kill switch')
-    m.present.add('/mnt/mmc/m1plus-off')
-    page_tick(m)
-    expect('Try Again' in toasts(m) and len(cfg.get('delete_reqs', [])) == 1 and vis(m, 'ne_manage_bar') == (1, 1)
-           and m.wtext.get(m.widgets['label_title']) == '1 Selected',
-           f'an in-flight Manage delete interrupted by the kill switch keeps the failed mark ({toasts(m)})')
-    m.present.discard('/mnt/mmc/m1plus-off')
-
-    # Manage timeout fails the batch with Try Again, keeps the failed mark and sends no retry
-    cfg = {}
-    m = open_list(cfg, 'Subscribed Playlists')
-    set_view(m, 5); enter_manage(m, created=False); page_tap(m, text_y(m, 'Sub A'))
-    m.confirm_yes = True
-    page_click(m, 'ne_manage_act')
-    m.clock += 15001
-    page_tick(m)
-    expect('Try Again' in toasts(m) and not cfg.get('unsub_reqs') and vis(m, 'ne_manage_bar') == (1, 1)
-           and m.wtext.get(m.widgets['label_title']) == '1 Selected',
-           f'a Manage write timeout toasts Try Again and keeps the failed mark ({toasts(m)})')
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the Manage list refresh runs after the timeout')
-    page_tick(m)
-    expect(not cfg.get('unsub_reqs') and m.wtext.get(m.widgets['label_title']) == '1 Selected',
-           'a timed-out Manage write is not retried and keeps its mark after refresh')
-
-    # delete success followed by refresh failure keeps the accepted removal and never resends delete
-    cfg = {}
-    m = open_list(cfg, 'Created Playlists')
-    set_view(m, 5); enter_manage(m); page_tap(m, text_y(m, 'Created A'))
-    m.confirm_yes = True
-    page_click(m, 'ne_manage_act')
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the delete request runs')
-    page_tick(m)
-    cfg['list_fail'] = True
-    expect('Playlist Deleted' in toasts(m) and m.call(PSYMS['ne_api_step'], count=200_000_000) == 1,
-           'delete succeeds and starts the list refresh')
-    page_tick(m)
-    texts = paint_text(m)
-    expect(len(cfg.get('delete_reqs', [])) == 1 and 'Created A' not in texts and 'Created B' in texts
-           and vis(m, 'ne_manage_bar') == (0, 0),
-           f'a failed refresh after delete keeps the accepted removal and never resends delete ({texts})')
-
-    # unsubscribe success followed by refresh failure keeps the accepted removal and never resends unsubscribe
-    cfg = {}
-    m = open_list(cfg, 'Subscribed Playlists')
-    set_view(m, 5); enter_manage(m, created=False); page_tap(m, text_y(m, 'Sub A'))
-    m.confirm_yes = True
-    page_click(m, 'ne_manage_act')
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the unsubscribe request runs')
-    page_tick(m)
-    cfg['list_fail'] = True
-    expect('Uncollected' in toasts(m) and m.call(PSYMS['ne_api_step'], count=200_000_000) == 1,
-           'unsubscribe succeeds and starts the list refresh')
-    page_tick(m)
-    texts = paint_text(m)
-    expect(len(cfg.get('unsub_reqs', [])) == 1 and 'Sub A' not in texts and 'Sub B' in texts
-           and vis(m, 'ne_manage_bar') == (0, 0),
-           f'a failed refresh after unsubscribe keeps the accepted removal and never resends unsubscribe ({texts})')
-
-    # closing the page drops a queued create result as stale
-    cfg = {}
-    m = open_list(cfg, 'Created Playlists')
-    trap_kb(m); page_click(m, 'btn_listplus'); page_click(m, 'vs_item8'); kb = last_kb(m)
-    m.call(kb[4], a0=m.cstr('Stale'), count=80_000_000)
-    page_click(m, 'vs_item0')
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the create request runs before close')
-    d = m.bound[(m.window, O['EVT_DESTROY'])]
-    m.call(d[0], a0=d[1], a1=0, count=10_000_000)
-    expect(m.call(PSYMS['nemusic_active'], count=200_000) == 0, 'closing in a pending write destroys the page')
-    m.site = ApiSite(m, [make_route(cfg)]); m.curl_site = m.site
-    expect(page_open(m) == 0 and m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the page reopens after close')
-    page_tick(m); _drain_likes(m)
-    expect(not cfg.get('detail_reqs') and len(cfg.get('create_reqs', [])) == 1
-           and 'Recommendations' in paint_text(m),
-           'the closed page\'s create result is dropped: no detail page, one create request')
-
-    # after create success but refresh failure, stay on the new page with an error and never resend the create
-    cfg = {'detail_fail_new': True}
-    m = open_list(cfg, 'Created Playlists')
-    trap_kb(m); page_click(m, 'btn_listplus'); page_click(m, 'vs_item8'); kb = last_kb(m)
-    m.call(kb[4], a0=m.cstr('Road'), count=80_000_000)
-    page_click(m, 'vs_item1')
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the create request runs')
-    page_tick(m)
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the new playlist detail request runs')
-    page_tick(m)
-    expect(m.wtext.get(m.widgets['nemusic_title']) == 'Road'
-           and m.wtext.get(m.widgets['label_status']) == "Can't connect"
-           and len(cfg.get('create_reqs', [])) == 1,
-           'create success opens the new page; a failed detail refresh shows the error without resending create')
-    page_tick(m)
-    expect(len(cfg.get('create_reqs', [])) == 1, 'waiting on the failed new page never sends a second create')
-    cfg['list_fail'] = True
-    page_click(m, 'btn_return')
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'returning tries to refresh the Created list')
-    page_tick(m)
-    expect(len(cfg.get('create_reqs', [])) == 1 and m.wtext.get(m.widgets['label_status']) == "Can't connect",
-           'a failed list refresh after create also keeps the accepted state and one create request')
-
-
-def playlist_sort_tests(ctx):
-    """Playlist list/track drag reordering and the Change Song Sort page (patch/nepage.c, patch/lift.c): handles/gating, optimistic order, full-order jobs, readback confirmation, rollback and client-side sorts."""
-    expect = ctx.expect
-    ROW = O['LIST_ROW_H']
-    TOP_MENU = 60
-    TOP_TRACKS = O['SG_TOP']
-    HX, HPX = O['SG_HANDLE_CX'], O['SG_HANDLE_PX']
-    MARK, SEL_COL = O['SG_MARK'], O['SG_SEL_COL']
-    FORBIDDEN = ('createPlayListItem', 'deletePlaylist', 'batch_delete_file', 'batch_add_file',
-                 'deleteMusicFromPlaylist', 'toolsUpdateDbTable', 'toolsInsertDbTable', 'so_remove_ids',
-                 'so_reorder_rows', 'stock_playlist_export', 'stock_playlist_import', 'loadLocalClassList',
-                 'songs_open_playlist', 'playlist_page', 'pl_create', 'pl_delete', 'picker_add', 'picker_open',
-                 'pins_pin_song', 'plm_updated')
-    SORT_ROWS = ('Manual Sort', 'Added Newest First', 'Added Oldest First', 'By Song Title', 'By Album',
-                 'By Artist', 'Keep Unavailable Songs Last')
-
-    def pl(i, name, owned=True, special=0):
-        return {'id': i, 'name': name, 'userId': 42 if owned else 7, 'subscribed': not owned,
-                'specialType': special, 'trackCount': 2, 'picUrl': f'https://p1.music.126.net/pt{i}'}
-
-    NO_AT = object()
-
-    def song(i, title=None, album=None, artist=None, at=NO_AT, unavail=False):
-        d = {'id': 7000 + i, 'name': f'Song {i}' if title is None else title,
-             'ar': [{'name': f'Artist {i}' if artist is None else artist}],
-             'al': {'name': f'Album {i}' if album is None else album, 'picUrl': f'https://p1.music.126.net/ps{i}'},
-             'dt': 1000, 'fee': 0}
-        if at is not NO_AT:
-            d['_at'] = at
-        if unavail:
-            d['_unavail'] = True
-        return d
-
-    def mk_detail(cfg, pid, name='List', songs=None, owner=True, subscribed=False, complete=True, track_count=None):
-        cfg.setdefault('details', {})[str(pid)] = {
-            'name': name, 'songs': list(songs or []), 'owner': owner, 'subscribed': subscribed,
-            'complete': complete, 'track_count': track_count}
-
-    def make_route(cfg):
-        base = _page_route({})
-
-        def ans(req):
-            url, form = req['url'], form_dict(req)
-            q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
-            if url.endswith('/api/song/enhance/player/url/v1'):
-                return _url_answer(_url_ids(req))
-            if url.endswith('/api/song/like/get'):
-                return _body({'code': 200, 'ids': cfg.get('likes', [])})
-            if url.endswith('/api/user/playlist'):
-                off = int(form.get('offset', '0'))
-                cfg.setdefault('list_calls', []).append({'off': off, 'form': form})
-                if cfg.get('list_fail') or off in cfg.get('list_fail_offsets', []):
-                    return {'rc': 0, 'code': 500, 'body': b''}
-                pages = cfg.get('list_pages') or {}
-                if off in pages:
-                    rows, more = pages[off]
-                    return _body({'code': 200, 'playlist': list(rows), 'more': more, 'hasMore': more})
-                rows = list(cfg.get('created', [])) + list(cfg.get('subscribed', []))
-                more = bool(cfg.get('list_more', False))
-                return _body({'code': 200, 'playlist': rows, 'more': more, 'hasMore': more})
-            if url.endswith('/api/personalized/playlist'):
-                return _body({'code': 200, 'result': list(cfg.get('rec', []))})
-            if url.endswith('/api/v6/playlist/detail'):
-                pid = str(form.get('id', ''))
-                cfg.setdefault('detail_reqs', []).append(pid)
-                if cfg.get('detail_fail') or (cfg.get('detail_fail_after_order') and cfg.get('ordered')):
-                    return {'rc': 0, 'code': 500, 'body': b''}
-                d = cfg.get('details', {}).get(pid)
-                if not d:
-                    return _body({'code': 200, 'playlist': {'trackCount': 0, 'trackIds': [], 'tracks': []}})
-                songs = d['songs']
-                tc = d['track_count'] if d.get('track_count') is not None else len(songs)
-                playlist = {'name': d.get('name', 'List'), 'description': '', 'tags': [], 'privacy': 0,
-                            'creator': {'userId': 42 if d.get('owner', True) else 7},
-                            'subscribed': bool(d.get('subscribed', False)), 'trackCount': tc,
-                            'tracks': songs,
-                            'privileges': [{'id': s['id'], 'st': -200 if s.get('_unavail') else 0} for s in songs]}
-                if d.get('complete', True):
-                    tids = []
-                    for idx, s in enumerate(songs):
-                        t = {'id': s['id']}
-                        at = s.get('_at', 1700000000000 + idx * 1000)
-                        if at is not None:
-                            t['at'] = at
-                        tids.append(t)
-                    playlist['trackIds'] = tids
-                return _body({'code': 200, 'playlist': playlist})
-            if url.endswith('/api/playlist/order/update'):
-                cfg.setdefault('order_reqs', []).append(form)
-                if cfg.get('order_fail'):
-                    return {'rc': 0, 'code': 500, 'body': b''}
-                return _body({'code': cfg.get('order_code', 200)})
-            if url.endswith('/api/playlist/manipulate/tracks'):
-                pid = str(form.get('pid', ''))
-                op = form.get('op')
-                cfg.setdefault('track_reqs', []).append({'pid': pid, 'op': op, 'form': form})
-                mode = cfg.get('track_order_mode', 'ok') if op == 'update' else 'ok'
-                if mode == 'fail' or cfg.get('edit_fail'):
-                    return {'rc': 0, 'code': 500, 'body': b''}
-                if op == 'update':
-                    d = cfg.get('details', {}).get(pid)
-                    if d and mode != 'mismatch':
-                        ids = [str(x) for x in json.loads(form.get('trackIds', '[]'))]
-                        byid = {str(s['id']): s for s in d['songs']}
-                        new = [byid[x] for x in ids if x in byid]
-                        if len(new) == len(d['songs']) and len(set(ids)) == len(ids):
-                            d['songs'] = new
-                    cfg['ordered'] = True
-                    if mode in ('514', '518'):
-                        return _body({'code': int(mode)})
-                    return _body({'code': 200})
-                ids = [str(x) for x in json.loads(form.get('trackIds', '[]'))]
-                d = cfg.get('details', {}).get(pid)
-                if d:
-                    if op == 'del':
-                        drop = set(ids)
-                        d['songs'] = [s for s in d['songs'] if str(s['id']) not in drop]
-                    elif op == 'add':
-                        d['songs'] = [s for s in d['songs'] if str(s['id']) not in ids]
-                return _body({'code': 200})
-            if '/api/playlist/delete/' in url:
-                cfg.setdefault('delete_reqs', []).append({'url': url, 'pid': (q.get('pid') or [''])[0], 'form': form})
-                if cfg.get('delete_fail'):
-                    return {'rc': 0, 'code': 500, 'body': b''}
-                return _body({'code': 200})
-            return base(req)
-        return ans
-
-    def open_page(cfg):
-        m = page_m([make_route(cfg)], logged=True)
-        m.strings['msg_newplaylists'] = 'Enter a playlist name'
-        m.images['unselect'] = (MARK, MARK, struct.pack('<I', 0xff111111) * MARK * MARK)
-        m.images['selected'] = (MARK, MARK, struct.pack('<I', 0xff2222ee) * MARK * MARK)
-        for n in ('pod_ic_vsedit', 'pod_ic_vseditinfo', 'pod_ic_vstrash', 'pod_ic_playlists', 'pod_ic_vssettings',
-                  'pod_ic_vssort', 'pod_ic_vsselect', 'pod_ic_vsadd', 'pod_ic_vscollect'):
-            m.images[n] = (24, 24, bytes((0xee, 0xee, 0xee, 255)) * (24 * 24))
-        assert page_open(m) == 0
-        expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the account request runs')
-        page_tick(m)
-        _drain_likes(m)
-        return m
-
-    def step(m, want=1):
-        r = m.call(PSYMS['ne_api_step'], count=200_000_000)
-        if want is not None:
-            expect(r == want, f'the worker step returns {want} ({r})')
-        return r
-
-    def to_list(m):
-        if not vis(m, 'vs_card')[0]: page_click(m, 'btn_more')
-        if m.props.get((m.widgets['vs_tick5'], 'visible'), 0) != 1: page_click(m, 'vs_item5')
-        page_click(m, 'vs_scrim')
-
-    def open_list(cfg, which='Created Playlists', list_view=True):
-        m = open_page(cfg)
-        if which == 'Recommended Playlists':
-            page_tap(m, text_y(m, 'Recommendations'))
-            page_tap(m, text_y(m, which))
-        else:
-            page_tap(m, text_y(m, 'My Music'))
-            page_tap(m, text_y(m, which))
-        step(m)
-        page_tick(m)
-        if list_view: to_list(m)
-        return m
-
-    def open_detail(cfg, which='Created Playlists', row='Owned One', list_view=True):
-        m = open_list(cfg, which, list_view)
-        page_tap(m, text_y(m, row))
-        step(m, want=1)
-        page_tick(m)
-        return m
-
-    def open_card(m):
-        if not vis(m, 'vs_card')[0]: page_click(m, 'btn_more')
-
-    def close_card(m):
-        if vis(m, 'vs_card')[0]: page_click(m, 'btn_more')
-
-    def slot(m, i):
-        return (vis(m, f'vs_item{i}')[0], m.wtext.get(m.widgets[f'vs_label{i}']),
-                m.props.get((m.widgets[f'vs_glyph{i}'], 'image')))
-
-    def enter_manage(m, created=True):
-        if not vis(m, 'vs_card')[0]: page_click(m, 'btn_listplus')
-        page_click(m, 'vs_item9' if created else 'vs_item8')
-
-    def row_y(top, i):
-        return top + i * ROW + ROW // 2
-
-    def ptr(m, name, x, y, off=0):
-        m.setword(m.sv + O['SC_YOFF'], off & 0xffffffff)
-        m.setword(m.view + 4, (-off) & 0xffffffff)
-        e = m.alloc(0x30); m.u.mem_write(e, bytes(0x30))
-        m.setword(e, {'EVT_POINTER_DOWN': 0xff, 'EVT_POINTER_MOVE': 0x101, 'EVT_POINTER_UP': 0x103,
-                      'EVT_POINTER_ABORT': 0x107}[name])
-        m.setword(e + 8, 1000); m.setword(e + 0x18, x); m.setword(e + 0x1c, y)
-        fn, ctx = m.bound[(m.view, O[name])]
-        m.call(fn, a0=ctx, a1=e, count=80_000_000)
-
-    def drag(m, y0, y1, off=0, x=HX):
-        ptr(m, 'EVT_POINTER_DOWN', x, y0, off)
-        ptr(m, 'EVT_POINTER_UP', x, y1, off)
-
-    def paint_scrolled(m, offs=(0, 200, 400)):
-        sv0 = m.word(m.sv + O['SC_YOFF']); vy0 = m.word(m.view + 4)
-        got = {}
-        for off in offs:
-            texts, styles, _, _ = page_paint(m, off)
-            for (t, rc), st in zip(texts, styles):
-                got[rc[1] + off] = (st, t)
-        m.setword(m.sv + O['SC_YOFF'], sv0)
-        m.setword(m.view + 4, vy0)
-        return got
-
-    def handles(m):
-        sv0 = m.word(m.sv + O['SC_YOFF']); vy0 = m.word(m.view + 4)
-        got = set()
-        for off in (0, 200, 400):
-            _, _, blits, _ = page_paint(m, off)
-            for b in blits:
-                if b[2][2:] == (HPX, HPX) and b[2][0] == HX - HPX // 2:
-                    got.add((b[2][0], b[2][1] + off))
-        m.setword(m.sv + O['SC_YOFF'], sv0)
-        m.setword(m.view + 4, vy0)
-        return sorted(got)
-
-    def order_of(m, names, off=0):
-        got = [(y, t) for y, (st, t) in paint_scrolled(m).items() if st == 'label_row_title' and t in names]
-        return [t for _, t in sorted(got)]
-
-    def title_rect(m, title):
-        texts, styles, _, _ = page_paint(m)
-        return next(rc for (t, rc), st in zip(texts, styles) if st == 'label_row_title' and t == title)
-
-    def sort_titles(m):
-        return [t for _, (st, t) in sorted(paint_scrolled(m).items()) if st == 'label_row_title' and t]
-
-    def confirms(m):
-        return [c[1] for c in m.calls if c[0] == 'confirm']
-
-    def no_local(m, label):
-        expect(not [c for c in m.calls if c[0] in FORBIDDEN
-                    or any(c[0].startswith(p) for p in ('sg_', 'so_remove', 'so_reorder', 'picker_', 'pins_', 'plm_', 'pl_'))]
-               and not any(any(x in p for x in ('database.db', 'playlists-meta', 'playlists-sort', 'plorder', 'playlist-covers'))
-                           for p in m.fs),
-               f'{label}: never calls local playlist/DB/page functions or writes local sort/playlist files')
-
-    def mark_fill_y(m, off=0):
-        _, _, _, fills = page_paint(m, off)
-        return sorted({f[2] for f in fills if f[0] == O['LIST_SEL_FILL']})
-
-    # 1. Detail card Sort action and the Change Song Sort page rows; non-owned/liked expose no Sort
-    cfg = {}
-    cfg['created'] = [pl(1, 'Owned One'), pl(9, 'Liked', special=5)]
-    cfg['subscribed'] = [pl(30, 'Sub One', owned=False)]
-    cfg['rec'] = [pl(20, 'Rec Non', owned=False)]
-    mk_detail(cfg, 1, 'Owned One', songs=[song(1), song(2), song(3)])
-    mk_detail(cfg, 9, 'Liked', songs=[song(1), song(2)])
-    mk_detail(cfg, 30, 'Sub One', songs=[song(1), song(2)], owner=False, subscribed=True)
-    mk_detail(cfg, 20, 'Rec Non', songs=[song(1), song(2)], owner=False)
-    m = open_detail(cfg, row='Owned One')
-    open_card(m)
-    expect(slot(m, 6) == (1, 'Select', 'pod_ic_vsselect')
-           and slot(m, 7) == (1, 'Edit', 'pod_ic_vsedit')
-           and slot(m, 8) == (1, 'Edit Info', 'pod_ic_vseditinfo')
-           and slot(m, 9) == (1, 'Sort', 'pod_ic_vssort'),
-           f'an owned detail card offers Select, Edit, Edit Info and Sort ({[slot(m, i) for i in range(6, 10)]})')
-    page_click(m, 'vs_item9')
-    expect(vis(m, 'vs_card') == (0, 0) and m.wtext.get(m.widgets['nemusic_title']) == 'Change Song Sort'
-           and m.wtext.get(m.widgets['label_title']) == 'Owned One' and vis(m, 'btn_more') == (0, 0)
-           and sort_titles(m) == list(SORT_ROWS),
-           f'the Sort card action opens Change Song Sort with the seven exact rows ({sort_titles(m)})')
-    page_click(m, 'btn_return')
-    expect(m.wtext.get(m.widgets['nemusic_title']) == 'Owned One' and 'Song 1' in paint_text(m),
-           'Back from Sort returns to the playlist detail')
-    page_click(m, 'btn_return')
-    page_tap(m, text_y(m, 'Liked')); step(m); page_tick(m)
-    open_card(m)
-    liked_labels = [m.wtext.get(m.widgets[f'vs_label{i}']) for i in range(6, 10) if vis(m, f'vs_item{i}')[0] == 1]
-    expect(vis(m, 'vs_item9') == (0, 0) and 'Sort' not in liked_labels,
-           f'a liked/Favorites detail card exposes no Sort ({liked_labels})')
-    close_card(m)
-    m = open_detail(cfg, which='Recommended Playlists', row='Rec Non')
-    open_card(m)
-    non_labels = [m.wtext.get(m.widgets[f'vs_label{i}']) for i in range(6, 10) if vis(m, f'vs_item{i}')[0] == 1]
-    expect(vis(m, 'vs_item9') == (0, 0) and 'Sort' not in non_labels,
-           f'a non-owned detail card exposes no Sort ({non_labels})')
-    close_card(m)
-    m = open_detail(cfg, which='Subscribed Playlists', row='Sub One')
-    open_card(m)
-    expect(vis(m, 'vs_item9') == (0, 0), 'a subscribed detail card exposes no Sort')
-    no_local(m, 'card Sort gating')
-
-    # 2. Created Manage drag: handles only on owned non-liked rows in list/Default with the complete list; full order job,
-    #    optimistic move and marks; pending blocks repeats/delete; success keeps order; failure rolls back with the local toast
-    cfg = {}
-    cfg['created'] = [pl(9, 'Liked', special=5), pl(1, 'Created A'), pl(2, 'Created B'), pl(3, 'Created C')]
-    m = open_list(cfg, 'Created Playlists')
-    enter_manage(m)
-    hs = handles(m)
-    want_y = [TOP_MENU + i * ROW + (ROW - 1 - HPX) // 2 for i in (1, 2, 3)]
-    expect([y for _, y in hs] == want_y and len(hs) == 3,
-           f'Created Manage draws handles on the three owned non-liked rows only, centred at x {HX} ({hs})')
-    tx = 56 + SEL_COL
-    expect(title_rect(m, 'Created A')[2] == O['SG_HANDLE_X'] - tx,
-           f'the handle rows keep text room ending at x {O["SG_HANDLE_X"]} ({title_rect(m, "Created A")})')
-    page_tap(m, row_y(TOP_MENU, 1))
-    expect(m.wtext.get(m.widgets['label_title']) == '1 Selected', 'Created A is marked before the drag')
-    drag(m, row_y(TOP_MENU, 1), row_y(TOP_MENU, 2))
-    expect(order_of(m, ('Created A', 'Created B', 'Created C')) == ['Created B', 'Created A', 'Created C'],
-           f'the drop updates the page order optimistically ({order_of(m, ("Created A", "Created B", "Created C"))})')
-    expect(mark_fill_y(m) == [TOP_MENU + 2 * ROW],
-           f'the mark follows the moved row to its new slot ({mark_fill_y(m)})')
-    # a repeat drag and Delete are ignored while the list order request is pending
-    drag(m, row_y(TOP_MENU, 1), row_y(TOP_MENU, 3))
-    m.confirm_yes = True
-    base_c = len(confirms(m))
-    page_click(m, 'ne_manage_act')
-    expect(len(confirms(m)) == base_c and not cfg.get('delete_reqs'),
-           'a pending list order blocks a second drag, mark changes and Delete')
-    expect(step(m) == 1, 'the playlist order job runs')
-    req = (cfg.get('order_reqs') or [{}])[-1]
-    expect(req.get('ids') == '[2,1,3]' and req.get('csrf_token') == 'csrf',
-           f'Created drag posts the full non-liked created numeric id order without Favorites ({req})')
-    page_tick(m)
-    expect(len(cfg.get('order_reqs', [])) == 1 and order_of(m, ('Created A', 'Created B', 'Created C'))
-           == ['Created B', 'Created A', 'Created C'] and vis(m, 'ne_manage_bar') == (1, 1),
-           'order success keeps the new page-memory order and stays in Manage without a resend')
-    # the mark is still on Created A (now row 2): Delete targets id 1
-    page_click(m, 'ne_manage_act')
-    expect(confirms(m)[-1] == 'Delete Playlist?', 'the marked row still confirms Delete Playlist? after the drag')
-    expect(step(m) == 1, 'the delete of the moved/marked row runs')
-    expect((cfg.get('delete_reqs') or [{}])[-1].get('pid') == '1',
-           f'the mark followed Created A so Delete sends id 1 ({cfg.get("delete_reqs")})')
-    no_local(m, 'Manage drag success')
-
-    cfg = {}
-    cfg['created'] = [pl(9, 'Liked', special=5), pl(1, 'Created A'), pl(2, 'Created B'), pl(3, 'Created C')]
-    cfg['order_fail'] = True
-    m = open_list(cfg, 'Created Playlists')
-    enter_manage(m)
-    page_tap(m, row_y(TOP_MENU, 1))
-    drag(m, row_y(TOP_MENU, 1), row_y(TOP_MENU, 2))
-    expect(step(m) == 1, 'the failing order job runs')
-    page_tick(m)
-    expect('Can\'t reorder playlist' in toasts(m)
-           and order_of(m, ('Created A', 'Created B', 'Created C')) == ['Created A', 'Created B', 'Created C']
-           and mark_fill_y(m) == [TOP_MENU + 1 * ROW] and len(cfg.get('order_reqs', [])) == 1,
-           f'a failed list order restores the old order/marks and toasts Can\'t reorder playlist ({toasts(m)}, {order_of(m, ("Created A", "Created B", "Created C"))})')
-    expect(step(m, want=0) == 0, 'a failed list order is never resent')
-    no_local(m, 'Manage drag failure')
-
-    # Grid and Subscribed Manage never draw handles or send a list order
-    m = open_list({}, 'Created Playlists', list_view=False)
-    enter_manage(m)
-    expect(not handles(m), 'Grid Manage draws no drag handles')
-    page_click(m, 'btn_return')
-    cfg = {}
-    cfg['subscribed'] = [pl(10, 'Sub A', owned=False), pl(11, 'Sub B', owned=False)]
-    m = open_list(cfg, 'Subscribed Playlists')
-    enter_manage(m, created=False)
-    expect(not handles(m), 'Subscribed Manage draws no drag handles')
-    drag(m, row_y(TOP_MENU, 0), row_y(TOP_MENU, 1))
-    expect(not cfg.get('order_reqs'), 'Subscribed Manage never sends a playlist order')
-
-    # non-Default sort: no handles while sorted; entering Manage resets the sort to Default and unlocks handles
-    cfg = {}
-    cfg['created'] = [pl(9, 'Liked', special=5), pl(2, 'Zulu'), pl(1, 'Alpha')]
-    m = open_list(cfg, 'Created Playlists')
-    if not vis(m, 'vs_card')[0]: page_click(m, 'btn_more')
-    page_click(m, 'vs_item1')
-    expect(order_of(m, ('Zulu', 'Alpha')) == ['Alpha', 'Zulu'] and not handles(m),
-           f'a non-Default sorted Created list draws no drag handles ({order_of(m, ("Zulu", "Alpha"))})')
-    enter_manage(m)
-    expect(order_of(m, ('Zulu', 'Alpha')) == ['Zulu', 'Alpha'] and len(handles(m)) == 2,
-           'entering Manage resets a non-Default sort to Default and unlocks handles')
-
-    # paging in Manage: remaining pages load sequentially; no handles while incomplete; full order payload after completion
-    cfg = {}
-    cfg['list_pages'] = {0: ([pl(i, f'P {i}') for i in range(1, 51)], True),
-                         50: ([pl(51, 'P 51')], False)}
-    m = open_list(cfg, 'Created Playlists')
-    enter_manage(m)
-    expect(not handles(m) and [c['off'] for c in cfg.get('list_calls', [])] == [0],
-           'entering Manage with more pages hides handles and starts the remaining page')
-    expect(step(m) == 1, 'the remaining page request runs')
-    page_tick(m)
-    expect([c['off'] for c in cfg.get('list_calls', [])] == [0, 50] and len(handles(m)) >= 2,
-           f'the appended remaining page unlocks handles for the complete list ({len(handles(m))}, {cfg.get("list_calls")})')
-    drag(m, row_y(TOP_MENU, 0), row_y(TOP_MENU, 1))
-    expect(step(m) == 1, 'the full 51-row order job runs')
-    ids = json.loads((cfg.get('order_reqs') or [{}])[-1].get('ids', '[]'))
-    expect(ids == [2, 1] + list(range(3, 52)), f'the order payload lists all 51 non-liked playlists in the new order ({ids[:6]})')
-    page_tick(m)
-    no_local(m, 'Manage paging drag')
-
-    # entering Manage while the initial list load is still running auto-pages once the rows arrive
-    cfg = {}
-    cfg['list_pages'] = {0: ([pl(i, f'P {i}') for i in range(1, 51)], True),
-                         50: ([pl(51, 'P 51')], False)}
-    m = open_page(cfg)
-    page_tap(m, text_y(m, 'My Music'))
-    page_tap(m, text_y(m, 'Created Playlists'))
-    page_click(m, 'btn_more'); page_click(m, 'vs_item5'); page_click(m, 'vs_scrim')   # (list view for handles)
-    enter_manage(m)
-    expect(vis(m, 'ne_manage_bar') == (1, 1) and not handles(m),
-           'Manage can enter while the initial Created list page is still loading')
-    expect(step(m) == 1, 'the initial Created list page request runs')
-    page_tick(m)
-    expect([c['off'] for c in cfg.get('list_calls', [])] == [0] and not handles(m)
-           and vis(m, 'ne_manage_bar') == (1, 1),
-           'the initial page arrives and Manage queues the remaining page itself')
-    expect(step(m) == 1, 'the Manage auto-paged remaining page runs')
-    page_tick(m)
-    expect([c['off'] for c in cfg.get('list_calls', [])] == [0, 50] and len(handles(m)) >= 2,
-           f'Manage auto-paging during the initial load unlocks handles ({len(handles(m))}, {cfg.get("list_calls")})')
-    no_local(m, 'Manage during initial loading')
-
-    # entering Manage while a stale-cache refresh is in flight auto-pages once the refresh completes
-    cfg = {}
-    cfg['list_pages'] = {0: ([pl(i, f'P {i}') for i in range(1, 51)], True),
-                         50: ([pl(51, 'P 51')], False)}
-    m = open_page(cfg)
-    key = 'kind=10;scope=3;id=42;area=-1;type=-1;init=-1;uid=42'
-    st = _list_write(m, [{'kind': NE_ROW_PLAYLIST, 'flags': NE_ROW_OWNED, 'id': str(i), 'title': f'Old {i}', 'tracks': 1}
-                         for i in range(1, 51)], more=1, offset=50, first_n=50, first_more=1, saved=1)
-    expect(_list_save(m, key, st) == 0 and _list_file(key) in m.fs, 'a stale Created Playlists cache is planted')
-    page_tap(m, text_y(m, 'My Music'))
-    page_tap(m, text_y(m, 'Created Playlists'))
-    expect('Old 1' in paint_text(m) and not handles(m),
-           'the stale cached Created list paints while its background refresh is queued')
-    page_click(m, 'btn_more'); page_click(m, 'vs_item5'); page_click(m, 'vs_scrim')   # (list view for handles)
-    enter_manage(m)
-    expect(vis(m, 'ne_manage_bar') == (1, 1) and not handles(m),
-           'Manage enters while the stale-cache refresh is still in flight')
-    expect(step(m) == 1, 'the stale refresh page 0 runs')
-    page_tick(m)
-    expect([c['off'] for c in cfg.get('list_calls', [])] == [0] and not handles(m)
-           and vis(m, 'ne_manage_bar') == (1, 1),
-           'after the stale refresh Manage queues the remaining page')
-    expect(step(m) == 1, 'the Manage auto-paged page 50 runs')
-    page_tick(m)
-    expect([c['off'] for c in cfg.get('list_calls', [])] == [0, 50] and len(handles(m)) >= 2,
-           f'Manage auto-paging after the stale refresh unlocks handles ({len(handles(m))}, {cfg.get("list_calls")})')
-    no_local(m, 'Manage during stale refresh')
-
-    # rows carrying both owned+subscribed are excluded from Manage marks/handles and the order payload
-    cfg = {}
-    m = open_page(cfg)
-    key = 'kind=10;scope=3;id=42;area=-1;type=-1;init=-1;uid=42'
-    st = _list_write(m, [
-        {'kind': NE_ROW_PLAYLIST, 'flags': NE_ROW_OWNED | NE_ROW_SUBSCRIBED, 'id': '88', 'title': 'Both', 'tracks': 1},
-        {'kind': NE_ROW_PLAYLIST, 'flags': NE_ROW_OWNED, 'id': '1', 'title': 'Owned A', 'tracks': 1},
-        {'kind': NE_ROW_PLAYLIST, 'flags': NE_ROW_OWNED, 'id': '2', 'title': 'Owned B', 'tracks': 1},
-    ], saved=m.wall)
-    expect(_list_save(m, key, st) == 0 and _list_file(key) in m.fs, 'a Created cache with an owned+subscribed row is planted')
-    page_tap(m, text_y(m, 'My Music'))
-    page_tap(m, text_y(m, 'Created Playlists'))
-    page_click(m, 'btn_more'); page_click(m, 'vs_item5'); page_click(m, 'vs_scrim')   # (list view for handles)
-    enter_manage(m)
-    expect(len(handles(m)) == 2 and 'Both' in paint_text(m),
-           'a row with both owned+subscribed paints no drag handle, matching Manage marks')
-    page_click(m, 'btn_selall')
-    expect(m.wtext.get(m.widgets['label_title']) == '2 Selected',
-           'Select All marks only the two owned non-subscribed rows')
-    drag(m, row_y(TOP_MENU, 1), row_y(TOP_MENU, 2))
-    expect(step(m) == 1, 'the order request runs')
-    expect(json.loads((cfg.get('order_reqs') or [{}])[-1].get('ids', '[]')) == [2, 1],
-           f'the order payload excludes an owned+subscribed row ({cfg.get("order_reqs")})')
-    page_tick(m)
-    no_local(m, 'Manage owned+subscribed consistency')
-
-    cfg = {}
-    cfg['list_pages'] = {0: ([pl(i, f'P {i}') for i in range(1, 51)], True)}
-    cfg['list_fail_offsets'] = [50]
-    m = open_list(cfg, 'Created Playlists')
-    enter_manage(m)
-    expect(step(m) == 1, 'the failing remaining page runs')
-    page_tick(m)
-    expect(not handles(m), 'a failed remaining page hides handles while keeping the loaded list')
-    page_tap(m, row_y(TOP_MENU, 0))
-    expect(m.wtext.get(m.widgets['label_title']) == '1 Selected'
-           and m.props.get((m.widgets['ne_manage_act'], 'sensitive')) == 1,
-           'delete/marking still works when the paged list failed to complete')
-    no_local(m, 'Manage paging failure')
-
-    cfg = {}
-    cfg['list_pages'] = {0: ([pl(i, f'P {i}') for i in range(1, 1002)], False)}
-    m = open_list(cfg, 'Created Playlists')
-    enter_manage(m)
-    expect(not handles(m) and 'Showing first 1000 tracks' in paint_text(m)
-           and not cfg.get('order_reqs'),
-           'a truncated >1000 playlist list draws no handles')
-    no_local(m, 'Manage truncated')
-
-    # 3. Edit drag: complete snapshot gate, full op=update numeric JSON, 200/514/518 readback confirmation, marks/scroll,
-    #    mismatch/readback/write failures roll back immediately, pending blocks repeats
-    def edit_page(cfg):
-        m = open_detail(cfg, row='Owned One')
-        open_card(m)
-        page_click(m, 'vs_item7')
-        return m
-
-    def edit_pending(n=4):
-        c = {}
-        c['created'] = [pl(1, 'Owned One')]
-        mk_detail(c, 1, 'Owned One', songs=[song(i, f'Song {i}') for i in range(1, n + 1)])
-        mm = edit_page(c)
-        page_tap(mm, row_y(TOP_TRACKS, 0), x=100)
-        drag(mm, row_y(TOP_TRACKS, 0), row_y(TOP_TRACKS, 2))
-        return c, mm
-
-    def manage_pending():
-        c = {}
-        c['created'] = [pl(9, 'Liked', special=5), pl(1, 'Created A'), pl(2, 'Created B'), pl(3, 'Created C')]
-        mm = open_list(c, 'Created Playlists')
-        enter_manage(mm)
-        page_tap(mm, row_y(TOP_MENU, 1))
-        drag(mm, row_y(TOP_MENU, 1), row_y(TOP_MENU, 2))
-        return c, mm
-
-    for code in (200, 514, 518):
-        cfg = {}
-        cfg['created'] = [pl(1, 'Owned One')]
-        mk_detail(cfg, 1, 'Owned One', songs=[song(i, f'Song {i}') for i in range(1, 9)])
-        if code != 200:
-            cfg['track_order_mode'] = str(code)
-        m = edit_page(cfg)
-        expect(len(handles(m)) == 8 and vis(m, 'ne_edit_bar') == (1, 1),
-               f'Edit mode with a complete 8-track snapshot draws a handle on every row ({len(handles(m))})')
-        tx = 56 + SEL_COL
-        expect(title_rect(m, 'Song 1')[2] == O['SG_HANDLE_X'] - tx,
-               f'Edit handle rows cut the text at x {O["SG_HANDLE_X"]} ({title_rect(m, "Song 1")})')
-        scroll_to(m, 120)
-        page_tap(m, row_y(TOP_TRACKS, 3) - 120, x=100, off=120)
-        expect(m.wtext.get(m.widgets['label_title']) == '1 Selected', 'Song 4 is marked in Edit')
-        drag(m, row_y(TOP_TRACKS, 3) - 120, row_y(TOP_TRACKS, 5) - 120, off=120)
-        expect(order_of(m, tuple(f'Song {i}' for i in range(1, 9)), off=120)
-               == ['Song 1', 'Song 2', 'Song 3', 'Song 5', 'Song 6', 'Song 4', 'Song 7', 'Song 8'],
-               'the Edit drop updates the row order optimistically')
-        expect(step(m) == 1, f'the op=update track order job runs (code {code})')
-        req = (cfg.get('track_reqs') or [{}])[-1]
-        expect(req.get('op') == 'update' and req.get('pid') == '1'
-               and req.get('form', {}).get('trackIds') == '[7001,7002,7003,7005,7006,7004,7007,7008]'
-               and req.get('form', {}).get('imme') == 'false' and req.get('form', {}).get('ex') == 'false'
-               and req.get('form', {}).get('csrf_token') == 'csrf',
-               f'Edit drag posts op=update with the full numeric JSON track order ({req})')
-        # pending: repeat drag and Delete ignored; result is not success until readback arrives
-        drag(m, row_y(TOP_TRACKS, 1) - 120, row_y(TOP_TRACKS, 2) - 120, off=120)
-        m.confirm_yes = True
-        base_c = len(confirms(m))
-        page_click(m, 'ne_edit_del')
-        expect(len(confirms(m)) == base_c and len(cfg.get('track_reqs', [])) == 1,
-               f'pending track order blocks repeats and Delete (code {code})')
-        before_detail = len(cfg.get('detail_reqs', []))
-        page_tick(m)
-        expect(len(cfg.get('detail_reqs', [])) == before_detail and vis(m, 'ne_edit_bar') == (1, 1)
-               and 'Try Again' not in toasts(m),
-               f'code {code} only queues the fresh detail readback and is not reported as success yet')
-        expect(step(m) == 1, f'the readback detail request runs (code {code})')
-        expect(len(cfg.get('detail_reqs', [])) == before_detail + 1, 'readback fetches the playlist detail')
-        page_tick(m)
-        expect(vis(m, 'ne_edit_bar') == (1, 1) and m.wtext.get(m.widgets['label_title']) == '1 Selected'
-               and order_of(m, tuple(f'Song {i}' for i in range(1, 9)), off=120)
-               == ['Song 1', 'Song 2', 'Song 3', 'Song 5', 'Song 6', 'Song 4', 'Song 7', 'Song 8']
-               and mark_fill_y(m, 120) == [TOP_TRACKS + 5 * ROW - 120]
-               and m.props.get((m.sv, 'yoffset')) == 120
-               and len(cfg.get('track_reqs', [])) == 1,
-               f'code {code} succeeds only after the matching readback, keeping Edit/marks by id/scroll ({toasts(m)})')
-        no_local(m, f'Edit drag code {code}')
-
-    for mode, want_detail_fail in (('mismatch', False), ('ok', True)):
-        cfg = {}
-        cfg['created'] = [pl(1, 'Owned One')]
-        mk_detail(cfg, 1, 'Owned One', songs=[song(i, f'Song {i}') for i in range(1, 5)])
-        cfg['track_order_mode'] = mode
-        if want_detail_fail:
-            cfg['detail_fail_after_order'] = True
-        m = edit_page(cfg)
-        page_tap(m, row_y(TOP_TRACKS, 0), x=100)
-        drag(m, row_y(TOP_TRACKS, 0), row_y(TOP_TRACKS, 2))
-        expect(step(m) == 1, f'the {mode} order request runs')
-        page_tick(m)
-        if not want_detail_fail:
-            expect(step(m) == 1, 'the mismatching readback detail runs')
-            page_tick(m)
-        else:
-            expect(step(m) == 1, 'the failing readback detail runs')
-            page_tick(m)
-        label = 'readback mismatch' if not want_detail_fail else 'readback failure'
-        expect('Try Again' in toasts(m) and vis(m, 'ne_edit_bar') == (1, 1)
-               and order_of(m, tuple(f'Song {i}' for i in range(1, 5))) == ['Song 1', 'Song 2', 'Song 3', 'Song 4']
-               and mark_fill_y(m) == [TOP_TRACKS + 0 * ROW]
-               and len(cfg.get('track_reqs', [])) == 1,
-               f'{label} restores the old row order/marks and toasts Try Again ({toasts(m)}, {order_of(m, tuple(f"Song {i}" for i in range(1, 5)))})')
-        expect(step(m, want=0) == 0, f'a {label} never resends the track order')
-        no_local(m, f'Edit drag {label}')
-
-    cfg = {}
-    cfg['created'] = [pl(1, 'Owned One')]
-    mk_detail(cfg, 1, 'Owned One', songs=[song(i, f'Song {i}') for i in range(1, 5)])
-    cfg['track_order_mode'] = 'fail'
-    m = edit_page(cfg)
-    page_tap(m, row_y(TOP_TRACKS, 0), x=100)
-    drag(m, row_y(TOP_TRACKS, 0), row_y(TOP_TRACKS, 2))
-    want = ['Song 2', 'Song 3', 'Song 1', 'Song 4']
-    expect(order_of(m, tuple(f'Song {i}' for i in range(1, 5))) == want, 'the failing write starts from the optimistic order')
-    expect(step(m) == 1, 'the failing track order write runs')
-    page_tick(m)
-    expect('Try Again' in toasts(m) and vis(m, 'ne_edit_bar') == (1, 1)
-           and order_of(m, tuple(f'Song {i}' for i in range(1, 5))) == ['Song 1', 'Song 2', 'Song 3', 'Song 4']
-           and mark_fill_y(m) == [TOP_TRACKS] and len(cfg.get('track_reqs', [])) == 1,
-           f'a write failure restores the old order/marks immediately with Try Again ({toasts(m)})')
-    expect(step(m, want=0) == 0, 'a failed track order write is never resent')
-    no_local(m, 'Edit drag write failure')
-
-    # a long drag with edge auto-scroll keeps painting the lifted row after its source row leaves the visible scan
-    cfg = {}
-    cfg['created'] = [pl(1, 'Owned One')]
-    mk_detail(cfg, 1, 'Owned One', songs=[song(i, f'Song {i}') for i in range(1, 13)])
-    m = edit_page(cfg)
-    ptr(m, 'EVT_POINTER_DOWN', HX, row_y(TOP_TRACKS, 0))
-    ptr(m, 'EVT_POINTER_MOVE', HX, 350)
-    expect(('timer_add', PSYMS['lf_on_edge'], O['SG_EDGE_MS']) in m.calls,
-           'a finger near the select bar arms edge auto-scroll during a long Edit drag')
-    for _ in range(60):
-        m.call(PSYMS['lf_on_edge'], count=9_000_000)
-    off = m.word(m.sv + O['SC_YOFF'])
-    float_y = 350 - ROW // 2
-    texts, styles, _, fills = page_paint(m, off)
-    expect(off >= TOP_TRACKS + 2 * ROW
-           and any(t == 'Song 1' and st == 'label_row_title' for (t, rc), st in zip(texts, styles))
-           and (O['SG_FLOAT_BG'], 0, float_y, 320, ROW - 1) in fills,
-           f'edge scroll moved row 0 off the visible scan and the lifted row still floats at the finger ({off}, {float_y}, {texts[:6]})')
-    ptr(m, 'EVT_POINTER_ABORT', HX, 350)
-    no_local(m, 'Edit long drag float paint')
-
-    # pending order cancellation: Back rolls back and drops the request; auth/kill-switch/timeout cancel without resend
-    cfg, m = manage_pending()
-    expect(step(m) == 1 and order_of(m, ('Created A', 'Created B', 'Created C')) == ['Created B', 'Created A', 'Created C']
-           and mark_fill_y(m) == [TOP_MENU + 2 * ROW],
-           'the Manage order request runs with the optimistic order/mark before Back')
-    page_click(m, 'btn_return')
-    page_tick(m)
-    expect(vis(m, 'ne_manage_bar') == (0, 0) and vis(m, 'btn_listplus') == (1, 1)
-           and order_of(m, ('Created A', 'Created B', 'Created C')) == ['Created A', 'Created B', 'Created C']
-           and "Can't reorder playlist" not in toasts(m) and 'Try Again' not in toasts(m)
-           and len(cfg.get('order_reqs', [])) == 1 and step(m, want=0) == 0,
-           f'Back with a pending Manage order rolls back, leaves Manage and drops the result ({toasts(m)})')
-    no_local(m, 'Manage pending Back')
-
-    cfg, m = edit_pending()
-    expect(step(m) == 1 and order_of(m, tuple(f'Song {i}' for i in range(1, 5))) == ['Song 2', 'Song 3', 'Song 1', 'Song 4']
-           and mark_fill_y(m) == [TOP_TRACKS + 2 * ROW],
-           'the Edit order request runs with the optimistic order/mark before Back')
-    page_click(m, 'btn_return')
-    page_tick(m)
-    expect(vis(m, 'ne_edit_bar') == (0, 0) and not handles(m)
-           and order_of(m, tuple(f'Song {i}' for i in range(1, 5))) == ['Song 1', 'Song 2', 'Song 3', 'Song 4']
-           and 'Try Again' not in toasts(m)
-           and len(cfg.get('track_reqs', [])) == 1 and step(m, want=0) == 0,
-           f'Back with a pending Edit order rolls back, leaves Edit and drops the result ({toasts(m)})')
-    no_local(m, 'Edit pending Back')
-
-    for kind in ('manage', 'edit'):
-        cfg, m = manage_pending() if kind == 'manage' else edit_pending()
-        names = ('Created A', 'Created B', 'Created C') if kind == 'manage' else tuple(f'Song {i}' for i in range(1, 5))
-        before = ['Created B', 'Created A', 'Created C'] if kind == 'manage' else ['Song 2', 'Song 3', 'Song 1', 'Song 4']
-        reqs = 'order_reqs' if kind == 'manage' else 'track_reqs'
-        expect(step(m) == 1 and order_of(m, names) == before, f'{kind} order is pending before the auth reset')
-        g = m.call(PSYMS['ne_auth_gen'], count=100000) + 1
-        m.fs[NE_IMPORT] = b'Cookie: MUSIC_U=order-reset; __csrf=ic\r\n'
-        m.call(PSYMS['ne_api_import'], a0=g, count=2_000_000)
-        expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, f'{kind} auth import job runs')
-        page_tick(m); page_tick(m)
-        for _ in range(4):
-            if not m.call(PSYMS['ne_api_step'], count=200_000_000): break
-            page_tick(m)
-        expect(vis(m, 'ne_manage_bar') == (0, 0) and vis(m, 'ne_edit_bar') == (0, 0)
-               and len(cfg.get(reqs, [])) == 1
-               and 'Try Again' not in toasts(m) and "Can't reorder playlist" not in toasts(m),
-               f'{kind}: an auth reset drops the pending order without toasting or resending ({toasts(m)})')
-        no_local(m, f'pending order auth reset {kind}')
-
-    for kind in ('manage', 'edit'):
-        cfg, m = manage_pending() if kind == 'manage' else edit_pending()
-        names = ('Created A', 'Created B', 'Created C') if kind == 'manage' else tuple(f'Song {i}' for i in range(1, 5))
-        before = ['Created B', 'Created A', 'Created C'] if kind == 'manage' else ['Song 2', 'Song 3', 'Song 1', 'Song 4']
-        reqs = 'order_reqs' if kind == 'manage' else 'track_reqs'
-        expect(step(m) == 1 and order_of(m, names) == before, f'{kind} order request runs before the kill switch')
-        want_toast = "Can't reorder playlist" if kind == 'manage' else 'Try Again'
-        bar = 'ne_manage_bar' if kind == 'manage' else 'ne_edit_bar'
-        mark_y = TOP_MENU + ROW if kind == 'manage' else TOP_TRACKS
-        base_t = len(toasts(m))
-        m.present.add('/mnt/mmc/m1plus-off')
-        page_tick(m)
-        expect(toasts(m)[base_t:] == [want_toast] and vis(m, bar) == (1, 1)
-               and order_of(m, names) == list(names) and mark_fill_y(m) == [mark_y]
-               and len(cfg.get(reqs, [])) == 1,
-               f'{kind}: the kill switch rolls back the pending order, toasts {want_toast!r} and keeps the mode ({toasts(m)[base_t:]})')
-        m.present.discard('/mnt/mmc/m1plus-off')
-        page_tick(m)
-        expect(len(cfg.get(reqs, [])) == 1 and not toasts(m) and step(m, want=0) == 0,
-               f'{kind}: an interrupted order is dropped and never resent after the kill switch clears ({toasts(m)})')
-        no_local(m, f'pending order kill switch {kind}')
-
-    for kind in ('manage', 'edit'):
-        cfg, m = manage_pending() if kind == 'manage' else edit_pending()
-        names = ('Created A', 'Created B', 'Created C') if kind == 'manage' else tuple(f'Song {i}' for i in range(1, 5))
-        before = ['Created B', 'Created A', 'Created C'] if kind == 'manage' else ['Song 2', 'Song 3', 'Song 1', 'Song 4']
-        reqs = 'order_reqs' if kind == 'manage' else 'track_reqs'
-        want_toast = "Can't reorder playlist" if kind == 'manage' else 'Try Again'
-        bar = 'ne_manage_bar' if kind == 'manage' else 'ne_edit_bar'
-        mark_y = TOP_MENU + ROW if kind == 'manage' else TOP_TRACKS
-        base_t = len(toasts(m))
-        expect(order_of(m, names) == before, f'{kind} drag is optimistic before the timeout')
-        m.clock += 15001
-        page_tick(m)
-        expect(toasts(m)[base_t:] == [want_toast] and vis(m, bar) == (1, 1)
-               and order_of(m, names) == list(names) and mark_fill_y(m) == [mark_y]
-               and not cfg.get(reqs) and step(m, want=0) == 0,
-               f'{kind}: a pending order timeout rolls back with {want_toast!r} and sends no request ({toasts(m)[base_t:]})')
-        page_tick(m)
-        expect(not cfg.get(reqs) and not toasts(m),
-               f'{kind}: a timed-out order is never resent ({toasts(m)})')
-        no_local(m, f'pending order timeout {kind}')
-
-    # incomplete fresh snapshot and missing/stale detail: no handles, Playlist is too large; stale detail forces Loading/retry
-    cfg = {}
-    cfg['created'] = [pl(1, 'Owned One')]
-    mk_detail(cfg, 1, 'Owned One', songs=[song(i) for i in range(1, 5)], complete=False)
-    m = edit_page(cfg)
-    expect('Playlist is too large' in toasts(m) and not handles(m) and vis(m, 'ne_edit_bar') == (1, 1),
-           f'an incomplete Edit snapshot toasts Playlist is too large and draws no handles ({toasts(m)}, bar {vis(m, "ne_edit_bar")})')
-    no_local(m, 'Edit incomplete snapshot')
-
-    cfg = {}
-    cfg['created'] = [pl(1, 'Owned One')]
-    mk_detail(cfg, 1, 'Owned One', songs=[song(i) for i in range(1, 5)], track_count=1001, complete=False)
-    m = edit_page(cfg)
-    expect('Playlist is too large' in toasts(m) and not handles(m) and 'Showing first 1000 tracks' in paint_text(m),
-           f'Edit refuses a >1000 snapshot with Playlist is too large and no handles ({toasts(m)}, bar {vis(m, "ne_edit_bar")})')
-    no_local(m, 'Edit >1000 snapshot')
-
-    cfg = {}
-    cfg['created'] = [pl(1, 'Owned One')]
-    mk_detail(cfg, 1, 'Owned One', songs=[song(i) for i in range(1, 5)])
-    m = open_detail(cfg, row='Owned One')
-    page_click(m, 'btn_return'); step(m, want=None); page_tick(m)
-    cfg['detail_fail'] = True
-    page_tap(m, text_y(m, 'Owned One'))
-    expect(m.wtext.get(m.widgets['label_status']) == 'Loading…', 'reopening the cached detail forces Loading')
-    open_card(m)
-    page_click(m, 'vs_item7')
-    expect(m.wtext.get(m.widgets['label_status']) == 'Loading…' and m.props.get((m.widgets['ne_spin'], 'visible')) == 1
-           and not handles(m) and vis(m, 'ne_edit_bar') == (1, 1),
-           'entering Edit without a fresh snapshot keeps Loading and draws no handles')
-    expect(step(m) == 1, 'the forced detail request runs')
-    page_tick(m)
-    expect(m.wtext.get(m.widgets['label_status']) == "Can't connect" and not handles(m),
-           'a failed forced detail shows retry and no handles')
-    cfg['detail_fail'] = False
-    page_click(m, 'label_status')
-    expect(m.wtext.get(m.widgets['label_status']) == 'Loading…' and step(m) == 1,
-           'tapping retry requests the detail again')
-    page_tick(m)
-    page_tick(m)
-    expect(len(handles(m)) == 4 and vis(m, 'ne_edit_bar') == (1, 1),
-           'the retried complete snapshot shows Edit handles while keeping Edit mode')
-    no_local(m, 'Edit stale detail retry')
-
-    # owning detail with no snapshot at all: Edit forces a detail request showing Loading, then retry fills rows/selection/handles
-    cfg = {}
-    cfg['created'] = [pl(1, 'Owned One')]
-    mk_detail(cfg, 1, 'Owned One', songs=[song(i) for i in range(1, 5)])
-    cfg['detail_fail'] = True
-    m = open_detail(cfg, row='Owned One')
-    expect(step(m, want=0) == 0, 'the failed initial detail left no request pending')
-    open_card(m)
-    page_click(m, 'vs_item7')
-    expect(vis(m, 'label_status') == (1, 1) and m.wtext.get(m.widgets['label_status']) == 'Loading…'
-           and vis(m, 'ne_spin') == (1, 1) and not handles(m),
-           'Edit with no fresh snapshot shows Loading and no handles')
-    expect(step(m) == 1, 'Edit queues a forced detail request')
-    page_tick(m)
-    expect(m.wtext.get(m.widgets['label_status']) == "Can't connect" and not handles(m),
-           'a failed forced detail shows the mapped retry')
-    cfg['detail_fail'] = False
-    page_click(m, 'label_status')
-    expect(step(m) == 1, 'tapping the status retries the forced detail')
-    page_tick(m)
-    page_tick(m)
-    expect(len(handles(m)) == 4 and vis(m, 'ne_edit_bar') == (1, 1)
-           and m.wtext.get(m.widgets['label_title']) == 'Select Items',
-           'after the retried detail rows, selection and handles are ready in Edit')
-    page_tap(m, row_y(TOP_TRACKS, 0), x=100)
-    expect(m.wtext.get(m.widgets['label_title']) == '1 Selected', 'the retried Edit selection can mark rows')
-    no_local(m, 'Edit no-snapshot detail retry')
-
-    # 4. Sort computation and readback for every automatic order: stable/missing-last, API ties, unavailable last
-    def run_sort(cfg, row, old_order_text, want_ids, want_order_text, off=0):
-        m = open_detail(cfg, row='Owned One')
-        open_card(m)
-        page_click(m, 'vs_item9')
-        expect(sort_titles(m) == list(SORT_ROWS), 'the Sort page lists the seven choices')
-        page_tap(m, row_y(TOP_MENU, row))
-        expect(step(m) == 1, f'sort row {row} queues the full track order')
-        req = (cfg.get('track_reqs') or [{}])[-1]
-        expect(req.get('op') == 'update' and req.get('pid') == '1'
-               and req.get('form', {}).get('trackIds') == json.dumps(want_ids, separators=(',', ':')),
-               f'sort row {row} posts the full numeric JSON order ({req.get("form", {}).get("trackIds")})')
-        page_tick(m)
-        expect(step(m) == 1, f'sort row {row} readback request runs')
-        page_tick(m)
-        expect(m.wtext.get(m.widgets['nemusic_title']) == 'Owned One'
-               and order_of(m, tuple(old_order_text), off=off) == list(want_order_text)
-               and 'Try Again' not in toasts(m),
-               f'sort row {row} closes back to the detail with the new API order ({order_of(m, tuple(old_order_text), off=off)}, {toasts(m)})')
-        no_local(m, f'Sort row {row}')
-        return m
-
-    cfg = {}
-    cfg['created'] = [pl(1, 'Owned One')]
-    cfg['details'] = {}
-    mk_detail(cfg, 1, 'Owned One', songs=[
-        song(1, 'S1', at=1700000002000), song(2, 'S2', at=None), song(3, 'S3', at=1700000001000),
-        song(4, 'S4', at=None), song(5, 'S5', at=1700000002000)])
-    run_sort(cfg, 1, [f'S{i}' for i in range(1, 6)], [7001, 7005, 7003, 7002, 7004],
-             ['S1', 'S5', 'S3', 'S2', 'S4'])
-    # Oldest from the current [1,5,3,2,4]: non-missing 3 (oldest), then 1,5 tie in API order, missing 2,4
-    m = run_sort(cfg, 2, [f'S{i}' for i in range(1, 6)], [7003, 7001, 7005, 7002, 7004],
-                 ['S3', 'S1', 'S5', 'S2', 'S4'])
-    no_local(m, 'Sort added oldest')
-
-    cfg = {}
-    cfg['created'] = [pl(1, 'Owned One')]
-    mk_detail(cfg, 1, 'Owned One', songs=[
-        song(1, 'Bravo', 'Yankee', 'Echo'), song(2, '', '', ''),
-        song(3, 'alpha', 'Bravo', 'Zed'), song(4, 'Alpha', 'alpha', 'Alpha'),
-        song(5, 'Bravo', 'Bravo', 'echo')])
-    m = run_sort(cfg, 3, ['Bravo', 'alpha', 'Alpha'], [7003, 7004, 7001, 7005, 7002],
-                 ['alpha', 'Alpha', 'Bravo', 'Bravo'])
-    no_local(m, 'Sort title')
-    # after title order [3,4,1,5,2], album order: 4(alpha), 3(Bravo), 5(Bravo tie API 3 then 5), 1(Yankee), 2(missing)
-    open_card(m); page_click(m, 'vs_item9'); page_tap(m, row_y(TOP_MENU, 4))
-    expect(step(m) == 1, 'By Album queues the full order')
-    expect((cfg.get('track_reqs') or [{}])[-1].get('form', {}).get('trackIds') == '[7004,7003,7005,7001,7002]',
-           f'By Album orders by the name collation with missing last and API ties ({cfg.get("track_reqs", [{}])[-1]})')
-    page_tick(m)
-    expect(step(m) == 1, 'By Album readback detail request runs')
-    page_tick(m)
-    expect(m.wtext.get(m.widgets['nemusic_title']) == 'Owned One'
-           and order_of(m, ('Bravo', 'alpha', 'Alpha')) == ['Alpha', 'alpha', 'Bravo', 'Bravo'],
-           'By Album success closes back to the detail with its new API order')
-    # now order [4,3,5,1,2]; artist order: 4(Alpha), 5/1 (echo tie keeps the current API order 5 then 1), 3(Zed), 2(missing)
-    open_card(m); page_click(m, 'vs_item9')
-    expect(sort_titles(m) == list(SORT_ROWS), 'By Artist sort page opens with seven rows')
-    page_tap(m, row_y(TOP_MENU, 5))
-    expect(step(m) == 1, 'By Artist queues the full order')
-    expect((cfg.get('track_reqs') or [{}])[-1].get('form', {}).get('trackIds') == '[7004,7005,7001,7003,7002]',
-           f'By Artist orders by artist names with missing last and API ties ({cfg.get("track_reqs", [{}])[-1]})')
-    page_tick(m)
-    expect(step(m) == 1, 'By Artist readback detail request runs')
-    page_tick(m)
-    no_local(m, 'Sort album artist')
-
-    cfg = {}
-    cfg['created'] = [pl(1, 'Owned One')]
-    mk_detail(cfg, 1, 'Owned One', songs=[
-        song(1, 'U1', unavail=True), song(2, 'A2'), song(3, 'U3', unavail=True),
-        song(4, 'A4'), song(5, 'A5')])
-    run_sort(cfg, 6, ['U1', 'A2', 'U3', 'A4', 'A5'], [7002, 7004, 7005, 7001, 7003],
-             ['A2', 'A4', 'A5', 'U1', 'U3'])
-    no_local(m, 'Sort unavailable last')
-
-    # same resulting order sends no request and returns to the detail; Manual closes Sort and opens Edit
-    cfg = {}
-    cfg['created'] = [pl(1, 'Owned One')]
-    mk_detail(cfg, 1, 'Owned One', songs=[song(1), song(2), song(3)])
-    m = open_detail(cfg, row='Owned One')
-    open_card(m); page_click(m, 'vs_item9')
-    page_tap(m, row_y(TOP_MENU, 6))   # all available: Keep Unavailable Last changes nothing
-    expect(not cfg.get('track_reqs') and m.wtext.get(m.widgets['nemusic_title']) == 'Owned One'
-           and 'Song 1' in paint_text(m),
-           'a sort producing the same order sends no request and closes back to the detail')
-    open_card(m); page_click(m, 'vs_item9')
-    page_tap(m, row_y(TOP_MENU, 0))   # Manual Sort
-    expect(m.wtext.get(m.widgets['nemusic_title']) == 'Owned One' and vis(m, 'ne_edit_bar') == (1, 1)
-           and len(handles(m)) == 3 and not cfg.get('track_reqs'),
-           'Manual Sort closes the Sort page and enters Edit with handles')
-    no_local(m, 'Sort same order and Manual')
-
-    # sort page missing snapshot: Loading/retry; incomplete/>1000 toasts Playlist is too large and has no actionable rows
-    cfg = {}
-    cfg['created'] = [pl(1, 'Owned One')]
-    mk_detail(cfg, 1, 'Owned One', songs=[song(1), song(2)])
-    m = open_detail(cfg, row='Owned One')
-    page_click(m, 'btn_return'); step(m, want=None); page_tick(m)
-    cfg['detail_fail'] = True
-    page_tap(m, text_y(m, 'Owned One'))
-    open_card(m); page_click(m, 'vs_item9')
-    expect(m.wtext.get(m.widgets['nemusic_title']) == 'Change Song Sort'
-           and m.wtext.get(m.widgets['label_status']) == 'Loading…' and not sort_titles(m),
-           'Sort without a fresh snapshot shows Loading and no rows')
-    expect(step(m) == 1, 'Sort forces a detail request')
-    page_tick(m)
-    expect(m.wtext.get(m.widgets['label_status']) == "Can't connect" and not sort_titles(m),
-           'a failed Sort detail shows retry and no rows')
-    cfg['detail_fail'] = False
-    page_click(m, 'label_status')
-    expect(m.wtext.get(m.widgets['label_status']) == 'Loading…' and step(m) == 1,
-           'tapping the Sort retry requests detail again')
-    page_tick(m)
-    expect(sort_titles(m) == list(SORT_ROWS), 'the retried Sort page fills the seven rows')
-    no_local(m, 'Sort loading retry')
-
-    cfg = {}
-    cfg['created'] = [pl(1, 'Owned One')]
-    mk_detail(cfg, 1, 'Owned One', songs=[song(1)], track_count=1001, complete=False)
-    m = open_detail(cfg, row='Owned One')
-    open_card(m); page_click(m, 'vs_item9')
-    expect('Playlist is too large' in toasts(m) and not sort_titles(m),
-           f'an incomplete >1000 Sort page toasts Playlist is too large and shows no actionable rows ({toasts(m)})')
-    page_tap(m, row_y(TOP_MENU, 1))
-    expect(not cfg.get('track_reqs'), 'an incomplete Sort page does not submit a sort')
-    no_local(m, 'Sort incomplete snapshot')
-
-    # 5. Sort failures, pending repeat block, and stale results dropped on Back
-    for mode in ('fail', 'mismatch'):
-        cfg = {}
-        cfg['created'] = [pl(1, 'Owned One')]
-        mk_detail(cfg, 1, 'Owned One', songs=[song(i, f'Track {i}') for i in range(1, 5)])
-        cfg['track_order_mode'] = mode
-        m = open_detail(cfg, row='Owned One')
-        open_card(m); page_click(m, 'vs_item9')
-        page_tap(m, row_y(TOP_MENU, 1))
-        expect(step(m) == 1, f'the {mode} sort request runs')
-        # pending ignores repeat sort picks
-        page_tap(m, row_y(TOP_MENU, 3))
-        page_tick(m)
-        if mode == 'mismatch':
-            expect(step(m) == 1, 'the mismatching sort readback detail runs')
-            page_tick(m)
-        expect('Try Again' in toasts(m) and m.wtext.get(m.widgets['nemusic_title']) == 'Change Song Sort'
-               and len(cfg.get('track_reqs', [])) == 1,
-               f'a {mode} sort toasts Try Again, stays on Sort and never resends ({toasts(m)})')
-        page_click(m, 'btn_return')
-        expect(m.wtext.get(m.widgets['nemusic_title']) == 'Owned One'
-               and order_of(m, tuple(f'Track {i}' for i in range(1, 5))) == [f'Track {i}' for i in range(1, 5)],
-               'Back after a failed sort shows the unchanged old detail order')
-        no_local(m, f'Sort {mode} rollback')
-
-    cfg = {}
-    cfg['created'] = [pl(1, 'Owned One')]
-    mk_detail(cfg, 1, 'Owned One', songs=[song(i, f'Track {i}') for i in range(1, 5)])
-    m = open_detail(cfg, row='Owned One')
-    open_card(m); page_click(m, 'vs_item9')
-    page_tap(m, row_y(TOP_MENU, 1))
-    expect(step(m) == 1, 'the sort request runs before Back')
-    page_click(m, 'btn_return')
-    page_tick(m)
-    expect(m.wtext.get(m.widgets['nemusic_title']) == 'Owned One'
-           and order_of(m, tuple(f'Track {i}' for i in range(1, 5))) == [f'Track {i}' for i in range(1, 5)]
-           and 'Try Again' not in toasts(m),
-           'Back drops the pending sort and returns to the old detail order with no toast')
-    expect(step(m, want=0) == 0, 'the cancelled sort result is dropped and never resent')
-    no_local(m, 'Sort Back stale')
-
-    # 6. No local sort/DB files from any drag/sort callback and cleanup on destroy/auth reset
-    cfg = {}
-    cfg['created'] = [pl(1, 'Owned One')]
-    mk_detail(cfg, 1, 'Owned One', songs=[song(1), song(2), song(3)])
-    m = open_detail(cfg, row='Owned One')
-    open_card(m); page_click(m, 'vs_item7')
-    page_tap(m, row_y(TOP_TRACKS, 0), x=100)
-    drag(m, row_y(TOP_TRACKS, 0), row_y(TOP_TRACKS, 2))
-    d = m.bound[(m.window, O['EVT_DESTROY'])]
-    m.call(d[0], a0=d[1], a1=0, count=10_000_000)
-    expect(m.call(PSYMS['nemusic_active'], count=200_000) == 0 and step(m, want=0) == 0,
-           'destroying the page drops a pending track order job')
-    no_local(m, 'destroy cleanup')
-
 
 def upnext_tests(ctx):
     """Play Next / Play After queue insertion: idle start, cached rows into local/NetEase queues, queue-only sessions, refusals, limits and likes."""
@@ -16545,31 +11967,31 @@ def upnext_tests(ctx):
         recs = [m.record(path=f'/mnt/mmc/q/{i}.flac', title=f'Local {i}', name=f'{i}.flac', rid=100 + i) for i in range(2)]
         m.play(recs, 0); m.play_status = 2; m.ptype = 0
 
-    # the sheet asset has eight rows and four hairlines, and the new labels exist in all 13 languages
+    # the sheet asset has eight rows and four hairlines, and the read/play action labels exist in all 13 languages
     tree = awtk_ui.parse(open(os.path.join(WORK, 'rootfs/release/assets/default/raw/ui/m1plus_nemusic.bin'), 'rb').read())
     expect(all(tree.find(f'rm_item{i}') is not None for i in range(8)) and all(tree.find(f'rm_hair{i}') is not None for i in range(4))
            and tree.find('rm_card') is not None and tree.find('rm_card').get('style:normal:bg_image') == 'pc_sheet8'
            and os.path.isfile(os.path.join(WORK, 'rootfs/release/assets/default/raw/images/xx/pc_sheet8.png'))
-           and all(len(pod_i18n.TEXT[k]) == 13 for k in ('Play Now', 'Like', 'Unlike', 'Play Next', 'Play After', 'Download', 'Pause Download',
-                                                           'Resume Download', 'Cancel Download', 'Add to Playlist', 'Remove from Playlist')),
-           'the NetEase sheet asset holds eight rows and four hairlines, and the action labels cover all 13 languages')
+           and all(tree.find(f'rm_label{i}').get('tr_text') not in ('Like', 'Unlike', 'Add to Playlist', 'Remove from Playlist') for i in range(8))
+           and all(len(pod_i18n.TEXT[k]) == 13 for k in ('Play Now', 'Play Next', 'Play After', 'Download', 'Pause Download',
+                                                           'Resume Download', 'Cancel Download', 'Remove', 'Cancel')),
+           'the NetEase sheet asset has no Like or playlist write action labels, and its read/play labels cover all 13 languages')
 
-    # 1. browse song list: Play Now / Like | Play Next / Play After | Download | Add to Playlist, then clicks insert and toast
+    # 1. browse song list: Play Now | Play Next / Play After | Download, then clicks insert and toast
     m = daily_page({'likes': ['1001']}, cached=[1001, 1002])
     local_playing(m)
     page_tap(m, text_y(m, 'Song A'), x=300)
-    expect(pvis(m, 'rm_card') and menu_labels(m) == ['Play Now', 'Unlike', 'Play Next', 'Play After', 'Download', 'Add to Playlist']
-           and m.props.get((m.widgets['rm_icon2'], 'image')) == 'rm_ic_next'
-           and m.props.get((m.widgets['rm_icon3'], 'image')) == 'rm_ic_after'
-           and m.props.get((m.widgets['rm_card'], 'style:normal:bg_image')) == 'pc_sheet6'
-           and m.props.get((m.widgets['rm_card'], 'h')) == 300
-           and pvis(m, 'rm_hair0') and m.props.get((m.widgets['rm_hair0'], 'y')) == 100
-           and pvis(m, 'rm_hair1') and m.props.get((m.widgets['rm_hair1'], 'y')) == 200
-           and pvis(m, 'rm_hair2') and m.props.get((m.widgets['rm_hair2'], 'y')) == 250
-           and not pvis(m, 'rm_item6'),
-           f'a song row sheet groups Play Now / Like, Play Next / Play After, Download and Add to Playlist with three hairlines ({menu_labels(m)})')
+    expect(pvis(m, 'rm_card') and menu_labels(m) == ['Play Now', 'Play Next', 'Play After', 'Download']
+           and m.props.get((m.widgets['rm_icon1'], 'image')) == 'rm_ic_next'
+           and m.props.get((m.widgets['rm_icon2'], 'image')) == 'rm_ic_after'
+           and m.props.get((m.widgets['rm_card'], 'style:normal:bg_image')) == 'pc_sheet4'
+           and m.props.get((m.widgets['rm_card'], 'h')) == 200
+           and pvis(m, 'rm_hair0') and m.props.get((m.widgets['rm_hair0'], 'y')) == 50
+           and pvis(m, 'rm_hair1') and m.props.get((m.widgets['rm_hair1'], 'y')) == 150
+           and not pvis(m, 'rm_hair2') and not pvis(m, 'rm_item6'),
+           f'a song row sheet groups Play Now, Play Next / Play After and Download with two hairlines ({menu_labels(m)})')
     m.calls = []
-    page_click(m, 'rm_item2')
+    page_click(m, 'rm_item1')
     q = qlist(m)
     expect(not pvis(m, 'rm_card') and toasts(m) == ['Playing Next']
            and qpaths(m) == ['/mnt/mmc/q/0.flac', f'{NE_AUDIO_DIR}/1001.flac', '/mnt/mmc/q/1.flac']
@@ -16579,7 +12001,7 @@ def upnext_tests(ctx):
            f'Play Next closes the sheet, inserts the cached row after the playing song and toasts Playing Next ({qpaths(m)}, {toasts(m)})')
     page_tap(m, text_y(m, 'Song B'), x=300)
     m.calls = []
-    page_click(m, 'rm_item3')
+    page_click(m, 'rm_item2')
     q = qlist(m)
     expect(toasts(m) == ['Added to Queue'] and qpaths(m)[-1] == f'{NE_AUDIO_DIR}/1002.flac'
            and m.call(PSYMS['ne_rec_ours'], a0=q[-1], count=1_000_000) == 1
@@ -16595,12 +12017,13 @@ def upnext_tests(ctx):
     page_tap(m, text_y(m, 'Artist 7001')); page_tap(m, text_y(m, 'Album 7001'))
     local_playing(m)
     page_tap(m, text_y(m, 'Cached 7001'), x=300)
-    expect(pvis(m, 'rm_card') and menu_labels(m) == ['Play Now', 'Like', 'Play Next', 'Play After', 'Remove', 'Add to Playlist']
-           and m.props.get((m.widgets['rm_card'], 'style:normal:bg_image')) == 'pc_sheet6'
-           and m.props.get((m.widgets['rm_hair0'], 'y')) == 100 and m.props.get((m.widgets['rm_hair1'], 'y')) == 200,
-           f'a Cached Songs row sheet offers Play Next / Play After before Remove and Add to Playlist ({menu_labels(m)})')
+    expect(pvis(m, 'rm_card') and menu_labels(m) == ['Play Now', 'Play Next', 'Play After', 'Remove']
+           and m.props.get((m.widgets['rm_card'], 'style:normal:bg_image')) == 'pc_sheet4'
+           and m.props.get((m.widgets['rm_card'], 'h')) == 200
+           and m.props.get((m.widgets['rm_hair0'], 'y')) == 50 and m.props.get((m.widgets['rm_hair1'], 'y')) == 150,
+           f'a Cached Songs row sheet offers Play Next / Play After before Remove ({menu_labels(m)})')
     m.calls = []
-    page_click(m, 'rm_item2')
+    page_click(m, 'rm_item1')
     q = qlist(m); tt = toasts(m); ours = m.call(PSYMS['ne_rec_ours'], a0=q[1], count=1_000_000)
     expect(tt == ['Playing Next'] and qpaths(m)[1] == f'{NE_AUDIO_DIR}/7001.flac'
            and ours == 1 and not m.site.reqs,
@@ -16628,8 +12051,8 @@ def upnext_tests(ctx):
     page_tick(m)
     local_playing(m)
     page_tap(m, text_y(m, 'Search Song'), x=300)
-    expect(pvis(m, 'rm_card') and menu_labels(m) == ['Play Now', 'Like', 'Play Next', 'Play After', 'Download', 'Add to Playlist'],
-           f'a search Songs row offers Play Next / Play After and Add to Playlist ({menu_labels(m)})')
+    expect(pvis(m, 'rm_card') and menu_labels(m) == ['Play Now', 'Play Next', 'Play After', 'Download'],
+           f'a search Songs row offers Play Next / Play After and Download ({menu_labels(m)})')
 
     # 4. Downloads has its own sheet without Play Next / After
     m = page_m([], logged=False)
@@ -16650,9 +12073,9 @@ def upnext_tests(ctx):
         m = daily_page(cached=[1001])
         local_playing(m); prep(m)
         page_tap(m, text_y(m, 'Song A'), x=300)
-        expect(pvis(m, 'rm_card') and menu_labels(m) == ['Play Now', 'Like', 'Download', 'Add to Playlist']
-               and m.props.get((m.widgets['rm_card'], 'style:normal:bg_image')) == 'pc_sheet4'
-               and pvis(m, 'rm_hair0') and pvis(m, 'rm_hair1'),
+        expect(pvis(m, 'rm_card') and menu_labels(m) == ['Play Now', 'Download']
+               and m.props.get((m.widgets['rm_card'], 'style:normal:bg_image')) == 'pc_sheet2'
+               and pvis(m, 'rm_hair0') and not pvis(m, 'rm_hair1'),
                f'{label}: refused state omits Play Next / Play After from the sheet ({menu_labels(m)})')
 
     for label, prep, want in (('Radio', lambda mm: setattr(mm, 'radio', 1), 'Not available while streaming'),
@@ -16663,7 +12086,7 @@ def upnext_tests(ctx):
         page_tap(m, text_y(m, 'Song A'), x=300)
         prep(m)
         before = qpaths(m); m.calls = []
-        page_click(m, 'rm_item2')
+        page_click(m, 'rm_item1')
         expect(not pvis(m, 'rm_card') and qpaths(m) == before and toasts(m) == [want],
                f'{label} at click time refuses the insert and toasts {want!r} ({toasts(m)})')
 
@@ -16674,15 +12097,15 @@ def upnext_tests(ctx):
     before = qpaths(m)
     page_tap(m, text_y(m, 'Song A'), x=300)
     m.site.reqs.clear(); m.calls = []
-    page_click(m, 'rm_item2')
+    page_click(m, 'rm_item1')
     tt = toasts(m)
     expect(not pvis(m, 'rm_card') and qpaths(m) == before and tt == [] and m.thread is not None and not m.site.reqs
            and any(ms == 500 for _, ms in m.timers),
            f'Play Next on an uncached row closes the sheet, waits for the session timer and sends one URL request ({tt}, {m.site.reqs})')
     page_tap(m, text_y(m, 'Song A'), x=300)
-    expect(menu_labels(m)[:4] == ['Play Now', 'Like', 'Play Next', 'Play After'], 'the menu still opens while the URL request is pending')
+    expect(menu_labels(m)[:4] == ['Play Now', 'Play Next', 'Play After', 'Download'], 'the menu still opens while the URL request is pending')
     m.calls = []
-    page_click(m, 'rm_item2')
+    page_click(m, 'rm_item1')
     expect(toasts(m) == ['Try Again'] and qpaths(m) == before, 'a duplicate Play Next while pending is refused with Try Again')
     expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1 and len(m.site.reqs) == 1
            and _url_ids(m.site.reqs[0]) == ['1001'], 'only one URL request was queued for the pending action')
@@ -16700,7 +12123,7 @@ def upnext_tests(ctx):
     local_playing(m)
     ptick = m.timers[-1][0]
     before = qpaths(m)
-    page_tap(m, text_y(m, 'Song A'), x=300); m.calls = []; page_click(m, 'rm_item2')
+    page_tap(m, text_y(m, 'Song A'), x=300); m.calls = []; page_click(m, 'rm_item1')
     expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the failing URL job runs')
     st_cb = next(cb for cb, ms in m.timers if cb != ptick and ms == 500)
     m.call(st_cb, a0=0, count=120_000_000)
@@ -16714,7 +12137,7 @@ def upnext_tests(ctx):
     m = daily_page()
     local_playing(m)
     before = qpaths(m)
-    page_tap(m, text_y(m, 'Song A'), x=300); page_click(m, 'rm_item2')
+    page_tap(m, text_y(m, 'Song A'), x=300); page_click(m, 'rm_item1')
     expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the pending URL job runs before destroy')
     d = m.bound[(m.window, O['EVT_DESTROY'])]
     m.call(d[0], a0=d[1], a1=0, count=10_000_000)
@@ -16726,7 +12149,7 @@ def upnext_tests(ctx):
     local_playing(m)
     ptick = m.timers[-1][0]
     before = qpaths(m)
-    page_tap(m, text_y(m, 'Song A'), x=300); page_click(m, 'rm_item2')
+    page_tap(m, text_y(m, 'Song A'), x=300); page_click(m, 'rm_item1')
     expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the pending URL result is queued before logout')
     m.site.answers = [{'rc': 0, 'code': 200, 'body': b'{"code":200}'}]
     m.call(PSYMS['ne_api_logout'], a0=77, count=2_000_000)
@@ -16736,7 +12159,25 @@ def upnext_tests(ctx):
            'a logout/auth reset cancels the pending queue add and clears the result')
 
 
-SECTIONS = [registry_tests, qr_tests, parse_tests, cookie_tests, format_tests, http_tests, api_tests, playlist_api_tests, artist_tests, login_tests, login_ui_tests,
-            likes_api_tests, likes_state_tests, favorites_ui_tests, favorites_queue_tests, cover_tests, queue_tests, refresh_tests, lifecycle_tests, playlist_ui_asset_tests, ui_tests, menu_integration_tests, isolation_tests, review_fix_tests, lyric_tests, paging_tests, view_sort_tests, az_view_tests, selection_tests, playlist_manage_tests, playlist_info_tests, playlist_songs_tests, playlist_sort_tests,
-            charts_tests, artist_ui_tests, search_tests, cache_tests, list_cache_tests, stream_cache_tests, stream_play_tests, dark_cache_tests, download_tests, download_ui_tests, album_add_tests, album_remove_tests,
+def readonly_contract_tests(ctx):
+    """No NetEase collection-write endpoints or API symbols remain; likes reads and play reporting remain."""
+    expect = ctx.expect
+    neapi = open(os.path.join(ROOT, 'patch', 'neapi.c'), encoding='utf-8').read()
+    for gone in ('/api/radio/like', '/api/album/sub"', '/api/album/unsub', '/api/playlist/create',
+                 '/api/playlist/delete', '/api/playlist/update/', '/api/playlist/desc/update',
+                 '/api/playlist/tags/update', '/api/playlist/subscribe', '/api/playlist/unsubscribe',
+                 '/api/playlist/order/update', '/api/playlist/manipulate/tracks'):
+        expect(gone not in neapi, f'write endpoint is removed: {gone}')
+    expect('/api/song/like/get' in neapi and '/api/feedback/weblog' in neapi,
+           'liked-song reads and play reporting remain')
+    gone_syms = ('ne_api_like', 'ne_api_album_sub', 'ne_api_album_unsub', 'ne_api_playlist_edit',
+                 'ne_api_playlist_create', 'ne_api_playlist_delete', 'ne_api_playlist_meta',
+                 'ne_api_playlist_sub', 'ne_api_playlist_order', 'ne_api_playlist_tracks_order')
+    expect(not any(s in PSYMS for s in gone_syms), f'write API symbols are absent: {[s for s in gone_syms if s in PSYMS]}')
+    expect('ne_api_scrobble' in PSYMS and 'ne_api_likes' in PSYMS, 'scrobble and likes reads are retained')
+
+
+SECTIONS = [registry_tests, qr_tests, parse_tests, cookie_tests, format_tests, http_tests, api_tests, readonly_contract_tests, artist_tests, login_tests, login_ui_tests,
+            likes_api_tests, likes_state_tests, favorites_ui_tests, favorites_queue_tests, cover_tests, queue_tests, refresh_tests, lifecycle_tests, playlist_ui_asset_tests, ui_tests, menu_integration_tests, isolation_tests, review_fix_tests, lyric_tests, paging_tests, view_sort_tests, az_view_tests, selection_tests,
+            charts_tests, artist_ui_tests, search_tests, cache_tests, list_cache_tests, stream_cache_tests, stream_play_tests, dark_cache_tests, download_tests, download_ui_tests,
             cached_group_tests, audit_fix_tests, audit2_fix_tests, upnext_tests]

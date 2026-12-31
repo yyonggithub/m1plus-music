@@ -956,7 +956,7 @@
 #define RM_QUEUE_ROWS 3 /* the Queue page's sheet: Play Next, Play After, Remove from Queue (docs/modules/queue.md) */
 #define RM_ALBUM_ROWS 6 /* the album long-press sheet (Albums, Home pins, Recently Played): Play, Shuffle | Pin / Unpin Album, Add to Playlist | Play Next, Play After */
 #define RM_HAIRS 2 /* the sheet's hairlines between groups: a sheet has at most three groups, no line inside a group */
-#define RM_NEMUSIC_ROWS 8 /* the NetEase m1plus_nemusic track sheet (rowmenu_bind_rows): Play Now, Like | Play Next, Play After | Download, Cancel Download | Add to Playlist | Remove from Playlist */
+#define RM_NEMUSIC_ROWS 8 /* the NetEase m1plus_nemusic track sheet (rowmenu_bind_rows): Play Now | Play Next, Play After | Download, Cancel Download | Remove (a Cached Songs row); eight slots, the payload shows the rows it needs */
 #define RM_MAX_ROWS 8 /* rowmenu_t holds the largest sheet (the NetEase track sheet's eight rows) */
 #define RM_MAX_HAIRS 4 /* rowmenu_t holds the hairlines of the largest sheet (five groups at most) */
 #define RM_POPUP_ROWS 6 /* the floating form under a navbar "..." (rp_*, tools/pod_ui.py popup_menu; the library album page's and NetEase Cached Songs): up to six rows */
@@ -1866,7 +1866,7 @@
 #define VS_WITH_SEARCH (1u << VS_SEARCH) /* the mask bit that offers the Search row */
 #define VS_WITH_SELECT (1u << VS_SELECT) /* the mask bit that offers the Select row */
 #define VS_WITH_VIEWS (((1u << VS_VIEWS) - 1) << VS_SORTS) /* the mask bits that offer the two view rows (Grid, List) */
-#define VS_GLASS_FMT "vs_glass%d" /* the glass of the card, one picture per row count (tools/mod_icons.py GLASS_VIEWSORT*: 1, 2, 3, 4, 6, 7 and 8 rows); the asset's own is the seven-row vs_glass7 and the NetEase owned detail card uses the eight-row vs_glass8 */
+#define VS_GLASS_FMT "vs_glass%d" /* the glass of the card, one picture per row count (tools/mod_icons.py GLASS_VIEWSORT*: 1, 2, 3, 4, 6 and 7 rows); the asset's own is the seven-row vs_glass7 */
 #define VS_ROW_H 50 /* = the bottom sheets' row (docs/modules/ui-rules.md) */
 #define VS_TICK_X 14 /* the tick column's left inset */
 #define VS_TICK_W 14 /* the tick (sg_tick), centred in the row */

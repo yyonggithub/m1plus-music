@@ -444,7 +444,7 @@ def protect_tests(ctx):
     m.call(PSYMS['ne_cache_export_clear'], count=1_000_000)
 
 
-K_LYRIC, K_DETAIL, K_ALBUM_META, K_XLYRIC = 12, 18, 19, 20
+K_LYRIC, K_DETAIL, K_ALBUM_META, K_XLYRIC = 11, 14, 15, 16
 META_OFF = 284   # sizeof the fields before meta in ne_result_t
 
 
@@ -1852,7 +1852,7 @@ def cached_select_tests(ctx):
     expect(vis(m, 'btn_selall') == (1, 1) and vis(m, 'ne_bar') == (1, 1)
            and m.wtext.get(m.widgets['label_title']) == 'Select Items'
            and vis(m, 'ne_move') == (1, 0) and m.props.get((m.widgets['ne_move'], 'enable')) == 0
-           and all(vis(m, n) == (0, 0) for n in ('ne_dl', 'ne_next', 'ne_after', 'ne_pladd', 'ne_pldel'))
+           and all(vis(m, n) == (0, 0) for n in ('ne_dl', 'ne_next', 'ne_after'))
            and vis(m, 'btn_more') == (0, 0) and vis(m, 'btn_backtoplayer') == (0, 0)
            and vis(m, 'ne_play') == (0, 0) and vis(m, 'ne_shuffle') == (0, 0),
            'Cached select shows Select All and ne_bar with only Move to Folder dimmed, hiding the other controls')

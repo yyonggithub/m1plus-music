@@ -431,7 +431,7 @@ NP = {'np_play': ('pil:play', 44, 0, 'fg', 'np_play_down'), 'np_pause': ('pil:pa
       'mb_glass': ('pil:glass', (304, 56), 0, 'fg', 'mb_glass_down'),
       'lk_card': ('pil:glass_card', (288, 334), 0, 'fg', None),
       'pl_glass': ('pil:glass_menu', (72, 200), 0, 'fg', None),
-      'vs_glass8': ('pil:glass_viewsort8', (72, 400), 0, 'fg', None), 'vs_glass7': ('pil:glass_viewsort', (72, 350), 0, 'fg', None), 'vs_glass6': ('pil:glass_viewsort6', (72, 300), 0, 'fg', None),
+      'vs_glass7': ('pil:glass_viewsort', (72, 350), 0, 'fg', None), 'vs_glass6': ('pil:glass_viewsort6', (72, 300), 0, 'fg', None),
       'vs_glass5': ('pil:glass_viewsort5', (72, 250), 0, 'fg', None), 'vs_glass4': ('pil:glass_viewsort4', (72, 200), 0, 'fg', None), 'vs_glass1': ('pil:glass_viewsort1', (72, 50), 0, 'fg', None),
       'vs_glass3': ('pil:glass_viewsort3', (72, 150), 0, 'fg', None), 'vs_glass2': ('pil:glass_viewsort2', (72, 100), 0, 'fg', None),
       'pq_glass': ('pil:glass_peqdialog', (72, 276), 0, 'fg', None),   # the band page's unsaved-changes dialog (patch/peqband.c): the Playlists menu's glass (patch3_x), 76 px of head and four 50 px buttons high
@@ -983,8 +983,6 @@ SONGS_IMAGES = {'sg_play': ('play:filled', WHITE, 14, 16), 'sg_shuffle': ('shuff
                 'sg_padd': ('circle-plus', WHITE, 24, 24), 'sg_pdone': ('circle-check', WHITE, 24, 24),   # the Add Songs page's marks (patch/songs.c sg_make_bmp): white on transparent; the payload makes bitmaps whose alpha is the coverage, white (add) and #8E8E93 (in the playlist)
                 'sg_pencil': ('pencil', (0x8E, 0x8E, 0x93), 16, 16),   # a stock playlist's Edit mode: the grey pencil after the header's name (patch/songs.c sg_pencil)
                 'pod_ic_vsrename': ('pencil', WHITE, None, 20),   # a playlist's "..." card (patch/songs.c): Edit
-                'pod_ic_vsnew': ('list-plus', WHITE, None, 20), 'pod_ic_vsmanage': ('list-checks', WHITE, None, 20), 'pod_ic_vsedit': ('pencil', WHITE, None, 20),
-                'pod_ic_vssort': ('arrow-up-down', WHITE, None, 20), 'pod_ic_vseditinfo': ('pencil-line', WHITE, None, 20), 'pod_ic_vscollect': ('heart', WHITE, None, 20),   # the NetEase playlist operation card rows (patch/nepage.c): New Playlist, Manage Playlists, Edit, Sort, Edit Info, Collect / Uncollect
                 'pod_ic_vslink': ('link', WHITE, None, 20), 'pod_ic_vsimport': ('import', WHITE, None, 20), 'pod_ic_vstrash': ('trash', (0xFF, 0x6B, 0x6B), None, 20),   # the Radio stations' "..." card (patch/radiopage.c): Add by URL, Import from Card, Clear History (red)
                 'pod_ic_vsphoto': ('user-round-search', WHITE, None, 20),   # an artist's page "..." card (patch/albums.c): Find Artist Photo
                 'pod_ic_vslocate': ('locate-fixed', WHITE, None, 20),   # Cover Flow's "..." card (patch/coverflow.c): Playing Album
@@ -1491,13 +1489,11 @@ NB_FADE = ('nb_fade', 320, 20)
 # capsule as the navbar's pieces are: image -> (glyph, ink, capsule columns); _down has the round highlight, _off the glyph at 35 % (nothing marked).
 SELBAR_SLOT, SELBAR_GLYPH, SELBAR_RED, SELBAR_DIM, SELBAR_PLUS = 60, 22, (0xFF, 0x6B, 0x6B), 0.35, 16
 SELALL_GLASS = (72, 42, 21)
-NEBAR_SLOT = 5 * SELBAR_SLOT   # NetEase select bar: Download, Play Next, Play After, Add to Playlist, Remove from Playlist
+NEBAR_SLOT = 3 * SELBAR_SLOT   # NetEase select bar: Download, Play Next, Play After
 SELBAR_PIECES = {'sg_bar_add': ('list-plus', WHITE, (0, 2 * SELBAR_SLOT)), 'sg_bar_del': ('trash', SELBAR_RED, (-SELBAR_SLOT, SELBAR_SLOT)), 'sg_bar_one': ('trash', SELBAR_RED, (0, SELBAR_SLOT)),
                  'sg_bar_edel': ('trash', SELBAR_RED, (0, 2 * SELBAR_SLOT)), 'sg_bar_eplus': ('plus', WHITE, (-SELBAR_SLOT, SELBAR_SLOT), SELBAR_PLUS),
                  'sg_bar_dl': ('download', WHITE, (0, NEBAR_SLOT)), 'sg_bar_next': ('list-start', WHITE, (-SELBAR_SLOT, NEBAR_SLOT - SELBAR_SLOT)),
-                 'sg_bar_after': ('list-end', WHITE, (-2 * SELBAR_SLOT, NEBAR_SLOT - 2 * SELBAR_SLOT)),
-                 'sg_bar_pladd': ('list-plus', WHITE, (-3 * SELBAR_SLOT, NEBAR_SLOT - 3 * SELBAR_SLOT)),
-                 'sg_bar_pldel': ('list-x', SELBAR_RED, (-4 * SELBAR_SLOT, NEBAR_SLOT - 4 * SELBAR_SLOT))}   # a playlist's Edit: Delete (left slot) | + (right slot, a 16 px plus: fit-to-box makes it look bigger than the trash); NetEase select bar: Download, Play Next, Play After, Add to Playlist, Remove from Playlist
+                 'sg_bar_after': ('list-end', WHITE, (-2 * SELBAR_SLOT, NEBAR_SLOT - 2 * SELBAR_SLOT))}   # a playlist's Edit: Delete (left slot) | + (right slot, a 16 px plus: fit-to-box makes it look bigger than the trash); NetEase select bar: Download, Play Next, Play After
 SELBAR_NAMES = sorted(['sg_selall_glass', 'sg_selall_glass_down'] + [n + s for n in SELBAR_PIECES for s in ('', '_down', '_off')])
 ALBUM += SELBAR_NAMES
 
@@ -1745,7 +1741,6 @@ GLASS_SHEET6 = (320, 300, 18)                               # the same sheet wit
 GLASS_SHEET = (320, 250, 18)                                  # Now Playing's More sheet, page 2 (five rows: the back header, Speed, A-B repeat, Find Cover & Lyrics, Delete; patch/playmore.c, docs/modules/playmore.md): top corners only
 GLASS_SHEET_FILL = ((0x2A, 0x2A, 0x2C), (0x1E, 0x1E, 0x20), 0.88)   # denser than the card (0.76): rows, labels and grey badges sit straight on it (docs/modules/playmore.md)
 GLASS_VIEWSORT = (72, 350, 14)    # the Albums "..." card (docs/modules/albums.md): Search, Grid, List and four sort rows of 50 px; one picture per height
-GLASS_VIEWSORT8 = (72, 400, 14)   # the NetEase owned detail card (patch/nepage.c): Select, Edit, Edit Info, Sort and its four sort rows: eight rows
 GLASS_VIEWSORT6 = (72, 300, 14)   # the same card one row short (one artist's albums: no Artist row): six rows
 GLASS_VIEWSORT5 = (72, 250, 14)   # the Songs library's card: Select and the four sorts (five rows)
 GLASS_VIEWSORT4 = (72, 200, 14)   # the Artists "..." card: Search, the two Show rows and Name (four rows)
@@ -1811,7 +1806,6 @@ def np_images():
             elif g == 'pil:glass_card': out[name] = glass_image(*GLASS_CARD, fill=GLASS_CARD_FILL)
             elif g == 'pil:glass_menu': out[name] = glass_image(*GLASS_MENU, fill=GLASS_SHEET_FILL)
             elif g == 'pil:glass_viewsort': out[name] = glass_image(*GLASS_VIEWSORT, fill=GLASS_SHEET_FILL)
-            elif g == 'pil:glass_viewsort8': out[name] = glass_image(*GLASS_VIEWSORT8, fill=GLASS_SHEET_FILL)
             elif g == 'pil:glass_viewsort6': out[name] = glass_image(*GLASS_VIEWSORT6, fill=GLASS_SHEET_FILL)
             elif g == 'pil:glass_viewsort5': out[name] = glass_image(*GLASS_VIEWSORT5, fill=GLASS_SHEET_FILL)
             elif g == 'pil:glass_viewsort4': out[name] = glass_image(*GLASS_VIEWSORT4, fill=GLASS_SHEET_FILL)
