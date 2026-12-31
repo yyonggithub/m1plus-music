@@ -5196,7 +5196,7 @@ int nemusic_active(void) { return np.win != 0; }
 
 int nemusic_open(void) {
     if (np.win) {
-        m1_restack_window("m1plus_nemusic");
+        m1_restack_window("m1plus_nemusic_page");
         return 0;
     }
     memset(&np, 0, sizeof np);

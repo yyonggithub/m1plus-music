@@ -482,10 +482,10 @@ static void nl_fetch_account(void) {
 
 int nelogin_open(void) {
     if (nl.win) {
-        m1_restack_window("m1plus_nelogin");
+        m1_restack_window("m1plus_nelogin_page");
         return 0;
     }
-    if (m1_restack_window("m1plus_nelogin")) return 0;
+    if (m1_restack_window("m1plus_nelogin_page")) return 0;
     memset(&nl, 0, sizeof nl);
     nl.state = NL_IDLE;
     nl.win = window_open("m1plus_nelogin");

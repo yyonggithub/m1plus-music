@@ -1411,6 +1411,21 @@ def lookup_tests(ctx):
     expect(page_title(m) == 'NetEase Cloud Music' and 'Cached Songs' in paint_text(m),
            f'Back from the superseding lookup returns to the root ({page_title(m)})')
 
+    # Reusing the open browser restacks its window by its root widget name (m1plus_nemusic_page).
+    m = page_m(lookup_route(), logged=False)
+    open_root(m)
+    target = m.icon('m1plus_nemusic_page')
+    m.children[m.wm] = [target]
+    m.top_window = 0xabc00001
+    sw = []
+    iso = _Iso(m)
+    iso.add_addr(pod.FUNCTIONS['window_manager_switch_to'][2], 'window_manager_switch_to', lambda mm, a0, a1, a2, a3: (sw.append((a0, a1, a2, a3)), 0)[1])
+    m.calls = []
+    expect(s32(m.call(PSYMS['nemusic_open'], count=120_000_000)) == 0
+           and not any(c[:2] == ('window_open', 'm1plus_nemusic') for c in m.calls)
+           and sw == [(m.wm, m.top_window, target, 0)],
+           f'reusing the NetEase window restacks it by its root widget name ({sw}, {m.calls[:4]})')
+
     # An auth reset (logout generation change) cancels a pending lookup and drops its job.
     m = page_m(lookup_route(), logged=True)
     open_root(m)
@@ -2009,6 +2024,22 @@ def login_ui_tests(ctx):
                and shows(m, 'ne_login_retry') and shows(m, 'ne_login_import') and not shows(m, 'ne_qr_card'),
                f'guard failure displays {key!r}, shows retry/import and starts no worker ({status_now(m)})')
         expect(m.call(PSYMS['ne_api_step'], count=1_000_000) == 0, 'nothing was queued')
+
+    # Reusing the open Sign In window restacks it by its root widget name (m1plus_nelogin_page).
+    m = login_m([{'rc': 0, 'code': 200, 'body': b'{"code":200,"unikey":"k"}'}])
+    rr, tick = login_open(m)
+    expect(rr == 0 and tick, 'the Sign In page opens for the restack check')
+    target = m.icon('m1plus_nelogin_page')
+    m.children[m.wm] = [target]
+    m.top_window = 0xabc00002
+    sw = []
+    iso = _Iso(m)
+    iso.add_addr(pod.FUNCTIONS['window_manager_switch_to'][2], 'window_manager_switch_to', lambda mm, a0, a1, a2, a3: (sw.append((a0, a1, a2, a3)), 0)[1])
+    m.calls = []
+    expect(s32(m.call(PSYMS['nelogin_open'], count=20_000_000)) == 0
+           and not any(c[:2] == ('window_open', 'm1plus_nelogin') for c in m.calls)
+           and sw == [(m.wm, m.top_window, target, 0)],
+           f'reusing the Sign In window restacks it by its root widget name ({sw}, {m.calls[:4]})')
 
     # key -> SHOW_QR -> timed polls (no overlap) -> SCANNED -> EXPIRED; QR paint
     answers = [{'rc': 0, 'code': 200, 'body': b'{"code":200,"unikey":"kc"}'},
