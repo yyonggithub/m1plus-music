@@ -85,6 +85,7 @@ enum { NP_SCAT_ARTISTS, NP_SCAT_ALBUMS, NP_SCAT_SONGS, NP_SCAT_PLAYLISTS };
 
 enum { NP_LIST_PLAYLIST, NP_LIST_ALBUM, NP_LIST_SONG, NP_LIST_N };
 enum { NP_VIEW_GRID, NP_VIEW_LIST };
+enum { NP_LOOKUP_NONE, NP_LOOKUP_ALBUM, NP_LOOKUP_ARTIST };
 /* The NetEase card's action slot (tools/pod_ui.py build_nemusic_page): Select. */
 #define NP_VS_SELECT VS_SEARCH
 
@@ -194,6 +195,9 @@ static struct {
     int search_cat;
     int qpending;
     unsigned account_gen, account_deadline, wait_deadline;
+    int lookup_target, lookup_keep;
+    unsigned lookup_gen, lookup_deadline;
+    char lookup_title[NE_TITLE];
     int cover_wait;
     int page_offset, page_more, page_loading_more, page_error;
     unsigned page_retry_at, refresh_retry_at, dl_ver, dl_struct_ver;
@@ -219,6 +223,8 @@ static struct {
 } np __attribute__((section(".scratch")));
 
 static void np_filter_rows(ne_rows_t *rows, int kind);
+static void np_lookup_cancel(void);
+static void np_lookup_step(unsigned now);
 static void np_load(int keep);
 static void np_push(int kind, int title_key, const char *title, const char *id);
 static void np_push_playlist(const char *title, const char *id, unsigned char flags, int owned_known);
@@ -783,6 +789,15 @@ static const char *np_err_key(int code) {
     if (code == NE_AUTH) return "Could not sign in";
     if (code == NE_BLOCKED) return "NetEase requested verification. Import a cookie file.";
     return "Can't connect";
+}
+
+static void np_lookup_cancel(void) {
+    if (np.lookup_keep || np.lookup_target == NP_LOOKUP_NONE) return;
+    if (np.lookup_gen) ne_api_drop(NE_KIND_LOOKUP, np.lookup_gen);
+    np.lookup_target = NP_LOOKUP_NONE;
+    np.lookup_gen = 0;
+    np.lookup_deadline = 0;
+    np.lookup_title[0] = 0;
 }
 
 static int np_detail_flags(const np_frame_t *f) {
@@ -2458,8 +2473,23 @@ static int np_move_rows_sync(void) {
     return 1;
 }
 
+/* The index of the Moving Songs frame anywhere in the stack, or -1: a page pushed above it (a lookup, a row) keeps it below the top. */
+static int np_move_index(void) {
+    for (int i = 0; i <= np.depth && i < NP_FRAMES; ++i)
+        if (np.stack[i].kind == NP_MOVE) return i;
+    return -1;
+}
+
+/* Drops a Moving Songs frame that another page sits above once its export session is gone, so Back does not walk through an empty frame. */
+static void np_move_drop_below(void) {
+    int i = np_move_index();
+    if (i < 0 || i >= np.depth) return;
+    for (int k = i; k < np.depth; ++k) np.stack[k] = np.stack[k + 1];
+    --np.depth;
+}
+
 static void np_move_push(void) {
-    if (!np.win || np_move_kind()) return;
+    if (!np.win || np_move_kind() || np_move_index() >= 0) return;
     if (np.select) np_select_enter(0);
     if (np.depth >= NP_FRAMES - 1) {
         np.move_seen = 0;
@@ -2545,6 +2575,8 @@ static void np_move_sync(void) {
     if (!np.win) return;
     if (npx.reset) return;
     np_move_root_sync(active);
+    /* An ended export session whose Moving Songs frame sits under another page: Back must not walk through its empty frame. */
+    if (!active && ne_export_count() == 0) np_move_drop_below();
     if (np.move_close) {
         if (!active) {
             np.move_close = 0;
@@ -2605,6 +2637,7 @@ void nemusic_export_changed(void) {
 
 static void np_load(int keep) {
     (void)keep;
+    np_lookup_cancel();
     if (np.depth < 0 || np.depth >= NP_FRAMES) return;
     if (np.select) np_select_enter(0);
     np_cache_flush();
@@ -2842,6 +2875,51 @@ static void np_push_playlist(const char *title, const char *id, unsigned char fl
     f->subscribed = (flags & NE_ROW_SUBSCRIBED) ? 1 : 0;
     f->liked = (flags & NE_ROW_LIKED) ? 1 : 0;
     np_load(0);
+}
+
+static void np_lookup_step(unsigned now) {
+    if (np.lookup_target == NP_LOOKUP_NONE) return;
+    ne_result_t r;
+    if (ne_api_take_match(NE_KIND_LOOKUP, np.lookup_gen, &r)) {
+        int target = np.lookup_target;
+        char fallback[NE_TITLE];
+        np_copy(fallback, sizeof fallback, np.lookup_title);
+        np.lookup_target = NP_LOOKUP_NONE;
+        np.lookup_gen = 0;
+        np.lookup_deadline = 0;
+        np.lookup_title[0] = 0;
+        if (r.code != NE_OK) {
+            pod_toast(TR(np_err_key(r.code)));
+        } else {
+            const char *id = target == NP_LOOKUP_ALBUM ? r.meta.album_id : r.meta.artist_id;
+            const char *name = target == NP_LOOKUP_ALBUM ? r.meta.album : r.meta.artist_name;
+            if (!id || !id[0] || !strcmp(id, "0")) {
+                pod_toast(TR("Not found"));
+            } else if (np.depth >= NP_FRAMES - 1 && np_move_kind() && ne_export_active()) {
+                pod_toast(TR("Not found"));
+            } else {
+                /* A full stack replaces its top frame: np_push would then store the replaced frame's live offset in the frame underneath. */
+                int replace = np.depth >= NP_FRAMES - 1;
+                int below = replace ? np.stack[np.depth - 1].scroll : 0;
+                if (replace) --np.depth;
+                if (ne_export_active()) np.move_bg = 1;
+                const char *title = name && name[0] ? name : fallback;
+                if (target == NP_LOOKUP_ALBUM)
+                    np_push(NP_ALBUM_TRACKS, 0, title, id);
+                else
+                    np_push(NP_ART_L1, 0, title, id);
+                if (replace && np.depth > 0) np.stack[np.depth - 1].scroll = below;
+            }
+        }
+        ne_result_free(&r);
+        np.dirty = 1;
+        return;
+    }
+    if ((int)(now - np.lookup_deadline) >= 0) {
+        np_lookup_cancel();
+        pod_toast(TR("Can't connect"));
+        np.dirty = 1;
+    }
 }
 
 static void np_search_done(const char *text) {
@@ -4437,6 +4515,7 @@ static int np_on_cancel(void *ctx, void *e) {
 }
 
 static void np_session_reset(int clear) {
+    np_lookup_cancel();
     ne_export_cancel();
     if (ne_export_active()) {
         npx.reset = 1;
@@ -4514,10 +4593,13 @@ static int np_on_fg(void *ctx, void *e) {
         np.auth_gen = ag;
         np_session_reset(was && !logged);
     } else if (np.depth == 0) {
+        /* Stock delivers EVT_WINDOW_TO_FG asynchronously after restack/open: a root refresh must not drop a lookup started in the same UI action. */
+        np.lookup_keep = 1;
         if (np.logged && !np.account_loaded)
             np.account_loaded = 0, np_load(0);
         else
             np_load(0);
+        np.lookup_keep = 0;
     } else {
         if (np.depth >= 0 && np.depth < NP_FRAMES && np.stack[np.depth].kind == NP_ARTISTS) np_art_layout_chips();
         if (np.depth >= 0 && np.depth < NP_FRAMES && np.stack[np.depth].kind == NP_SEARCH_RESULTS)
@@ -4540,6 +4622,7 @@ static int np_on_fg(void *ctx, void *e) {
 static int neg_on_bg(void *ctx, void *e) {
     (void)ctx;
     (void)e;
+    np_lookup_cancel();
     if (!np.win) return RET_OK;
     m1_timer_stop(&np.timer);
     np.timer_ms = 0;
@@ -4558,6 +4641,7 @@ static int neg_on_bg(void *ctx, void *e) {
 static int neg_on_destroy(void *ctx, void *e) {
     (void)e;
     if (ctx != np.win || !ctx) return RET_OK;
+    np_lookup_cancel();
     if (!ne_export_active() && ne_export_count() > 0) ne_export_close();
     np_cache_flush();
     if (np.waiting_kind && np.req_gen) ne_api_drop(np.waiting_kind, np.req_gen);
@@ -4985,6 +5069,7 @@ static int neg_tick(const void *timer) {
             ne_result_free(&r);
         }
     }
+    np_lookup_step(now);
     if (np.waiting_kind && np.waiting_kind != NE_KIND_ACCOUNT && np.wait_deadline &&
         (int)(now - np.wait_deadline) >= 0) {
         int k = np.waiting_kind;
@@ -5237,4 +5322,27 @@ int nemusic_open(void) {
     }
     np_load(0);
     return 0;
+}
+
+int nemusic_open_lookup(const char *song_id, int artist, const char *fallback_title) {
+    if (!song_id || !song_id[0]) return 0;
+    np_lookup_cancel(); /* before the open: a fresh window memsets np, which would drop the pending state and strand its job */
+    if (nemusic_open() < 0) return 0;
+    np.lookup_target = artist ? NP_LOOKUP_ARTIST : NP_LOOKUP_ALBUM;
+    np.lookup_gen = ++np_seq;
+    if (!np.lookup_gen) np.lookup_gen = ++np_seq;
+    np.lookup_deadline = (unsigned)time_now_ms() + NE_PAGE_RETRY_MS;
+    np_copy(np.lookup_title, sizeof np.lookup_title, fallback_title ? fallback_title : "");
+    int r = ne_api_lookup_song(song_id, np.lookup_gen);
+    if (r != NE_OK) {
+        np_lookup_cancel();
+        pod_toast(TR(np_err_key(r)));
+        return 1;
+    }
+    if (!np_arm()) { /* nothing would poll the pending lookup */
+        np_lookup_cancel();
+        pod_toast(TR("Can't connect"));
+        return 1;
+    }
+    return 1;
 }

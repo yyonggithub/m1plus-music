@@ -53,6 +53,8 @@ total (8 s scrobble), 2 MiB JSON and <=32 ids/batch. Redirects fail; cookies sta
 kill switch refuses guard/enqueue/step; `ne_api_drop` cancels matching jobs/results. Key/poll strip
 login cookies but keep device cookies; URL forms are bounded; logout identifies then clears the jar;
 `ne_auth_gen` bumps on login/import/logout. Results claim by kind/gen; stale results drop.
+`NE_KIND_LOOKUP` (`ne_api_lookup_song`) fetches `/api/v3/song/detail` for Now Playing lookup under
+its own result kind, separate from export's `NE_KIND_DETAIL`.
 
 `neparse.c` bounds strings and rows (`NE_ROWS_MAX` 1000), skips invalid entries, and refuses URLs
 outside NetEase HTTP(S) hosts or containing controls/userinfo/reserved separators. Playlist detail
@@ -234,6 +236,11 @@ Subsonic/local paths:
   instead of stock myfav; `lvin_update` adds NetEase File Size and `NetEase Cloud Music (<id>,
   <level>)` from `ne_rec_size`, `ne_rec_song_id` and `ne_rec_level` without URL/token. The More
   sheet dims Add to Playlist/Cover & Lyrics/Delete and refuses those actions for NetEase streams.
+  Look up Album/Artist resolve the album id and primary artist id from song detail through the
+  lookup API kind and `nemusic_open_lookup` pushes the existing album-tracks or artist L1 page
+  ([playmore](playmore.md)). The Queue row menu and the History sheet (`pm_goto_names`) stay
+  unchanged; the Queue header's short sheet shares `pm_goto`, so its Look up rows open the
+  NetEase browser too.
 - **LVGL Queue/Control Center/Online Art**: Queue rows use `ne_rec_thumb` and `ne_rec_liked` for
   covers/stars and sync on `ne_likes_gen`; queue header star uses the likes state. Control Center
   treats NetEase as a server track (hidden star, no stock myfav writes). `onlineart.c` refuses

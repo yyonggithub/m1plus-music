@@ -578,9 +578,9 @@ def format_tests(ctx):
 CA = '/etc/m1plus-cacert.pem'
 NE_COOKIE = '/mnt/mmc/.m1plus/netease-cookie'
 NE_IMPORT = '/mnt/mmc/.m1plus/netease-cookie-import.txt'
-RES_SIZE = 284 + 940 + 668   # 284 + sizeof(ne_meta_t) + sizeof(ne_playlist_info_t)
+RES_SIZE = 284 + 1100 + 668   # 284 + sizeof(ne_meta_t) + sizeof(ne_playlist_info_t)
 K_KEY, K_POLL, K_VERIFY, K_IMPORT, K_LOGOUT, K_ACCOUNT, K_ROWS, K_URLS, K_SCROBBLE, K_ACCOUNT_LOGIN, K_LYRIC = 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11
-K_LIKES = 13
+K_LIKES, K_DETAIL, K_LOOKUP = 13, 14, 17
 NE_OK, NE_ERR, NE_NOWIFI, NE_NOCLOCK, NE_NOCERT, NE_CERT, NE_AUTH, NE_BLOCKED, NE_NOLYRICS = 0, 1, 2, 3, 4, 5, 6, 7, 8
 NL_IDLE, NL_KEY_LOADING, NL_SHOW_QR, NL_SCANNED, NL_EXPIRED, NL_VERIFYING, NL_BLOCKED, NL_ERROR, NL_LOGGED_IN_VIEW = range(9)
 
@@ -630,11 +630,11 @@ def api_take(m):
     urls = [_url(m, up + i * URL_SIZE) for i in range(un)] if up else []
     lp, ln = m.word(out + 276), m.word(out + 280)
     likes = list(struct.unpack(f'<{ln}Q', m.u.mem_read(lp, 8 * ln))) if lp and ln else []
-    pl = {'name': code(out + 1224), 'desc': code(out + 1352), 'tags': code(out + 1608),
-          'track_count': m.word(out + 1864), 'owned': m.u.mem_read(out + 1868, 1)[0], 'sub': m.u.mem_read(out + 1869, 1)[0],
-          'priv': m.u.mem_read(out + 1870, 1)[0], 'complete': m.u.mem_read(out + 1871, 1)[0],
-          'liked': m.u.mem_read(out + 1872, 1)[0], 'nids': m.word(out + 1876),
-          'ids_p': m.word(out + 1880), 'added_p': m.word(out + 1884), 'unavail_p': m.word(out + 1888)}
+    pl = {'name': code(out + 1384), 'desc': code(out + 1512), 'tags': code(out + 1768),
+          'track_count': m.word(out + 2024), 'owned': m.u.mem_read(out + 2028, 1)[0], 'sub': m.u.mem_read(out + 2029, 1)[0],
+          'priv': m.u.mem_read(out + 2030, 1)[0], 'complete': m.u.mem_read(out + 2031, 1)[0],
+          'liked': m.u.mem_read(out + 2032, 1)[0], 'nids': m.word(out + 2036),
+          'ids_p': m.word(out + 2040), 'added_p': m.word(out + 2044), 'unavail_p': m.word(out + 2048)}
     pl['ids'] = [m.read_cstr(pl['ids_p'] + i * 32) for i in range(pl['nids'])] if pl['ids_p'] else []
     pl['at'] = [m.word(pl['added_p'] + i * 4) for i in range(pl['nids'])] if pl['added_p'] else []
     pl['un'] = list(m.u.mem_read(pl['unavail_p'], pl['nids'])) if pl['unavail_p'] else []
@@ -645,7 +645,7 @@ def api_take(m):
     m.call(PSYMS['ne_result_free'], a0=out, count=2_000_000)
     res['nlikes'] = ln
     res['freed'] = (m.word(out + 212) == 0 and m.word(out + 232) == 0 and m.word(out + 276) == 0 and m.word(out + 280) == 0
-                    and m.word(out + 1880) == 0 and m.word(out + 1884) == 0 and m.word(out + 1888) == 0)
+                    and m.word(out + 2040) == 0 and m.word(out + 2044) == 0 and m.word(out + 2048) == 0)
     return res
 
 
@@ -892,6 +892,540 @@ def api_tests(ctx):
         expect(res['kind'] == K_LOGOUT and res['code'] == NE_OK and res['gen'] == 4 and mm.site.reqs[0]['url'].endswith('/api/logout')
                and NE_COOKIE not in mm.fs and mm.call(PSYMS['ne_api_logged_in'], count=1_000_000) == 0
                and mm.call(PSYMS['ne_auth_gen'], count=100000) == g0 + 1, 'logout clears the cookie file, memory and bumps auth_gen even if the request fails')
+
+
+def lookup_tests(ctx):
+    """Song-detail lookup API (patch/neapi.c, patch/neparse.c): distinct NE_KIND_LOOKUP job and primary artist metadata."""
+    expect = ctx.expect
+    JAR = 'MUSIC_U=token; __csrf=csrf'
+    META = 284
+
+    def body(x):
+        return {'rc': 0, 'code': 200, 'body': json.dumps(x, ensure_ascii=False).encode()}
+
+    def work(m):
+        expect(m.thread is not None, 'queueing the lookup job starts the worker')
+        m.call(m.thread[0], a0=m.thread[1], count=1 << 30)
+
+    def take(m, kind, gen):
+        out = m.alloc(RES_SIZE)
+        m.u.mem_write(out, bytes(RES_SIZE))
+        if m.call(PSYMS['ne_api_take_match'], a0=kind, a1=gen, a2=out, count=5_000_000) != 1:
+            return None
+        raw = bytes(m.u.mem_read(out, RES_SIZE))
+        def text(off, n): return raw[off:off + n].split(b'\0', 1)[0].decode('utf-8', 'replace')
+        meta = {'album_id': text(META + 640, 32), 'artist_id': text(META + 940, 32),
+                'artist_name': text(META + 972, 128)}
+        res = {'kind': _s32(struct.unpack_from('<I', raw, 0)[0]), 'gen': struct.unpack_from('<I', raw, 4)[0],
+               'code': _s32(struct.unpack_from('<I', raw, 8)[0]), 'song_id': text(240, 32), 'meta': meta}
+        m.call(PSYMS['ne_result_free'], a0=out, count=2_000_000)
+        res['freed'] = m.word(out + 276) == 0 and m.word(out + 280) == 0
+        return res
+
+    detail = {'code': 200, 'songs': [{'id': 77, 'name': 'Song',
+                                      'ar': [{'id': 701, 'name': 'Artist A'}, {'id': 702, 'name': 'Artist B'}],
+                                      'al': {'id': 55, 'name': 'Album'}}]}
+    m = api_m([body(detail)], jar=JAR)
+    rr = s32(m.call(PSYMS['ne_api_lookup_song'], a0=m.cstr('77'), a1=9, count=2_000_000))
+    expect(rr == NE_OK, f'lookup song command queues ({rr})')
+    work(m)
+    res = take(m, K_LOOKUP, 9)
+    expect(res is not None and res['kind'] == K_LOOKUP and res['gen'] == 9 and res['code'] == NE_OK
+           and res['song_id'] == '77' and res['freed']
+           and res['meta'] == {'album_id': '55', 'artist_id': '701', 'artist_name': 'Artist A'},
+           f'lookup yields NE_KIND_LOOKUP with album id and primary artist ({res})')
+    req = m.site.reqs[0]
+    expect(req['url'] == 'https://interface.music.163.com/api/v3/song/detail'
+           and json.loads(form_dict(req)['c']) == [{'id': 77}],
+           f'lookup POSTs one id in the song-detail c form ({req["url"]}, {req["form"]})')
+
+    # a valid detail answer without the requested song is missing metadata (NE_OK empty meta), not transport failure
+    other = body({'code': 200, 'songs': [{'id': 88, 'name': 'Other',
+                                          'ar': [{'id': 999, 'name': 'Other Artist'}],
+                                          'al': {'id': 999, 'name': 'Other Album'}}]})
+    m = api_m([other], jar=JAR)
+    rr = s32(m.call(PSYMS['ne_api_lookup_song'], a0=m.cstr('77'), a1=10, count=2_000_000))
+    expect(rr == NE_OK, f'lookup song with absent detail entry queues ({rr})')
+    work(m)
+    res = take(m, K_LOOKUP, 10)
+    expect(res is not None and res['kind'] == K_LOOKUP and res['gen'] == 10 and res['code'] == NE_OK
+           and res['song_id'] == '77' and res['freed']
+           and res['meta'] == {'album_id': '', 'artist_id': '', 'artist_name': ''},
+           f'absent detail entry is NE_OK with empty metadata ({res})')
+
+    # a malformed detail answer remains a result failure (distinct from missing metadata)
+    m = api_m([body({'code': 200, 'songs': 'bad'})], jar=JAR)
+    rr = s32(m.call(PSYMS['ne_api_lookup_song'], a0=m.cstr('77'), a1=11, count=2_000_000))
+    expect(rr == NE_OK, f'lookup song with malformed detail answer queues ({rr})')
+    work(m)
+    res = take(m, K_LOOKUP, 11)
+    expect(res is not None and res['kind'] == K_LOOKUP and res['gen'] == 11 and res['code'] == NE_ERR
+           and res['song_id'] == '77' and res['meta'] == {'album_id': '', 'artist_id': '', 'artist_name': ''},
+           f'malformed detail answer stays NE_ERR ({res})')
+
+    detail_ans = body({'code': 200, 'songs': [{'id': 77, 'ar': [{'id': 701, 'name': 'Artist A'}],
+                                               'al': {'id': 55, 'name': 'Album'}}]})
+    lookup_ans = body({'code': 200, 'songs': [{'id': 77, 'ar': [{'id': 702, 'name': 'Artist B'}],
+                                               'al': {'id': 56, 'name': 'Album B'}}]})
+    m = api_m([detail_ans, lookup_ans], jar=JAR)
+    expect(s32(m.call(PSYMS['ne_api_song_detail'], a0=m.cstr('77'), a1=9, count=2_000_000)) == NE_OK
+           and s32(m.call(PSYMS['ne_api_lookup_song'], a0=m.cstr('77'), a1=9, count=2_000_000)) == NE_OK,
+           'export detail and lookup jobs queue together')
+    work(m)
+    look = take(m, K_LOOKUP, 9)
+    exp = take(m, K_DETAIL, 9)
+    left = m.alloc(RES_SIZE)
+    expect(look is not None and look['kind'] == K_LOOKUP
+           and look['meta'] == {'album_id': '56', 'artist_id': '702', 'artist_name': 'Artist B'}
+           and exp is not None and exp['kind'] == K_DETAIL
+           and exp['meta'] == {'album_id': '55', 'artist_id': '701', 'artist_name': 'Artist A'}
+           and m.call(PSYMS['ne_api_take'], a0=left, count=1_000_000) == 0,
+           f'export and lookup results stay separate under take_match ({look}, {exp})')
+
+    m = api_m([], jar=JAR)
+    expect(s32(m.call(PSYMS['ne_api_lookup_song'], a0=m.cstr('77/88'), a1=9, count=2_000_000)) == NE_ERR
+           and m.thread is None and not m.site.reqs,
+           'invalid lookup song id is refused before queueing')
+
+    # Browser lookup flow (patch/nepage.c): open/restack, album and artist frames, errors, cancellation and stack rules.
+    def detail(song):
+        return _body({'code': 200, 'songs': [song]})
+
+    def song_detail(album_id=77, album='Album X', artist_id=701, artist='Artist A'):
+        al = {'name': album}
+        if album_id is not None: al['id'] = album_id
+        ar = {'name': artist}
+        if artist_id is not None: ar['id'] = artist_id
+        return {'id': 1001, 'name': 'Song A', 'ar': [ar], 'al': al, 'dt': 234000}
+
+    def lookup_route(state=None):
+        state = state if state is not None else {}
+        base = _artist_route(state)
+        def ans(req):
+            if req['url'].endswith('/api/v3/song/detail'):
+                if 'detail' in state:
+                    v = state['detail']
+                    return v(req) if callable(v) else v
+                return detail(song_detail())
+            return base(req)
+        return ans
+
+    def page_title(m):
+        return m.wtext.get(m.widgets['label_title'])
+
+    def toasts_of(calls):
+        return [c[1] for c in calls if c[0] == 'toast']
+
+    def lookup_call(m, song='1001', artist=0, fallback='Fallback'):
+        a0 = m.cstr(song) if song is not None else 0
+        return s32(m.call(PSYMS['nemusic_open_lookup'], a0=a0, a1=artist, a2=m.cstr(fallback),
+                          count=200_000_000))
+
+    def pump(m, tick=None, steps=24):
+        tick = tick or (lambda: page_tick(m))
+        calls = []
+        for _ in range(steps):
+            ran = m.call(PSYMS['ne_api_step'], count=200_000_000)
+            calls += list(m.calls)
+            tick()
+            calls += list(m.calls)
+            if not ran:
+                break
+        return calls
+
+    def open_root(m):
+        expect(page_open(m) == 0, 'the NetEase page opens for the lookup test')
+        m.calls = []
+
+    # Closed window: opens m1plus_nemusic, queues detail, lands on album tracks and Back returns to the root.
+    m = page_m(lookup_route(), logged=False)
+    rc = lookup_call(m, '1001', 0, 'Fallback')
+    opened = list(m.calls)
+    expect(rc == 1 and m.call(PSYMS['nemusic_active'], count=200_000) == 1
+           and ('window_open', 'm1plus_nemusic') in opened and not m.site.reqs,
+           f'a lookup on a closed window opens m1plus_nemusic without a request yet ({rc})')
+    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1
+           and any(q['url'].endswith('/api/v3/song/detail') for q in m.site.reqs),
+           f'the lookup queues the song detail request ({[q["url"] for q in m.site.reqs]})')
+    page_tick(m)
+    expect(page_title(m) == 'Album X', f'the album frame takes its metadata title ({page_title(m)})')
+    pump(m)
+    expect(any('/api/v1/album/77' in q['url'] for q in m.site.reqs)
+           and 'Song A' in paint_text(m) and 'Song B' in paint_text(m),
+           f'the album frame requests /api/v1/album/77 and paints its tracks ({paint_text(m)})')
+    reqs = len(m.site.reqs)
+    page_click(m, 'btn_return')
+    expect(page_title(m) == 'NetEase Cloud Music' and 'Cached Songs' in paint_text(m) and len(m.site.reqs) == reqs,
+           f'Back returns to the root with no new request ({page_title(m)}, {[q["url"] for q in m.site.reqs[reqs:]]})')
+
+    # Empty metadata album name falls back to the playing record's title.
+    mf = page_m(lookup_route({'detail': detail(song_detail(album=''))}), logged=False)
+    open_root(mf)
+    expect(lookup_call(mf, '1001', 0, 'Fallback') == 1, 'the fallback lookup is accepted')
+    pump(mf)
+    expect(page_title(mf) == 'Fallback' and any('/api/v1/album/77' in q['url'] for q in mf.site.reqs),
+           f'an empty metadata album name uses the fallback title ({page_title(mf)})')
+
+    # Artist lookup lands on the static Artist L1 menu; tapping a row finally requests /api/artist/701.
+    m = page_m(lookup_route(), logged=False)
+    open_root(m)
+    expect(lookup_call(m, '1001', 1, 'Fallback') == 1, 'the artist lookup is accepted')
+    pump(m)
+    t = paint_text(m)
+    expect(page_title(m) == 'Artist A' and 'Hot Songs' in t and 'Albums' in t,
+           f'an artist lookup lands on Artist L1 with Hot Songs and Albums ({page_title(m)}, {t})')
+    expect(not any('/api/artist/' in q['url'] for q in m.site.reqs),
+           'the artist L1 page makes no /api/artist/ request before a row is tapped')
+    page_click(m, 'btn_return')
+    expect(page_title(m) == 'NetEase Cloud Music' and 'Cached Songs' in paint_text(m),
+           'Back from the artist L1 page returns to the root')
+    expect(lookup_call(m, '1001', 1, 'Fallback') == 1, 'the artist lookup reopens')
+    pump(m)
+    page_tap(m, text_y(m, 'Hot Songs'))
+    pump(m)
+    expect(any('/api/artist/701' in q['url'] for q in m.site.reqs),
+           f'tapping Hot Songs requests /api/artist/701 ({[q["url"] for q in m.site.reqs]})')
+
+    # Already open on a page: restacks, pushes on top and Back restores the previous page.
+    m = page_m(lookup_route(), logged=False)
+    open_root(m)
+    expect(lookup_call(m, '1001', 0, 'Fallback') == 1 and not any(
+        c[:2] == ('window_open', 'm1plus_nemusic') for c in m.calls), 'the first open-window lookup is accepted')
+    pump(m)
+    expect(page_title(m) == 'Album X', f'the first lookup opens Album X ({page_title(m)})')
+    expect(lookup_call(m, '1001', 1, 'Fallback') == 1 and not any(
+        c[:2] == ('window_open', 'm1plus_nemusic') for c in m.calls), 'the second lookup restacks the open window')
+    pump(m)
+    expect(page_title(m) == 'Artist A' and 'Hot Songs' in paint_text(m),
+           f'the second lookup pushes the artist page on top ({page_title(m)})')
+    page_click(m, 'btn_return')
+    pump(m)
+    expect(page_title(m) == 'Album X' and 'Song A' in paint_text(m),
+           f'Back restores the previous album page ({page_title(m)}, {paint_text(m)})')
+
+    # A late EVT_WINDOW_TO_FG (stock restack/open delivery after the call returns) refreshes the
+    # root without dropping a lookup started in the same UI action.
+    for label, closed in (('closed window', True), ('open root', False)):
+        m = page_m(lookup_route(), logged=False)
+        if not closed:
+            open_root(m)
+        expect(lookup_call(m, '1001', 0, 'Fallback') == 1, f'{label}: lookup accepted before late foreground')
+        ffn, fctx = m.bound[(m.window, O['EVT_WINDOW_TO_FG'])]
+        m.call(ffn, a0=fctx, a1=0, count=120_000_000)
+        pump(m)
+        expect(page_title(m) == 'Album X' and 'Song A' in paint_text(m)
+               and any('/api/v1/album/77' in q['url'] for q in m.site.reqs),
+               f'{label}: a late EVT_WINDOW_TO_FG keeps the fresh lookup and lands on Album X ({page_title(m)})')
+
+    # Missing, empty or zero album/artist ids and absent metadata toast Not found and stay put.
+    bad_details = (
+        ('missing album id', 0, song_detail(album_id=None)),
+        ('empty album id', 0, song_detail(album_id='')),
+        ('zero album id', 0, song_detail(album_id=0)),
+        ('string zero album id', 0, song_detail(album_id='0')),
+        ('missing artist id', 1, song_detail(artist_id=None)),
+        ('empty artist id', 1, song_detail(artist_id='')),
+        ('zero artist id', 1, song_detail(artist_id=0)),
+        ('string zero artist id', 1, song_detail(artist_id='0')),
+    )
+    for label, target, song in bad_details + (('absent song metadata', 0, None),):
+        ans = _body({'code': 200, 'songs': []}) if song is None else detail(song)
+        m = page_m(lookup_route({'detail': ans}), logged=False)
+        open_root(m)
+        expect(lookup_call(m, '1001', target, 'Fallback') == 1, f'{label}: lookup is accepted')
+        calls = pump(m)
+        toasts = toasts_of(calls)
+        expect(toasts == ['Not found'] and page_title(m) == 'NetEase Cloud Music'
+               and 'Cached Songs' in paint_text(m)
+               and not any('/api/v1/album/' in q['url'] or '/api/artist/' in q['url'] for q in m.site.reqs),
+               f'{label}: shows Not found and stays on the current page ({toasts}, {page_title(m)})')
+
+    # Detail HTTP 500 toasts Can't connect and stays put.
+    m = page_m(lookup_route({'detail': {'rc': 0, 'code': 500, 'body': b''}}), logged=False)
+    open_root(m)
+    expect(lookup_call(m, '1001', 0, 'Fallback') == 1, 'the failing lookup is accepted')
+    calls = pump(m)
+    toasts = toasts_of(calls)
+    expect(toasts == ["Can't connect"] and page_title(m) == 'NetEase Cloud Music'
+           and 'Cached Songs' in paint_text(m)
+           and not any('/api/v1/album/' in q['url'] for q in m.site.reqs),
+           f'detail HTTP 500 shows Can\'t connect and stays put ({toasts}, {page_title(m)})')
+
+    # No Wi-Fi toasts No Wi-Fi with no request; empty or NULL song ids return 0 and open no window.
+    m = page_m(lookup_route(), logged=False)
+    m.wifi = -1
+    open_root(m)
+    rc = lookup_call(m, '1001', 0, 'Fallback')
+    toasts = toasts_of(m.calls)
+    expect(rc == 1 and toasts == ['No Wi-Fi'] and not m.site.reqs
+           and m.call(PSYMS['ne_api_step'], count=10_000_000) == 0
+           and page_title(m) == 'NetEase Cloud Music',
+           f'no Wi-Fi shows No Wi-Fi with no request ({toasts})')
+    m = page_m(lookup_route(), logged=False)
+    calls = []
+    rc_empty = lookup_call(m, '', 0, 'Fallback')
+    calls += list(m.calls)
+    rc_null = s32(m.call(PSYMS['nemusic_open_lookup'], a0=0, a1=0, a2=m.cstr('Fallback'), count=200_000_000))
+    calls += list(m.calls)
+    active = m.call(PSYMS['nemusic_active'], count=200_000)
+    calls += list(m.calls)
+    expect(rc_empty == 0 and rc_null == 0 and active == 0
+           and not any(c[:2] == ('window_open', 'm1plus_nemusic') for c in calls)
+           and not m.site.reqs and m.thread is None,
+           'an empty or missing song id returns 0 and opens no window')
+
+    # Timeout: no result past 30 s drops the request, toasts Can't connect and stays on the current page.
+    m = page_m(lookup_route(), logged=False)
+    open_root(m)
+    lookup_call(m, '1001', 0, 'Fallback')
+    m.clock += 30001
+    page_tick(m)
+    toasts = toasts_of(m.calls)
+    expect(toasts == ["Can't connect"] and page_title(m) == 'NetEase Cloud Music'
+           and 'Cached Songs' in paint_text(m) and m.call(PSYMS['ne_api_step'], count=10_000_000) == 0
+           and not any('/api/v1/album/' in q['url'] for q in m.site.reqs),
+           f'a lookup with no result after 30 s shows Can\'t connect and pushes no page ({toasts})')
+
+    # Cancel on Back/navigation: a pending lookup is dropped and Back's page is restored.
+    m = page_m(lookup_route(), logged=False)
+    open_root(m)
+    expect(lookup_call(m, '1001', 0, 'Fallback') == 1, 'the album lookup is accepted')
+    pump(m)
+    expect(page_title(m) == 'Album X', 'the album page is open before the pending lookup and Back')
+    reqs = len(m.site.reqs)
+    expect(lookup_call(m, '1001', 1, 'Fallback') == 1, 'the second lookup is pending')
+    page_click(m, 'btn_return')
+    expect(m.call(PSYMS['ne_api_step'], count=10_000_000) == 0
+           and page_title(m) == 'NetEase Cloud Music' and 'Cached Songs' in paint_text(m)
+           and len(m.site.reqs) == reqs,
+           f'Back cancels the pending lookup, drops its job and restores the page underneath ({page_title(m)})')
+
+    # Cancel on background: the pending job is dropped and foregrounding stays on the root.
+    m = page_m(lookup_route(), logged=False)
+    open_root(m)
+    expect(lookup_call(m, '1001', 0, 'Fallback') == 1, 'the lookup is pending before backgrounding')
+    bfn, bctx = m.bound[(m.window, O['EVT_WINDOW_TO_BG'])]
+    m.call(bfn, a0=bctx, a1=0, count=10_000_000)
+    expect(m.call(PSYMS['ne_api_step'], count=10_000_000) == 0,
+           'EVT_WINDOW_TO_BG cancels the pending lookup and drops its job')
+    ffn, fctx = m.bound[(m.window, O['EVT_WINDOW_TO_FG'])]
+    m.call(ffn, a0=fctx, a1=0, count=120_000_000)
+    pump(m)
+    expect(page_title(m) == 'NetEase Cloud Music' and 'Cached Songs' in paint_text(m)
+           and not any(q['url'].endswith('/api/v3/song/detail') or '/api/v1/album/' in q['url']
+                       or '/api/artist/' in q['url'] for q in m.site.reqs),
+           f'foreground after a cancelled lookup stays on the root with no album or artist frame ({paint_text(m)})')
+
+    # Cancel on destroy: the pending job is dropped and no result is painted.
+    m = page_m(lookup_route(), logged=False)
+    open_root(m)
+    expect(lookup_call(m, '1001', 0, 'Fallback') == 1, 'the lookup is pending before destroy')
+    d = m.bound[(m.window, O['EVT_DESTROY'])]
+    m.call(d[0], a0=d[1], a1=0, count=10_000_000)
+    expect(m.call(PSYMS['ne_api_step'], count=10_000_000) == 0
+           and m.call(PSYMS['nemusic_active'], count=200_000) == 0
+           and not any(q['url'].endswith('/api/v3/song/detail') or '/api/v1/album/' in q['url']
+                       for q in m.site.reqs),
+           'EVT_DESTROY cancels the pending lookup and drops its job')
+    m.calls = []
+    page_tick(m)
+    expect(not any(c[0].startswith('widget_') for c in m.calls),
+           'a late tick after destroy paints no page result')
+
+    # Full stack: seven page frames push, the eighth replaces the top frame and seven Back presses reach the root.
+    m = page_m(lookup_route(), logged=False)
+    open_root(m)
+    for i in range(7):
+        expect(lookup_call(m, '1001', 0, f'Fallback {i}') == 1, f'stack lookup {i + 1} is accepted')
+        pump(m)
+    expect(page_title(m) == 'Album X', f'the seventh lookup reaches the full stack depth ({page_title(m)})')
+    expect(lookup_call(m, '1001', 1, 'Fallback') == 1, 'the full-stack lookup is accepted')
+    pump(m)
+    expect(page_title(m) == 'Artist A', f'the eighth lookup replaces the top frame ({page_title(m)})')
+    titles = []
+    for _ in range(7):
+        page_click(m, 'btn_return')
+        titles.append(page_title(m))
+    expect(titles[-1] == 'NetEase Cloud Music' and titles[-2] == 'Album X'
+           and 'Cached Songs' in paint_text(m),
+           f'seven Back presses reach the root and the replaced frame is gone ({titles})')
+
+    # Active Move/export: a lookup pushes above Moving Songs and Back returns to it; a full stack with
+    # Moving Songs on top refuses the lookup without cancelling or stranding the export.
+    def move_m():
+        m = page_m(lookup_route(), logged=False)
+        _cache_file(m, '9101', 'flac', b'fLaC' + b'x' * 40)
+        _cache_index(m, [{'id': '9101', 'title': 'Move Song', 'sub': 'Move Artist', 'album': 'Move Album',
+                          'size': 44, 'dur': 1000, 'last': 1, 'saved': 1}])
+        open_root(m)
+        return m
+
+    def start_move(m):
+        ptick = m.timers[-1][0]
+        arr = m.alloc(4)
+        m.setword(arr, m.cstr('9101'))
+        expect(s32(m.call(PSYMS['ne_export_arm'], a0=arr, a1=1, count=20_000_000)) == 1
+               and s32(m.call(PSYMS['ne_export_begin'], a0=m.cstr('/mnt/mmc/Music'), count=20_000_000)) == 1,
+               'the cached song is armed and the export starts')
+        m.call(ptick, a0=0, count=120_000_000)
+        expect(page_title(m) == 'Moving Songs' and s32(m.call(PSYMS['ne_export_active'], count=1_000_000)) == 1,
+               f'the active export opens Moving Songs ({page_title(m)})')
+        return ptick
+
+    m = move_m()
+    ptick = start_move(m)
+    expect(lookup_call(m, '1001', 0, 'Fallback') == 1, 'the lookup above Moving Songs is accepted')
+    pump(m, lambda: m.call(ptick, a0=0, count=120_000_000))
+    expect(page_title(m) == 'Album X' and 'Song A' in paint_text(m),
+           f'the album page opens on top of Moving Songs ({page_title(m)}, {paint_text(m)})')
+    page_click(m, 'btn_return')
+    expect(page_title(m) == 'Moving Songs' and s32(m.call(PSYMS['ne_export_active'], count=1_000_000)) == 1,
+           f'Back returns to Moving Songs and keeps the export active ({page_title(m)})')
+
+    m = move_m()
+    for i in range(6):
+        expect(lookup_call(m, '1001', 0, f'Fallback {i}') == 1, f'pre-export lookup {i + 1} is accepted')
+        pump(m)
+    ptick = start_move(m)
+    m.calls = []
+    nreq = len(m.site.reqs)
+    expect(lookup_call(m, '1001', 0, 'Fallback') == 1, 'the refused full-stack lookup is handled')
+    calls = pump(m, lambda: m.call(ptick, a0=0, count=120_000_000))
+    toasts = toasts_of(calls)
+    expect(toasts == ['Not found'] and page_title(m) == 'Moving Songs'
+           and s32(m.call(PSYMS['ne_export_active'], count=1_000_000)) == 1
+           and not any('/api/v1/album/' in q['url'] for q in m.site.reqs[nreq:]),
+           f'a full stack with Moving Songs on top refuses the lookup, stays put and keeps the export active '
+           f'({toasts}, {page_title(m)})')
+
+    # A full-stack replacement keeps the frame underneath's saved scroll: Back restores it.
+    def scroll_route():
+        base = lookup_route()
+        songs = [dict(json.loads(SONG_A), id=5000 + i, name=f'Track {i}') for i in range(40)]
+
+        def ans(req):
+            if '/api/v1/album/' in req['url']:
+                return _body({'code': 200, 'album': {'id': 77}, 'songs': songs})
+            return base(req)
+        return ans
+
+    m = page_m(scroll_route(), logged=False)
+    open_root(m)
+    for i in range(6):
+        expect(lookup_call(m, '1001', 0, f'Fallback {i}') == 1, f'scroll-stack lookup {i + 1} is accepted')
+        pump(m)
+    h = m.props.get((m.sv, 'virtual_h'), 0)
+    off = min(200, h - O['GRID_VIEW_H'])
+    expect(off > 0, f'the frame under the replaced top is long enough to scroll ({h}, {off})')
+    m.props[(m.sv, 'yoffset')] = off
+    scroll_to(m, off)
+    expect(lookup_call(m, '1001', 0, 'Fallback') == 1, 'the seventh lookup fills the stack')
+    pump(m)
+    expect(lookup_call(m, '1001', 1, 'Fallback') == 1, 'the full-stack lookup replaces the top frame')
+    pump(m)
+    expect(page_title(m) == 'Artist A', f'the replacement lands on the artist page ({page_title(m)})')
+    page_click(m, 'btn_return')
+    expect(page_title(m) == 'Album X' and m.props.get((m.sv, 'yoffset')) == off,
+           f'Back restores the frame below the replaced top with its saved scroll ({page_title(m)}, '
+           f'{m.props.get((m.sv, "yoffset"))} -> {off})')
+
+    # Export finishing while a lookup page sits above Move: no second Moving Songs frame, and an ended
+    # session's frame under the page is dropped instead of stranding an empty level.
+    def start_move_export(m):
+        ptick = m.timers[-1][0]
+        before = len(m.timers)
+        arr = m.alloc(4)
+        m.setword(arr, m.cstr('9101'))
+        expect(s32(m.call(PSYMS['ne_export_arm'], a0=arr, a1=1, count=20_000_000)) == 1
+               and s32(m.call(PSYMS['ne_export_begin'], a0=m.cstr('/mnt/mmc/Music'), count=20_000_000)) == 1,
+               'the cached song is armed and the export starts')
+        cb = m.timers[before][0] if len(m.timers) > before else None
+        m.call(ptick, a0=0, count=120_000_000)
+        expect(page_title(m) == 'Moving Songs' and cb is not None,
+               f'the active export opens Moving Songs with its own timer ({page_title(m)})')
+        return ptick, cb
+
+    def finish_export(m, cb, limit=200):
+        for _ in range(limit):
+            if s32(m.call(PSYMS['ne_export_active'], count=1_000_000)) == 0:
+                return True
+            m.call(cb, a0=0, count=120_000_000)
+            while m.thread is not None:
+                fn, arg = m.thread
+                m.thread = None
+                m.call(fn, a0=arg, count=1 << 30)
+            m.call(PSYMS['ne_api_step'], count=200_000_000)
+        return s32(m.call(PSYMS['ne_export_active'], count=1_000_000)) == 0
+
+    m = move_m()
+    ptick, cb = start_move_export(m)
+    expect(lookup_call(m, '1001', 0, 'Fallback') == 1, 'the lookup above Moving Songs is accepted')
+    pump(m, lambda: m.call(ptick, a0=0, count=120_000_000))
+    expect(page_title(m) == 'Album X', f'the album page sits above Moving Songs ({page_title(m)})')
+    expect(finish_export(m, cb), 'the export finishes while the lookup page is on top')
+    m.call(ptick, a0=0, count=120_000_000)
+    expect(page_title(m) == 'Album X',
+           f'a finished export pushes no second Moving Songs frame above the lookup page ({page_title(m)})')
+    page_click(m, 'btn_return')
+    expect(page_title(m) == 'Moving Songs' and s32(m.call(PSYMS['ne_export_count'], count=1_000_000)) == 1,
+           f'Back returns to the one Moving Songs frame with its finished rows ({page_title(m)})')
+    page_click(m, 'btn_return')
+    expect(page_title(m) == 'NetEase Cloud Music' and 'Cached Songs' in paint_text(m),
+           f'Back from Moving Songs reaches the root ({page_title(m)})')
+
+    m = move_m()
+    ptick, cb = start_move_export(m)
+    expect(lookup_call(m, '1001', 0, 'Fallback') == 1, 'the lookup above the second export is accepted')
+    pump(m, lambda: m.call(ptick, a0=0, count=120_000_000))
+    expect(finish_export(m, cb), 'the second export finishes while the lookup page is on top')
+    m.call(PSYMS['ne_export_close'], count=1_000_000)
+    m.call(ptick, a0=0, count=120_000_000)
+    expect(page_title(m) == 'Album X', f'the lookup page stays on top after the session is gone ({page_title(m)})')
+    page_click(m, 'btn_return')
+    expect(page_title(m) == 'NetEase Cloud Music' and 'Cached Songs' in paint_text(m),
+           f'Back skips the ended session\'s Moving Songs frame ({page_title(m)}, {paint_text(m)})')
+
+    # A page timer that cannot be added must not leave a silent pending lookup.
+    m = page_m(lookup_route(), logged=False)
+    open_root(m)
+    bfn, bctx = m.bound[(m.window, O['EVT_WINDOW_TO_BG'])]
+    m.call(bfn, a0=bctx, a1=0, count=10_000_000)
+    m.timer_fail = True
+    rc = lookup_call(m, '1001', 0, 'Fallback')
+    toasts = toasts_of(m.calls)
+    expect(rc == 1 and toasts == ["Can't connect"]
+           and m.call(PSYMS['ne_api_step'], count=10_000_000) == 0 and not m.site.reqs
+           and page_title(m) == 'NetEase Cloud Music',
+           f'a failed timer_add cancels the pending lookup and toasts Can\'t connect ({rc}, {toasts})')
+
+    # One pending lookup at a time: a second lookup drops the first request.
+    m = page_m(lookup_route(), logged=False)
+    open_root(m)
+    expect(lookup_call(m, '1001', 0, 'Fallback') == 1, 'the first lookup is pending')
+    expect(lookup_call(m, '1001', 1, 'Fallback') == 1, 'the second lookup supersedes the pending one')
+    pump(m)
+    details = [q for q in m.site.reqs if q['url'].endswith('/api/v3/song/detail')]
+    expect(len(details) == 1 and page_title(m) == 'Artist A' and 'Hot Songs' in paint_text(m),
+           f'only the superseding lookup runs and lands on the artist page ({len(details)}, {page_title(m)})')
+    page_click(m, 'btn_return')
+    expect(page_title(m) == 'NetEase Cloud Music' and 'Cached Songs' in paint_text(m),
+           f'Back from the superseding lookup returns to the root ({page_title(m)})')
+
+    # An auth reset (logout generation change) cancels a pending lookup and drops its job.
+    m = page_m(lookup_route(), logged=True)
+    open_root(m)
+    expect(s32(m.call(PSYMS['ne_api_logout'], a0=50, count=2_000_000)) == NE_OK, 'the logout job queues')
+    for _ in range(8):
+        if m.call(PSYMS['ne_api_step'], count=200_000_000) == 0:
+            break
+    expect(lookup_call(m, '1001', 0, 'Fallback') == 1, 'the lookup is pending when the auth generation changes')
+    page_tick(m)
+    pump(m)
+    expect(not any(q['url'].endswith('/api/v3/song/detail') for q in m.site.reqs)
+           and not any('/api/v1/album/' in q['url'] or '/api/artist/' in q['url'] for q in m.site.reqs)
+           and page_title(m) == 'NetEase Cloud Music' and 'Cached Songs' in paint_text(m),
+           f'the auth reset cancels the pending lookup, drops its job and opens no album or artist page '
+           f'({page_title(m)}, {[q["url"] for q in m.site.reqs]})')
 
 
 def artist_tests(ctx):
@@ -12177,7 +12711,7 @@ def readonly_contract_tests(ctx):
     expect('ne_api_scrobble' in PSYMS and 'ne_api_likes' in PSYMS, 'scrobble and likes reads are retained')
 
 
-SECTIONS = [registry_tests, qr_tests, parse_tests, cookie_tests, format_tests, http_tests, api_tests, readonly_contract_tests, artist_tests, login_tests, login_ui_tests,
+SECTIONS = [registry_tests, qr_tests, parse_tests, cookie_tests, format_tests, http_tests, api_tests, lookup_tests, readonly_contract_tests, artist_tests, login_tests, login_ui_tests,
             likes_api_tests, likes_state_tests, favorites_ui_tests, favorites_queue_tests, cover_tests, queue_tests, refresh_tests, lifecycle_tests, playlist_ui_asset_tests, ui_tests, menu_integration_tests, isolation_tests, review_fix_tests, lyric_tests, paging_tests, view_sort_tests, az_view_tests, selection_tests,
             charts_tests, artist_ui_tests, search_tests, cache_tests, list_cache_tests, stream_cache_tests, stream_play_tests, dark_cache_tests, download_tests, download_ui_tests,
             cached_group_tests, audit_fix_tests, audit2_fix_tests, upnext_tests]

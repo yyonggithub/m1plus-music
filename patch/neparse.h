@@ -57,6 +57,8 @@ typedef struct {
     char title[NE_TITLE], artist[NE_ARTISTS_MAX], album[NE_SUB], album_artist[NE_SUB], album_id[NE_ID],
         cover_url[NE_ART];
     unsigned track, disc, year;
+    /* The first song-detail artist entry with a name, for lookup. */
+    char artist_id[NE_ID], artist_name[NE_SUB];
 } ne_meta_t;
 
 typedef struct {
@@ -102,7 +104,9 @@ int ne_parse_urls(const char *j, unsigned n, ne_url_t *out, int max);
  * lyric text is present (missing lrc or empty lyric), -1 when the answer is not usable. */
 int ne_parse_lyric(const char *j, unsigned n, char *out, unsigned cap);
 /* Parses the matching songs[] entry of /api/v3/song/detail (first when song_id is empty/NULL) into out (zeroed first): title, artists joined as
- * the song rows do, album/album id/cover, track (no), disc (disc/cd) and release year from publishTime; 1 on success, 0 when absent/malformed. */
+ * the song rows do, album/album id/cover, track (no), disc (disc/cd), release year from publishTime and the primary artist's id/name; album and
+ * artist ids are only filled when positive decimal ids, otherwise they stay empty. 1 when the answer has a songs array (a missing matching entry
+ * leaves out zeroed), 0 when the answer or its songs array is malformed. */
 int ne_parse_song_meta(const char *j, unsigned n, const char *song_id, ne_meta_t *out);
 /* Parses /api/v1/album/<id> into out (zeroed first): album id/name/cover/year and album artist (artist.name or artists[] joined), plus the
  * matching songs[] entry's track (no) and disc (disc/cd); 1 when the album object exists, 0 otherwise. */

@@ -25,7 +25,13 @@ for AirPlay, DLNA, HiFi, Tidal and fallback; hook 7 (`dialog_playmore_dialog_ini
 
 ## Look up Album / Artist
 
-`pm_goto` is shared with the [Control Center](pulldown.md). Subsonic tracks open the source's pages
-([subsonic](subsonic.md), "Not found" if not cached). Local tracks open the Album page, or the
-[artist](artists.md), with `SONGER_FLAG` set so a track tap returns to the Now Playing already on the stack; it is
-cleared on `EVT_DESTROY`.
+`pm_goto` is shared with the [Control Center](pulldown.md). NetEase tracks resolve the album and
+primary artist from the song detail through the dedicated lookup API kind
+([netease](netease.md)) and open the existing album-tracks or artist L1 page in the NetEase browser
+(`nemusic_open_lookup`). Missing metadata, API errors or timeout leave the browser where it is with
+a toast ("Not found" for missing metadata, "Can't connect" for timeout). Navigation, backgrounding,
+auth reset or window destroy cancels a pending lookup. An active export and its Move frame are
+preserved; a full stack with Move on top refuses the lookup with "Not found" without cancelling the
+export. Subsonic tracks open the source's pages ([subsonic](subsonic.md), "Not found" if not
+cached). Local tracks open the Album page, or the [artist](artists.md), with `SONGER_FLAG` set so a
+track tap returns to the Now Playing already on the stack; it is cleared on `EVT_DESTROY`.

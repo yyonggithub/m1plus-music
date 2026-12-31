@@ -464,7 +464,8 @@ def _meta_result(m, kind, gen):
     meta = {'title': text(META_OFF, 128), 'artist': text(META_OFF + 128, 256),
             'album': text(META_OFF + 384, 128), 'album_artist': text(META_OFF + 512, 128),
             'album_id': text(META_OFF + 640, 32), 'cover_url': text(META_OFF + 672, 256),
-            'track': num(META_OFF + 928), 'disc': num(META_OFF + 932), 'year': num(META_OFF + 936)}
+            'track': num(META_OFF + 928), 'disc': num(META_OFF + 932), 'year': num(META_OFF + 936),
+            'artist_id': text(META_OFF + 940, 32), 'artist_name': text(META_OFF + 972, 128)}
     res = {'kind': s32(num(0)), 'gen': num(4), 'code': s32(num(8)), 'song_id': text(240, 32), 'meta': meta}
     m.call(PSYMS['ne_result_free'], a0=out, count=2_000_000)
     res['freed'] = m.word(out + 276) == 0 and m.word(out + 280) == 0
@@ -477,7 +478,7 @@ def api_export_tests(ctx):
     NE = sibling('netease')
     JAR = 'MUSIC_U=token; __csrf=csrf'
     EMPTY_META = {'title': '', 'artist': '', 'album': '', 'album_artist': '', 'album_id': '', 'cover_url': '',
-                  'track': 0, 'disc': 0, 'year': 0}
+                  'track': 0, 'disc': 0, 'year': 0, 'artist_id': '', 'artist_name': ''}
 
     def body(x):
         return {'rc': 0, 'code': 200, 'body': json.dumps(x, ensure_ascii=False).encode()}
@@ -487,7 +488,7 @@ def api_export_tests(ctx):
         m.call(m.thread[0], a0=m.thread[1], count=1 << 30)
 
     # /api/v3/song/detail: one-id c form, matching songs[] entry parsed into ne_meta_t
-    songs = [{'id': 77, 'name': '歌', 'ar': [{'name': 'A'}, {'name': 'B'}],
+    songs = [{'id': 77, 'name': '歌', 'ar': [{'id': 123, 'name': 'A'}, {'id': 124, 'name': 'B'}],
               'al': {'id': 55, 'name': 'Album', 'picUrl': 'https://p1.music.126.net/c'},
               'dt': 1000, 'no': 4, 'publishTime': 1577836800000}]
     m = NE.api_m([body({'code': 200, 'songs': songs})], jar=JAR)
@@ -499,8 +500,9 @@ def api_export_tests(ctx):
            and res['song_id'] == '77' and res['freed']
            and res['meta'] == {'title': '歌', 'artist': 'A, B', 'album': 'Album', 'album_artist': '',
                                'album_id': '55', 'cover_url': 'https://p1.music.126.net/c',
-                               'track': 4, 'disc': 0, 'year': 2020},
-           f'song detail meta carries title/artists/album/album id/cover/track/year ({res})')
+                               'track': 4, 'disc': 0, 'year': 2020,
+                               'artist_id': '123', 'artist_name': 'A'},
+           f'song detail meta carries title/artists/album/album id/cover/track/year/primary artist ({res})')
     req = m.site.reqs[0]
     expect(req['url'] == 'https://interface.music.163.com/api/v3/song/detail'
            and json.loads(NE.form_dict(req)['c']) == [{'id': 77}],
@@ -514,6 +516,47 @@ def api_export_tests(ctx):
     res = _meta_result(m, K_DETAIL, 10)
     expect(res is not None and res['meta']['title'] == '歌' and res['meta']['album_id'] == '55',
            f'song detail uses the entry matching the requested id ({res})')
+
+    # empty or missing ar leaves both the joined artist and the primary artist fields empty
+    for label, song in (('empty ar', dict(songs[0], ar=[])),
+                        ('missing ar', {k: v for k, v in songs[0].items() if k != 'ar'})):
+        m = NE.api_m([body({'code': 200, 'songs': [song]})], jar=JAR)
+        rr = s32(m.call(PSYMS['ne_api_song_detail'], a0=m.cstr('77'), a1=13, count=2_000_000))
+        work(m)
+        res = _meta_result(m, K_DETAIL, 13)
+        expect(rr == NE.NE_OK and res is not None and res['meta']['artist'] == ''
+               and res['meta']['artist_id'] == '' and res['meta']['artist_name'] == '',
+               f'{label}: empty joined and primary artist ({res})')
+
+    # zero, negative or non-numeric ids are missing metadata, not a partial or corrupted id
+    for label, ar, al, album_id, artist_id, artist_name in (
+            ('zero artist id', [{'id': 0, 'name': 'A'}], {'id': 55, 'name': 'Album'}, '55', '', 'A'),
+            ('zero string artist id', [{'id': '0', 'name': 'A'}], {'id': 55, 'name': 'Album'}, '55', '', 'A'),
+            ('negative artist id', [{'id': -5, 'name': 'A'}], {'id': 55, 'name': 'Album'}, '55', '', 'A'),
+            ('non-numeric artist id', [{'id': 'abc', 'name': 'A'}], {'id': 55, 'name': 'Album'}, '55', '', 'A'),
+            ('zero album id', [{'id': 123, 'name': 'A'}], {'id': 0, 'name': 'Album'}, '', '123', 'A')):
+        m = NE.api_m([body({'code': 200, 'songs': [{'id': 77, 'name': 'S', 'ar': ar, 'al': al}]})], jar=JAR)
+        rr = s32(m.call(PSYMS['ne_api_song_detail'], a0=m.cstr('77'), a1=14, count=2_000_000))
+        work(m)
+        res = _meta_result(m, K_DETAIL, 14)
+        expect(rr == NE.NE_OK and res is not None and res['meta']['album_id'] == album_id
+               and res['meta']['artist_id'] == artist_id and res['meta']['artist_name'] == artist_name
+               and res['meta']['artist'] == 'A',
+               f'{label}: malformed or zero ids are missing metadata ({res})')
+
+    # an id string that does not fit the field is missing metadata, as an overlong numeric token is: it must not be truncated
+    for label, ar, al, album_id, artist_id in (
+            ('overlong string artist id', [{'id': '1' * 40, 'name': 'A'}], {'id': 55, 'name': 'Album'}, '55', ''),
+            ('overlong string album id', [{'id': 123, 'name': 'A'}], {'id': '2' * 40, 'name': 'Album'}, '', '123'),
+            ('longest fitting string artist id', [{'id': '9' * 31, 'name': 'A'}], {'id': 55, 'name': 'Album'}, '55',
+             '9' * 31)):
+        m = NE.api_m([body({'code': 200, 'songs': [{'id': 77, 'name': 'S', 'ar': ar, 'al': al}]})], jar=JAR)
+        rr = s32(m.call(PSYMS['ne_api_song_detail'], a0=m.cstr('77'), a1=15, count=2_000_000))
+        work(m)
+        res = _meta_result(m, K_DETAIL, 15)
+        expect(rr == NE.NE_OK and res is not None and res['meta']['album_id'] == album_id
+               and res['meta']['artist_id'] == artist_id and res['meta']['artist_name'] == 'A',
+               f'{label}: an id string that does not fit is missing metadata, one that fits is kept ({res})')
 
     # /api/v1/album/<id>: album artist/year plus matching song track/disc
     album_payload = {'code': 200, 'album': {'id': 55, 'artist': {'name': 'Album Artist'}, 'publishTime': 1577836800000},

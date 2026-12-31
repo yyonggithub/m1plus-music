@@ -17,7 +17,8 @@ class PM(Machine):
         super().__init__()
         self.handlers[INIT + 12] = 'stock_playmore_resume'
         for n in ('sba_rec_track', 'sbs_playing_album', 'sbs_playing_artist',
-                  'album_open_src', 'albums_open_src', 'albums_open_artist', 'coverflow_artist'):
+                  'album_open_src', 'albums_open_src', 'albums_open_artist', 'coverflow_artist',
+                  'ne_rec_ours', 'ne_rec_song_id', 'nemusic_open_lookup'):
             self.handlers[PSYMS[n]] = n
         self.init_ret = 0
         self.navs = []                 # navigator stack: [(name, window_ptr)]
@@ -27,6 +28,9 @@ class PM(Machine):
         self.src_ret = 0
         self.am_ret = 0
         self.cf_ret = 0
+        self.ne_ours = False
+        self.ne_song_id = None
+        self.lookup_ret = 1
 
     def page(self, name):
         w = self.alloc(0x80)
@@ -49,6 +53,7 @@ class PM(Machine):
         'window_manager_get_top_window', 'navigator_to_with_context',
         'albums_open_artist', 'coverflow_artist', 'sba_rec_track',
         'sbs_playing_album', 'sbs_playing_artist', 'album_open_src', 'albums_open_src',
+        'ne_rec_ours', 'ne_rec_song_id', 'nemusic_open_lookup',
     ))
 
     def _hook(self, u, address, size, _):
@@ -99,6 +104,17 @@ class PM(Machine):
             ret = self.src_ret
             if ret == 0 and not self.no_window:
                 self.page('m1plus_album_page' if name == 'album_open_src' else 'm1plus_albums_page')
+        elif name == 'ne_rec_ours':
+            ret = int(bool(self.ne_ours))
+        elif name == 'ne_rec_song_id':
+            ret = 0
+            if self.ne_song_id:
+                b = self.ne_song_id.encode()[:max(0, a2 - 1)] + b'\0'
+                self.u.mem_write(a1, b)
+                ret = 1
+        elif name == 'nemusic_open_lookup':
+            self.calls.append(('nemusic_open_lookup', self.read_cstr(a0), a1, self.read_cstr(a2)))
+            ret = self.lookup_ret
         u.reg_write(UC_MIPS_REG_V0, ret & 0xffffffff)
         u.reg_write(UC_MIPS_REG_PC, u.reg_read(UC_MIPS_REG_RA))
 
@@ -384,4 +400,53 @@ def subsonic_goto_tests(ctx):
         expect(ret == 1 and m.flag() == 0, f'Subsonic {key}: failed open restores SONGER_FLAG')
 
 
-SECTIONS = [hook_tests, album_goto_tests, artist_goto_tests, subsonic_goto_tests]
+def netease_goto_tests(ctx):
+    """pm_goto(0/1) on a NetEase track delegates to nemusic_open_lookup, never the local or Subsonic paths."""
+    expect = ctx.expect
+    FORBIDDEN = (
+        'sbs_playing_album', 'sbs_playing_artist', 'album_open_src', 'albums_open_src',
+        'albums_open_artist', 'coverflow_artist', 'navigator_to_with_context', 'navigator_close',
+        'window_close', 'loadLocalClassList', 'loadAlbumList',
+    )
+
+    def ne(m, song_id='1001', lookup_ret=1, flag=0, album='Kind of Blue', artist='Miles Davis'):
+        m.ne_ours = True
+        m.ne_song_id = song_id
+        m.lookup_ret = lookup_ret
+        m.play([m.record(album=album, artist=artist)], 0)
+        m.set_flag(flag)
+        m.page('playing_page')
+
+    def lookups(m):
+        return [c for c in m.calls if c[0] == 'nemusic_open_lookup']
+
+    def touched(m):
+        return [c[0] for c in m.calls if c[0] in FORBIDDEN]
+
+    for artist_flag, arg, title in ((0, 0, 'Kind of Blue'), (1, 1, 'Miles Davis')):
+        m = PM(); ne(m, flag=1)
+        before = list(m.navs)
+        ret = m.goto(artist_flag)
+        expect(ret == 1 and lookups(m) == [('nemusic_open_lookup', '1001', arg, title)]
+               and not touched(m) and m.flag() == 1 and m.navs == before,
+               f'NetEase pm_goto({artist_flag}): delegates to nemusic_open_lookup with fallback title, no local/Subsonic call ({ret}, {m.calls})')
+
+    for artist_flag in (0, 1):
+        m = PM(); ne(m, song_id=None)
+        ret = m.goto(artist_flag)
+        expect(ret == 0 and not lookups(m) and not touched(m) and m.flag() == 0,
+               f'NetEase pm_goto({artist_flag}) without song id: returns 0, no lookup or local fallback ({ret}, {m.calls})')
+
+        m = PM(); ne(m, lookup_ret=0)
+        ret = m.goto(artist_flag)
+        expect(ret == 0 and len(lookups(m)) == 1 and not touched(m) and m.flag() == 0,
+               f'NetEase pm_goto({artist_flag}) refused lookup: returns 0, no local fallback ({ret}, {m.calls})')
+
+    for flag in (0, 1):
+        for artist_flag in (0, 1):
+            m = PM(); ne(m, flag=flag)
+            m.goto(artist_flag)
+            expect(m.flag() == flag, f'NetEase pm_goto({artist_flag}) leaves SONGER_FLAG={flag} unchanged')
+
+
+SECTIONS = [hook_tests, album_goto_tests, artist_goto_tests, subsonic_goto_tests, netease_goto_tests]

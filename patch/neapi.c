@@ -1314,7 +1314,8 @@ static void ne_execute(const ne_job_t *job, ne_result_t *res) {
     memset(res, 0, sizeof *res);
     res->kind = job->kind;
     res->gen = job->gen;
-    if (job->kind == NE_KIND_LYRIC || job->kind == NE_KIND_XLYRIC || job->kind == NE_KIND_DETAIL)
+    if (job->kind == NE_KIND_LYRIC || job->kind == NE_KIND_XLYRIC || job->kind == NE_KIND_DETAIL ||
+        job->kind == NE_KIND_LOOKUP)
         ne_copy(res->song_id, sizeof res->song_id, job->id, ne_strlen(job->id));
     else if (job->kind == NE_KIND_ALBUM_META)
         ne_copy(res->song_id, sizeof res->song_id, job->song_id, ne_strlen(job->song_id));
@@ -1356,6 +1357,7 @@ static void ne_execute(const ne_job_t *job, ne_result_t *res) {
         e = ne_run_likes((ne_job_t *)job, res);
         break;
     case NE_KIND_DETAIL:
+    case NE_KIND_LOOKUP:
         e = ne_run_song_detail((ne_job_t *)job, res);
         break;
     case NE_KIND_ALBUM_META:
@@ -1689,6 +1691,14 @@ int ne_api_song_detail(const char *id, unsigned gen) {
     if (!ne_id_ok(id, NE_ID)) return NE_ERR;
     ne_job_t j;
     ne_make_job(&j, NE_KIND_DETAIL, gen);
+    ne_copy(j.id, sizeof j.id, id, ne_strlen(id));
+    return ne_enqueue(&j, 1);
+}
+
+int ne_api_lookup_song(const char *id, unsigned gen) {
+    if (!ne_id_ok(id, NE_ID)) return NE_ERR;
+    ne_job_t j;
+    ne_make_job(&j, NE_KIND_LOOKUP, gen);
     ne_copy(j.id, sizeof j.id, id, ne_strlen(id));
     return ne_enqueue(&j, 1);
 }

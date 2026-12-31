@@ -91,6 +91,49 @@ static int ne_id(const char *j, unsigned n, const char *key, char *dst, unsigned
     return dst[0] != 0;
 }
 
+/* A positive decimal id member into dst (cap bytes): a JSON digit string or an unsigned integer token with at least one non-zero digit.
+ * Absent, zero, signed, non-digit, overlong or malformed values leave "" and return 0. */
+static int ne_positive_id(const char *j, unsigned n, const char *key, char *dst, unsigned cap) {
+    if (!cap) return 0;
+    dst[0] = 0;
+    const char *v;
+    unsigned len;
+    int k = ne_span(j, n, key, &v, &len);
+    if (k == PJ_M_STRING) {
+        if (len < 2 || len - 2 >= cap)
+            return 0; /* the raw digits must fit with the terminator, as for a numeric token */
+        if (!ne_str(j, n, key, dst, cap) || !dst[0]) return 0;
+        len = ne_len(dst);
+    } else if (k == PJ_M_OTHER) {
+        if (!v || !len) return 0;
+        unsigned i = 0;
+        while (i < len && (v[i] == ' ' || v[i] == '\t' || v[i] == '\n' || v[i] == '\r')) ++i;
+        unsigned st = i;
+        while (i < len && v[i] >= '0' && v[i] <= '9') ++i;
+        if (i == st) return 0;
+        unsigned digits = i - st;
+        while (i < len && (v[i] == ' ' || v[i] == '\t' || v[i] == '\n' || v[i] == '\r')) ++i;
+        if (i != len || digits >= cap) return 0;
+        ne_copy(dst, cap, v + st, digits);
+        len = digits;
+    } else {
+        return 0;
+    }
+    int nonzero = 0;
+    for (unsigned i = 0; i < len; ++i) {
+        if (dst[i] < '0' || dst[i] > '9') {
+            dst[0] = 0;
+            return 0;
+        }
+        if (dst[i] != '0') nonzero = 1;
+    }
+    if (!nonzero) {
+        dst[0] = 0;
+        return 0;
+    }
+    return 1;
+}
+
 /* A numeric field as an unsigned (digits only; absent/other tokens 0). */
 static unsigned ne_uint(const char *j, unsigned n, const char *key) {
     const char *v;
@@ -1240,15 +1283,35 @@ static unsigned ne_meta_num(const char *o, unsigned ol, const char *key) {
     return ne_int(o, ol, key, &v) && v > 0 ? (unsigned)v : 0;
 }
 
+static void ne_primary_artist(const char *o, unsigned ol, ne_meta_t *out) {
+    static const char *const keys[2] = {"ar", "artists"};
+    for (int k = 0; k < 2; ++k) {
+        const char *arr;
+        unsigned al;
+        if (!ne_arr(o, ol, keys[k], &arr, &al)) continue;
+        unsigned at = 0;
+        const char *ev;
+        unsigned el;
+        while (pj_next(arr, al, &at, &ev, &el)) {
+            if (!ev || !el || ev[0] != '{') continue;
+            out->artist_name[0] = 0;
+            if (!ne_str(ev, el, "name", out->artist_name, sizeof out->artist_name) || !out->artist_name[0]) continue;
+            ne_positive_id(ev, el, "id", out->artist_id, sizeof out->artist_id);
+            return;
+        }
+    }
+}
+
 static void ne_meta_song(const char *o, unsigned ol, ne_meta_t *out) {
     ne_str(o, ol, "name", out->title, sizeof out->title);
     if (!out->title[0]) ne_str(o, ol, "title", out->title, sizeof out->title);
     ne_artists(o, ol, out->artist, sizeof out->artist);
+    ne_primary_artist(o, ol, out);
     const char *al = 0;
     unsigned al_len = 0;
     if (ne_obj(o, ol, "al", &al, &al_len) || ne_obj(o, ol, "album", &al, &al_len)) {
         ne_str(al, al_len, "name", out->album, sizeof out->album);
-        ne_id(al, al_len, "id", out->album_id, sizeof out->album_id);
+        ne_positive_id(al, al_len, "id", out->album_id, sizeof out->album_id);
         ne_cover_url(al, al_len, "picUrl", out->cover_url, sizeof out->cover_url);
     }
     if (!out->album[0]) ne_str(o, ol, "album", out->album, sizeof out->album);
@@ -1281,7 +1344,7 @@ int ne_parse_song_meta(const char *j, unsigned n, const char *song_id, ne_meta_t
         ne_meta_song(ev, el, out);
         return 1;
     }
-    return 0;
+    return 1; /* the songs array exists but no entry matches song_id: missing metadata, out stays zeroed */
 }
 
 int ne_parse_album_meta(const char *j, unsigned n, const char *song_id, ne_meta_t *out) {
@@ -1291,7 +1354,7 @@ int ne_parse_album_meta(const char *j, unsigned n, const char *song_id, ne_meta_
     const char *al;
     unsigned al_len;
     if (!ne_obj(j, n, "album", &al, &al_len)) return 0;
-    ne_id(al, al_len, "id", out->album_id, sizeof out->album_id);
+    ne_positive_id(al, al_len, "id", out->album_id, sizeof out->album_id);
     ne_str(al, al_len, "name", out->album, sizeof out->album);
     ne_cover_url(al, al_len, "picUrl", out->cover_url, sizeof out->cover_url);
     out->year = (unsigned)ne_release_year(al, al_len);

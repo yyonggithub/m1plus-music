@@ -13,6 +13,8 @@
 #include "coverflow.h"
 #include "entries.h"
 #include "artists.h"
+#include "neplay.h"
+#include "nepage.h"
 
 static void *pm_flag_owner __attribute__((section(".scratch")));
 static unsigned char pm_flag_prev __attribute__((section(".scratch")));
@@ -78,11 +80,18 @@ static void pm_local_open(int row) {
     pm_flag_hold(below, prev);
 }
 
+static int pm_ne_open(void *track, int artist) {
+    char sid[NE_ID];
+    if (!ne_rec_song_id(track, sid, sizeof sid)) return RET_OK;
+    return nemusic_open_lookup(sid, artist, cc_str(track, artist ? REC_ARTIST : REC_ALBUM)) ? RET_STOP : RET_OK;
+}
+
 static int pm_go_album(void *ctx) {
     void *track = cc_playing();
     const char *name;
     int row;
     if (!track) return RET_OK;
+    if (ne_rec_ours(track)) return pm_ne_open(track, 0);
     if (sbs_playing_ours()) return pm_lookup_src(ctx, 0);
     name = cc_str(track, REC_ALBUM);
     row = cc_find_album(name);
@@ -112,6 +121,7 @@ static int pm_go_artist(void *ctx) {
     const char *name;
     int ret;
     if (!track) return RET_OK;
+    if (ne_rec_ours(track)) return pm_ne_open(track, 1);
     if (sbs_playing_ours()) return pm_lookup_src(ctx, 1);
     name = cc_str(track, REC_ARTIST);
     if (!*name) return RET_OK;
