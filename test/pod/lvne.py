@@ -2145,6 +2145,29 @@ def login_tests(ctx):
            f'import success writes the cookie, removes the file, bumps auth and closes ({m.fs.get(NE.NE_COOKIE)}, {seen[:4]})')
     m.destroy()
 
+    # A result consumed by front() while returning from a covering window defers closing to work.
+    m = LVLoginMachine(answers=login_route({'account': profile(uid='42', nick='Parked Nick', vip=11)}), logged=False)
+    m.fs[NE.NE_IMPORT] = imp_txt
+    expect(m.login_open(imp=True) == 0, 'import page opens for the covered close check')
+    m.settle()
+    m.top_main = 0x20001000
+    m.tick(2)
+    expect(login_step(m) == 1, 'import result is ready while another window covers the page')
+    lock_addr = next(a for a, n in m.handlers.items() if n == 'bitmap_lock_buffer_for_write')
+    m.stubs[lock_addr] = lambda *a: 0
+    m.top_main = WIN
+    m.tick()
+    seen = [c[0] for c in m.calls]
+    expect('navigator_back' not in seen,
+           f'front parks the close when the bitmap lock fails instead of closing before it ({seen[:8]})')
+    del m.stubs[lock_addr]
+    m.tick()
+    seen = [c[0] for c in m.calls]
+    expect('navigator_back' in seen and 'bitmap_lock_buffer_for_write' in seen
+           and seen.index('bitmap_lock_buffer_for_write') < seen.index('navigator_back'),
+           f'work closes the parked sign-in page after the bitmap lock succeeds ({seen[:8]})')
+    m.destroy()
+
     # Import failure: stays on the page with Import failed + the source path wrapped across lines.
     m = LVLoginMachine(answers=login_route({'account': body({'code': 301})}), logged=False)
     m.fs[NE.NE_IMPORT] = b'MUSIC_U=broken; BROKEN'
@@ -2308,7 +2331,11 @@ def login_tests(ctx):
            'the export reaches its card worker before Sign Out')
     m.confirm_yes = True
     reqs0 = len(m.site.reqs)
-    login_tap(m, 'Sign Out'); m.settle()
+    def sign_out_during_export():
+        login_tap(m, 'Sign Out'); m.settle()
+    cancel_recs = _capture(m, ('ne_export_cancel',), sign_out_during_export)
+    expect([r[0] for r in cancel_recs].count('ne_export_cancel') == 1,
+           f'Sign Out calls ne_export_cancel to cancel the active export ({cancel_recs})')
     v = NE.login_view(m)
     expect(v['status_key'] == 'Loading…' and m.call(PSYMS['ne_export_active'], count=1_000_000) == 1
            and not any(q['url'].endswith('/api/logout') for q in m.site.reqs[reqs0:]),

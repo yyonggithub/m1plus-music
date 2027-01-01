@@ -197,10 +197,8 @@ static void lvnl_front(void) {
     if (!lvnl_s.win) return;
     lvnl_s.modal = 0;
     nelogin_ui_tick();
-    if (nelogin_ui_take_close()) {
-        lvh_back();
-        return;
-    }
+    /* A close requested by a result waits for lvnl_work: front() runs before the host relocks the
+     * bitmap (and on the tick-away path without a post-front guard), so lvh_back here is unsafe. */
     ne_play_retime();
     lvnl_refresh();
 }
