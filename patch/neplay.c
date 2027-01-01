@@ -26,8 +26,10 @@ extern int stock_start_playqueue_trampoline(int idx);
 #define NE_TICK_PAUSED_MS 1000u
 #define NE_TICK_DARK_MS 5000u
 #define NE_REFRESH_MS 1500u
+#define NE_REFRESH_PAUSED_MS 10000u
 #define NE_PREFETCH 8u
-#define NE_PREFETCH_DARK 2u
+#define NE_PREFETCH_DARK 4u
+#define NE_STREAM_RETRY_MS 5000u
 #define NE_HOOK_MS 5000u
 #define NE_SCROBBLE_MS 30000u
 #define NE_SCROBBLE_GAP_MS 10000u
@@ -78,6 +80,8 @@ static struct {
     ne_prep_t prep;
     unsigned req_seq;
     unsigned last_refresh, backoff;
+    int last_play_status, last_pos;
+    unsigned char ui_toast;
     unsigned refresh_await, refresh_req_gen, refresh_req_n;
     unsigned refresh_req_rec[NE_BATCH];
     ne_pending_t *pending;
@@ -99,6 +103,10 @@ static struct {
     char likes_uid[NE_ID];
     unsigned likes_auth;
     unsigned likes_retry_ms;
+    unsigned likes_sync_ms;
+    unsigned stream_retry_at;
+    int stream_mode;
+    unsigned char stream_mode_set;
     unsigned auth_gen_seen;
     struct {
         int active, after, n, req_n;
@@ -113,6 +121,7 @@ static struct {
 static char ne_cover_now[128] __attribute__((section(".scratch")));
 
 static void ne_play_step_inner(unsigned now_ms);
+static void stream_sync(unsigned now);
 static int ne_timer_cb(const void *unused);
 static int find_rec_idx_locked(unsigned rec_id);
 static void qpend_free_locked(void) {
@@ -255,8 +264,9 @@ static int ne_radio_active(void) { return rd_running() || (rd_owns_bar() && rd_s
 static const char *err_key(int code, int prep) {
     if (code == NE_NOWIFI) return "No Wi-Fi";
     if (code == NE_NOCLOCK) return "Set the date first";
-    if (code == NE_NOCERT) return "Certificates missing";
+    if (code == NE_NOCERT || code == NE_CERT) return "Certificates missing";
     if (code == NE_AUTH) return "Could not sign in";
+    if (code == NE_BLOCKED) return "NetEase requested verification. Import a cookie file.";
     return prep ? "Could not prepare stream queue" : "Try Again";
 }
 
@@ -361,6 +371,10 @@ static void clear_session_locked(void) {
     ne.auth_stopped = 0;
     ne.backoff = 0;
     ne.last_refresh = 0;
+    ne.last_play_status = 0;
+    ne.last_pos = -1;
+    ne.ui_toast = 0;
+    ne.stream_retry_at = 0;
     ne.play_rec = ne.play_ms = ne.last_now = ne.last_scrobble = 0;
     ne.reported = 0;
 }
@@ -572,15 +586,6 @@ static void prep_finish(unsigned now) {
         return;
     }
     unsigned gen = p->gen;
-    int stream_enable = 0;
-    if (p->mode == NE_CACHE_BACKGROUND) {
-        for (unsigned i = 0; i < out; ++i)
-            if (!active[i].local &&
-                ((active[i].has_url && active[i].url[0]) || (active[i].need_url && !active[i].url_done))) {
-                stream_enable = 1;
-                break;
-            }
-    }
     if (p->shuffle)
         pod_set_mode_for_queue(MODE_SHUFFLE);
     else
@@ -614,16 +619,18 @@ static void prep_finish(unsigned now) {
     memset(ne.stream_hash, 0, sizeof ne.stream_hash);
     ne.auth_stopped = 0;
     ne.backoff = 0;
-    ne.last_refresh = now;
+    ne.last_refresh = 0;
+    ne.last_play_status = 0;
+    ne.last_pos = -1;
+    ne.ui_toast = 0;
+    ne.stream_retry_at = 0;
     ne.play_rec = ne.play_ms = ne.last_scrobble = 0;
     ne.last_now = now;
     ne.reported = 0;
     prep_clear_locked();
     ne_unlock();
-    if (stream_enable)
-        ne_stream_enable();
-    else if (ne_stream_gen())
-        ne_stream_disable();
+    if (ne_stream_gen()) ne_stream_disable();
+    stream_sync(now);
     pod_start_player(queue, target, CLASS_ALL_SONGS);
     deque_destroy(queue);
 }
@@ -923,7 +930,11 @@ static int queue_insert_slots(ne_slot_t *slots, int n, int after, int *idle) {
         memset(ne.stream_hash, 0, sizeof ne.stream_hash);
         ne.auth_stopped = 0;
         ne.backoff = 0;
-        ne.last_refresh = now;
+        ne.last_refresh = 0;
+        ne.last_play_status = 0;
+        ne.last_pos = -1;
+        ne.ui_toast = 0;
+        ne.stream_retry_at = 0;
         ne.play_rec = ne.play_ms = ne.last_scrobble = 0;
         ne.last_now = now;
         ne.reported = 0;
@@ -938,6 +949,7 @@ static int queue_insert_slots(ne_slot_t *slots, int n, int after, int *idle) {
         s->liked = (unsigned char)(like_key(s->song_id, &key) && like_set_has_locked(key) ? 1 : 0);
     }
     ne_unlock();
+    stream_sync(now);
     ne_timer_update();
     return UPNEXT_ADDED;
 }
@@ -1439,6 +1451,7 @@ static void apply_pending(unsigned now, int *jump_idx) {
                     }
                 }
                 ne_unlock();
+                if (rr != 0) toast_key("Try Again");
                 return;
             }
             ne_unlock();
@@ -1501,14 +1514,23 @@ static void refresh_issue(unsigned now) {
         ne_unlock();
         return;
     }
-    unsigned wait = ne.backoff ? ne.backoff : NE_REFRESH_MS;
-    if (ne.last_refresh && (now - ne.last_refresh) < wait) {
+    void *q = *(void **)PLAY_QUEUE;
+    int pos = mclGetPlayPos(), status = mclGetPlayStatus(), playing = status == 2, paused = status == 3,
+        hook = ne.hook_wait != 0;
+    if (!q || pos < 0) {
         ne_unlock();
         return;
     }
-    void *q = *(void **)PLAY_QUEUE;
-    int pos = mclGetPlayPos(), playing = mclGetPlayStatus() == 2, hook = ne.hook_wait != 0;
-    if (!q || pos < 0 || (!playing && !hook)) {
+    if (playing && ne.last_play_status != 2) ne.last_refresh = 0;
+    if (pos != ne.last_pos && playing) ne.last_refresh = 0;
+    ne.last_pos = pos;
+    ne.last_play_status = status;
+    if (!playing && !paused && !hook) {
+        ne_unlock();
+        return;
+    }
+    unsigned wait = ne.backoff ? ne.backoff : (playing ? NE_REFRESH_MS : NE_REFRESH_PAUSED_MS);
+    if (ne.last_refresh && (now - ne.last_refresh) < wait) {
         ne_unlock();
         return;
     }
@@ -1518,7 +1540,7 @@ static void refresh_issue(unsigned now) {
         ne_slot_t *hs = slot_of(ne.hook_rec);
         if (hs && slot_url_missing_locked(hs, now)) cand[ncand++] = hs->rec_id;
     }
-    if (playing) {
+    if (playing || (paused && !hook)) {
         unsigned first = (unsigned)pos + 1, last = first + window;
         if (last > n) last = n;
         for (unsigned i = first; i < last && ncand < NE_BATCH; ++i) {
@@ -1708,6 +1730,31 @@ unsigned ne_likes_gen(void) {
     return g;
 }
 
+/* UI-thread helper for the player and Queue pages: fetch the account's liked set once the account uid is known. */
+int ne_likes_sync(void) {
+    char uid[NE_ID];
+    if (ne_likes_ready()) return 1;
+    ne_lock();
+    if (ne.likes_uid[0])
+        nl_copy(uid, sizeof uid, ne.likes_uid, n_len(ne.likes_uid));
+    else
+        uid[0] = 0;
+    ne_unlock();
+    if (!uid[0]) {
+        unsigned now = (unsigned)time_now_ms();
+        ne_lock();
+        if (ne.likes_sync_ms && (int)(now - ne.likes_sync_ms) >= 0 && (now - ne.likes_sync_ms) < 1000u) {
+            ne_unlock();
+            return 0;
+        }
+        ne.likes_sync_ms = now ? now : 1u;
+        ne_unlock();
+        if (!ne_api_uid(uid, sizeof uid)) return 0;
+    }
+    ne_likes_need(uid);
+    return ne_likes_ready();
+}
+
 static int ne_uid_ok(const char *s) {
     if (!s || !s[0]) return 0;
     for (unsigned i = 0; s[i]; ++i) {
@@ -1808,6 +1855,27 @@ int ne_start_playqueue(int idx) {
     if (slot_fresh_locked(s, now)) {
         ne_unlock();
         return stock_start_playqueue_trampoline(idx);
+    }
+    if (get_wifisignal() <= 0) {
+        /* Hook 51 can run off the UI thread: the toast is shown on the next UI tick instead of waiting 5 s. */
+        ne.hook_wait = 0;
+        ne.hook_rec = 0;
+        ne.hook_deadline = 0;
+        ne.ui_toast = 1;
+        old_await = ne.refresh_await;
+        if (old_await) {
+            for (unsigned i = 0; i < ne.refresh_req_n && i < NE_BATCH; ++i) {
+                ne_slot_t *rs = slot_of(ne.refresh_req_rec[i]);
+                if (rs) rs->queued = 0;
+            }
+            ne.refresh_await = 0;
+            ne.refresh_req_n = 0;
+            ne.refresh_req_gen = 0;
+        }
+        ne_unlock();
+        if (old_await) ne_api_drop(NE_KIND_URLS, old_await);
+        ne_timer_update();
+        return 1;
     }
     s->dirty = 1;
     s->queued = 0;
@@ -1989,6 +2057,46 @@ static void stream_discard(const char *part, const char *done_path) {
     if (gone && sz > 0) {
         unsigned long long n = (unsigned long long)sz;
         ne_stream_budget_add(n > STREAMTAP_TOTAL_MAX ? STREAMTAP_TOTAL_MAX : (unsigned)n);
+    }
+}
+
+static int stream_need_locked(void) {
+    if (!ne.active || !ne.slots) return 0;
+    for (int i = 0; i < ne.nslots; ++i) {
+        ne_slot_t *s = &ne.slots[i];
+        if (!s->local && ((s->has_url && s->url[0]) || (s->need_url && !s->url_done))) return 1;
+    }
+    return 0;
+}
+
+/* Keep the stream tap in step with playback, queue appends and Cache mode changes; a failed enable retries after 5 s. */
+static void stream_sync(unsigned now) {
+    int mode = ne_cache_mode();
+    ne_lock();
+    int need = stream_need_locked();
+    int changed = !ne.stream_mode_set || ne.stream_mode != mode;
+    ne.stream_mode_set = 1;
+    ne.stream_mode = mode;
+    unsigned retry_at = ne.stream_retry_at;
+    ne_unlock();
+    unsigned gen = ne_stream_gen();
+    if (mode != NE_CACHE_BACKGROUND || !need) {
+        if (gen) ne_stream_disable();
+        ne_lock();
+        ne.stream_retry_at = 0;
+        ne_unlock();
+        return;
+    }
+    if (gen) return;
+    if (!changed && retry_at && (int)(now - retry_at) < 0) return;
+    if (ne_stream_enable()) {
+        ne_lock();
+        ne.stream_retry_at = 0;
+        ne_unlock();
+    } else {
+        ne_lock();
+        ne.stream_retry_at = now ? now + NE_STREAM_RETRY_MS : 1u;
+        ne_unlock();
     }
 }
 
@@ -2183,6 +2291,14 @@ void ne_play_step(unsigned now_ms) { ne_play_step_inner(now_ms); }
 
 static void ne_play_step_inner(unsigned now_ms) {
     ne_browse_sync();
+    int ui_toast = 0;
+    ne_lock();
+    if (ne.ui_toast) {
+        ne.ui_toast = 0;
+        ui_toast = 1;
+    }
+    ne_unlock();
+    if (ui_toast) toast_key("Connect to Wi-Fi first");
     if (ne.qpend.active) {
         int st = queue_pending_state();
         if (st) queue_pending_cancel_result(st);
@@ -2241,6 +2357,7 @@ static void ne_play_step_inner(unsigned now_ms) {
     }
     if (deact) ne_cache_cancel();
     cache_protect_now();
+    stream_sync(now_ms);
     stream_tick(now_ms);
     char saved_id[NE_ID];
     if (ne_cache_take_saved(saved_id, sizeof saved_id) && ne_cache_mode() != NE_CACHE_OFF)

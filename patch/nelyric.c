@@ -15,13 +15,14 @@
 
 #define NE_LYRIC_RETRY_MS 5000u
 #define NE_LYRIC_RETRY_MAX 60000u
+#define NE_LYRIC_WAIT_MS 30000u
 #define NE_LYRIC_KEEP 2048 /* same entry limit as the NetEase audio cache */
 #define NE_LYRIC_TOTAL (128u << 20)
 #define NE_LYRIC_SCAN (NE_LYRIC_KEEP + 1)
 
 static struct {
     char song_id[NE_ID];
-    unsigned req_gen, seq, retry_at, wait_check;
+    unsigned req_gen, seq, retry_at, wait_check, deadline;
     int state; /* 0 none/new, 1 waiting for the worker, 2 done (cached or no lyrics), 3 retry after an error */
     int fails;
 } nl __attribute__((section(".scratch")));
@@ -111,6 +112,7 @@ void ne_lyric_step(unsigned now_ms) {
     while (ne_api_take_kind(NE_KIND_LYRIC, &r)) {
         int matched = nl.state == 1 && r.gen == nl.req_gen && !strcmp(r.song_id, nl.song_id);
         if (matched) {
+            nl.deadline = 0;
             if (r.code == NE_OK && ne_lyric_cache_exists(nl.song_id)) {
                 nl.state = 2;
                 nl.req_gen = 0;
@@ -129,6 +131,7 @@ void ne_lyric_step(unsigned now_ms) {
             /* a late success for this same playing song (A -> B -> A): its cache is valid; reload the rows */
             lyric_clear_wait();
             nl.state = 2;
+            nl.deadline = 0;
             lyric_reload_if_current(r.song_id);
         }
         ne_result_free(&r);
@@ -147,11 +150,20 @@ void ne_lyric_step(unsigned now_ms) {
     }
     if (nl.state == 2) return;
     if (nl.state == 1) {
+        if (nl.deadline && (int)(now_ms - nl.deadline) >= 0) {
+            lyric_clear_wait();
+            nl.state = 3;
+            nl.deadline = 0;
+            nl.fails++;
+            nl.retry_at = now_ms + lyric_backoff(nl.fails);
+            return;
+        }
         if (now_ms - nl.wait_check < 1000) return;
         nl.wait_check = now_ms;
         if (ne_lyric_cache_exists(cur)) {
             lyric_clear_wait();
             nl.state = 2;
+            nl.deadline = 0;
             lyric_reload_if_current(cur);
         }
         return;
@@ -176,11 +188,41 @@ void ne_lyric_step(unsigned now_ms) {
         nl.req_gen = gen;
         nl.state = 1;
         nl.wait_check = now_ms;
+        nl.deadline = now_ms + NE_LYRIC_WAIT_MS;
     } else {
         nl.state = 3;
         nl.fails++;
         nl.retry_at = now_ms + lyric_backoff(nl.fails);
+        nl.deadline = 0;
     }
+}
+
+int ne_lyric_state(void) {
+    void *rec = cc_playing();
+    char cur[NE_ID];
+    if (!rec || !ne_rec_ours(rec) || !ne_rec_song_id(rec, cur, sizeof cur)) return -1;
+    if (strcmp(cur, nl.song_id)) return NE_LYRIC_NONE;
+    return nl.state;
+}
+
+int ne_lyric_retry(void) {
+    void *rec = cc_playing();
+    char cur[NE_ID];
+    if (!rec || !ne_rec_ours(rec) || !ne_rec_song_id(rec, cur, sizeof cur)) return 0;
+    lyric_want(cur);
+    lyric_clear_wait();
+    if (strcmp(cur, nl.song_id)) {
+        lyric_reset();
+        unsigned n = 0;
+        while (cur[n] && n + 1 < sizeof nl.song_id) nl.song_id[n] = cur[n], ++n;
+        nl.song_id[n] = 0;
+    }
+    nl.state = 3;
+    nl.fails = 0;
+    nl.retry_at = 0;
+    nl.deadline = 0;
+    ne_lyric_step((unsigned)time_now_ms());
+    return nl.state == 1;
 }
 
 static int lyric_ent_before(const lyric_ent_t *a, const lyric_ent_t *b) {

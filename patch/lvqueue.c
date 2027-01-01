@@ -28,7 +28,9 @@
 #include "lvhost.h"
 #include "queueshare.h"
 #include "fnv.h"
+#include "neaudio.h"
 #include "neplay.h"
+#include "playmore.h"
 
 #define LVK_LOOK_MS 500
 #define LVK_TILES 16 /* more than the rows that can be in view */
@@ -72,6 +74,7 @@ static unsigned *lvk_blank(void) { return lvk_px(LVK_TILES); }
 static unsigned *lvk_head(void) { return lvk_px(LVK_TILES + 1); }
 
 static int lvk_valid(void) { return grid_list_same(*(void **)PLAY_QUEUE, lvk.list, lvk.count, lvk.first); }
+static int lvk_cache(void *rec) { return rec && ne_cache_path_ours(cc_str(rec, REC_PATH)); }
 
 /* The queue index of row a (negative: the block's earlier tracks). */
 static int lvk_at(int a) { return a < 0 ? lvk.row + a : lvk.base + a; }
@@ -92,7 +95,7 @@ static unsigned lvk_key(void *rec) {
     const char *path = cc_str(rec, REC_PATH);
     unsigned k, h[2];
     if ((k = pc_show_of(path)) != 0 || (k = bk_book_of(path)) != 0) return k | 1;
-    if (qp_srv(rec)) return (unsigned)I(rec, REC_ID) * 2654435761u | 1;
+    if (qp_srv(rec) || lvk_cache(rec)) return (unsigned)I(rec, REC_ID) * 2654435761u | 1;
     if (!*cc_str(rec, REC_ALBUM)) { /* (no tags: the file's own, or its folder queue would share one) */
         so_song_key(rec, h);
         return h[0] | 1;
@@ -124,7 +127,8 @@ static void lvk_row(int a, lyq_row *out) {
         out->title = qp_htext(e), out->sub = e->artist;
     } else if (rec) {
         out->title = qp_text(rec), out->sub = cc_str(rec, REC_ARTIST);
-        out->star = ne_rec_ours(rec) ? ne_rec_liked(rec) : (!qp_srv(rec) && !qp_stream() && fs_has_rec(rec));
+        out->star =
+            ne_rec_ours(rec) ? ne_rec_liked(rec) : (!qp_srv(rec) && !lvk_cache(rec) && !qp_stream() && fs_has_rec(rec));
     } else
         return;
     i = lvk_find(e ? lvk_hist_key(e) : lvk_key(rec));
@@ -148,7 +152,9 @@ static int lvk_picture(void *rec, unsigned side, int radius, unsigned *px) {
         r = ne_rec_ours(rec) ? ne_rec_thumb(rec, url + 7, sizeof url - 7) : sba_rec_cover(rec, url + 7, sizeof url - 7);
         if (r == 0) return LVK_WAIT;
         file = r == 1 ? url : (const char *)0;
-    } else if (qp_stream())
+    } else if (lvk_cache(rec))
+        return LVK_NONE;
+    else if (qp_stream())
         return LVK_NONE;
     else
         file = cc_url(url, qp_key(&lvk.art, rec, lvk.fold));
@@ -248,6 +254,16 @@ static void lvk_block(void) {
     }
 }
 
+/* Whether the playing header or one of the visible rows is a NetEase record: its likes load from this page too. */
+static int lvk_ne_row(void) {
+    void *rec = lvk.list && lvk.row >= 0 ? deque_at(lvk.list, (unsigned)lvk.row) : cc_playing();
+    if (rec && ne_rec_ours(rec)) return 1;
+    if (!lvk.list || !lvk_valid()) return 0;
+    for (unsigned i = 0; i < lvk.count && i < 32; ++i)
+        if (ne_rec_ours(deque_at(lvk.list, i))) return 1;
+    return 0;
+}
+
 /* The queue again. keep: the page stays where it is from the header. */
 static void lvk_read(int keep) {
     void *list = *(void **)PLAY_QUEUE, *rec;
@@ -262,6 +278,7 @@ static void lvk_read(int keep) {
     lvk_block();
     lvk_marks();
     rec = lvk.list && lvk.row >= 0 ? deque_at(lvk.list, (unsigned)lvk.row) : cc_playing();
+    if (lvk_ne_row()) ne_likes_sync();
     lvk.m.fav = lvp_fav(rec);
     lvk.m.podcast = rec && pc_is_path(cc_str(rec, REC_PATH));
     lvk.m.more = rec && !bk_is_path(cc_str(rec, REC_PATH)) && !qp_stream();
@@ -287,10 +304,12 @@ static void lvk_look(void) {
         lyq_changed(1);
     for (i = 0; i < LVK_TILES; ++i) /* a server's cover may be there now */
         if (lvk.tile[i].key && lvk.tile[i].state == LVK_WAIT) lvk.tile[i].key = 0, any = 1;
+    int likes_changed = 0;
     if (lvk.likes_ver != ne_likes_gen()) {
         lvk.likes_ver = ne_likes_gen();
-        any = 1;
+        likes_changed = any = 1;
     }
+    if (lvk_ne_row()) ne_likes_sync();
     {
         void *rec = lvk.list && lvk.row >= 0 ? deque_at(lvk.list, (unsigned)lvk.row) : cc_playing();
         unsigned g = ne_rec_ours(rec) ? ne_likes_gen() : sba_gen();
@@ -301,7 +320,12 @@ static void lvk_look(void) {
         }
     }
     if (lvk.hstate == LVK_WAIT) lvk_header_art(cc_playing()), any = 1;
-    if (any) lyq_redraw();
+    if (any) {
+        if (likes_changed)
+            lyq_changed(1);
+        else
+            lyq_redraw();
+    }
 }
 
 int lvk_work(void) {
@@ -434,6 +458,10 @@ static void *lvk_hist_rec(const qh_entry *e) {
 }
 
 static void lvk_fav_toggle(void *rec) {
+    if (ne_rec_ours(rec) || lvk_cache(rec)) {
+        lvh_toast(TR("Not available while streaming"), 1500);
+        return;
+    }
     int was = fs_has_rec(rec) != 0;
     if (was)
         deleteMusicFromFav(rec);
@@ -505,8 +533,9 @@ static void lvk_menu(int a) {
         if (lvk_marks()) lyq_changed(1); /* (the DLNA service may have started since the look) */
         if (!lvk.m.edit || a >= lvk.m.n) return;
         lvk.mid = (unsigned)I(rec, REC_PATH), lvk.menu_row = a, lvk.menu_base = lvk.base;
+        int ne = ne_rec_ours(rec);
         path = cc_str(rec, REC_PATH), alb = cc_str(rec, REC_ALBUM), art = cc_str(rec, REC_ARTIST);
-        srv = qp_srv(rec), spoken = pc_is_path(path) || bk_is_path(path);
+        srv = qp_srv(rec) || lvk_cache(rec), spoken = pc_is_path(path) || bk_is_path(path);
         fav = !srv && !spoken && !qp_stream() && fs_has_rec(rec) != 0;
         lvk_add_choice(c, &n, TR("Play Next"), "rm_ic_next", RMQ_NEXT, 0, 0);
         lvk_add_choice(c, &n, TR("Play After"), "rm_ic_after", RMQ_AFTER, 0, 0);
@@ -514,6 +543,8 @@ static void lvk_menu(int a) {
             lvk_add_choice(c, &n, TR(fav ? "Undo Favorite" : "Favorite"), fav ? "rm_ic_unfav" : "rm_ic_fav", LVK_FAV, 1,
                            0);
             lvk_add_choice(c, &n, TR("Add to Playlist"), "rm_ic_add", LVK_ADD, 0, 0);
+        }
+        if (ne || (!srv && !spoken && !qp_stream())) {
             if (*alb)
                 lvk_add_choice(c, &n, TR("player_albuminfo"), "player_albuminfo", LVK_ALBUM, nav_hair, 0), nav_hair = 0;
             if (*art) lvk_add_choice(c, &n, TR("player_songerinfo"), "player_songerinfo", LVK_ARTIST, nav_hair, 0);
@@ -564,8 +595,7 @@ static void lvk_pick(int act) {
             } else if (act == LVK_ADD) {
                 if (picker_open_rec(CLASS_ALL_SONGS, rec) > 0) return;
             } else if (act == LVK_ALBUM || act == LVK_ARTIST) {
-                if (!pm_goto_names(cc_str(rec, REC_ALBUM), cc_str(rec, REC_ARTIST), act == LVK_ARTIST))
-                    pod_toast(TR("Not found"));
+                if (!pm_goto_rec(rec, act == LVK_ARTIST)) pod_toast(TR("Not found"));
                 return;
             } else {
                 r = qp_row_act((unsigned)(lvk.base + a), (unsigned)lvk.base, lvk.count, (unsigned)lvk.m.n, act);

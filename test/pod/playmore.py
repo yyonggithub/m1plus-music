@@ -449,4 +449,55 @@ def netease_goto_tests(ctx):
             expect(m.flag() == flag, f'NetEase pm_goto({artist_flag}) leaves SONGER_FLAG={flag} unchanged')
 
 
-SECTIONS = [hook_tests, album_goto_tests, artist_goto_tests, subsonic_goto_tests, netease_goto_tests]
+def goto_rec_tests(ctx):
+    """pm_goto_rec: a record target for NetEase lookup, Subsonic source or local library lookup."""
+    expect = ctx.expect
+    s32 = lambda v: v - (1 << 32) if v & 0x80000000 else v
+    LIB_ND = PSYMS['lib_nd']
+    FORBIDDEN = (
+        'sbs_playing_album', 'sbs_playing_artist', 'album_open_src', 'albums_open_src',
+        'albums_open_artist', 'coverflow_artist', 'navigator_to_with_context', 'navigator_close',
+        'window_close', 'loadLocalClassList', 'loadAlbumList',
+    )
+    # NetEase record: nemusic_open_lookup with its own album/artist and unchanged SONGER_FLAG
+    for artist, title in ((0, 'NE Album'), (1, 'NE Artist')):
+        m = PM(); m.ne_ours = True; m.ne_song_id = '1001'; m.lookup_ret = 1
+        rec = m.record(album='NE Album', artist='NE Artist', title='NE Title'); m.set_flag(1); m.calls = []
+        ret = s32(m.call(PSYMS['pm_goto_rec'], a0=rec, a1=artist, count=4_000_000))
+        touched = [c[0] for c in m.calls if c[0] in FORBIDDEN]
+        lookups = [c for c in m.calls if c[0] == 'nemusic_open_lookup']
+        expect(ret == 1 and lookups == [('nemusic_open_lookup', '1001', artist, title)]
+               and not touched and m.flag() == 1,
+               f'pm_goto_rec NetEase {artist}: opens the lookup, touches no local/Subsonic path ({ret}, {m.calls})')
+
+    # local record: the existing local album/artist path
+    m = PM(); m.ne_ours = False
+    m.class_lists[CLS_ALB] = [m.record(album=a, rid=i + 1) for i, a in enumerate(('Other', 'KIND OF BLUE', 'Zed'))]
+    rec = m.record(album='Kind of Blue', artist='Miles Davis', title='So What', rid=9)
+    m.set_flag(0); m.page('playing_page'); m.calls = []
+    ret = s32(m.call(PSYMS['pm_goto_rec'], a0=rec, a1=0, count=4_000_000))
+    opened = [c[2:] for c in m.calls if c[0] == 'navigator_to_with_context' and c[1] == 'albuminfo_page']
+    expect(ret == 1 and opened == [(CLS_ALB, 1)] and m.flag() == 1,
+           f'pm_goto_rec local album follows the local library path ({ret}, {opened})')
+    m = PM(); m.ne_ours = False
+    m.class_lists[CLS_ART] = [m.record(title='Miles Davis', rid=1)]
+    rec = m.record(album='Kind of Blue', artist='Miles Davis', title='So What', rid=9)
+    m.set_flag(0); m.page('playing_page'); m.calls = []
+    ret = s32(m.call(PSYMS['pm_goto_rec'], a0=rec, a1=1, count=4_000_000))
+    expect(ret == 1 and any(c[0] == 'albums_open_artist' for c in m.calls) and m.stack_names()[-1] == 'm1plus_albums',
+           f'pm_goto_rec local artist follows the local artist path ({ret}, {m.stack_names()})')
+
+    # Subsonic record (the playing one): the existing source album/artist path
+    for artist, key, fn, page in ((0, 'album', 'album_open_src', 'm1plus_album_page'),
+                                  (1, 'artist', 'albums_open_src', 'm1plus_albums_page')):
+        m = PM(); m.ne_ours = False
+        m.sbtrack[-77] = 'tr-9'
+        m.src_rec = {'album': m.record(title='Kind of Blue', rid=-5), 'artist': m.record(title='Miles Davis', rid=-6)}
+        rec = m.record(album='Kind of Blue', artist='Miles Davis', rid=-77)
+        m.play([rec], 0); m.page('playing_page'); m.calls = []
+        ret = s32(m.call(PSYMS['pm_goto_rec'], a0=rec, a1=artist, count=4_000_000))
+        expect(ret == 1 and any(c[0] == fn and c[1] == LIB_ND for c in m.calls) and m.stack_names()[-1] == page,
+               f'pm_goto_rec Subsonic {key} uses the source path ({ret}, {m.calls})')
+
+
+SECTIONS = [hook_tests, album_goto_tests, artist_goto_tests, subsonic_goto_tests, netease_goto_tests, goto_rec_tests]

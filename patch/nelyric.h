@@ -5,6 +5,12 @@
 
 #define NE_LYRIC_DIR CARD_DIR "/ne-lyrics"
 #define NE_LYRIC_CAP 65532u /* text bytes (the stored file adds the 3-byte UTF-8 BOM; the reader's cap is 64 KiB) */
+/* Lightweight state of the playing NetEase song's lyric fetch for the LVGL lyrics side. */
+enum { NE_LYRIC_NONE = 0, NE_LYRIC_LOADING = 1, NE_LYRIC_READY = 2, NE_LYRIC_FAILED = 3 };
+/* Current NetEase song's lyric state (NE_LYRIC_*), or -1 when the playing record is not a NetEase slot. */
+int ne_lyric_state(void);
+/* UI-thread manual retry: arm and start a fresh request for the playing NetEase song now; 1 when queued. */
+int ne_lyric_retry(void);
 
 /* CARD_DIR/ne-lyrics/<hash8>.lrc: the cached synced lyrics file for a NetEase song id. */
 void ne_lyric_cache_path(const char *song_id, char *path, unsigned cap);

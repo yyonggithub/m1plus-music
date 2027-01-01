@@ -24,6 +24,7 @@
 #include "lvcc_view.h"
 #include "lvcc.h"
 #include "lvset.h"
+#include "neaudio.h"
 #include "neplay.h"
 
 #define LVCC_POLL_MS 500
@@ -68,7 +69,8 @@ static struct {
 static const char *const LVCC_SPEED_NAME[PC_SPEEDS] = {"1\xc3\x97", "1.25\xc3\x97", "1.5\xc3\x97", "2\xc3\x97"};
 
 static int lvcc_is_server(void *rec) {
-    return rec && (ne_rec_ours(rec) || sba_rec_track(*(int *)((char *)rec + REC_ID))[0] != 0);
+    return rec && (ne_rec_ours(rec) || ne_cache_path_ours(cc_str(rec, REC_PATH)) ||
+                   sba_rec_track(*(int *)((char *)rec + REC_ID))[0] != 0);
 }
 
 static int lvcc_speed(int src) {

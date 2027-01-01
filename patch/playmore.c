@@ -15,6 +15,7 @@
 #include "artists.h"
 #include "neplay.h"
 #include "nepage.h"
+#include "playmore.h"
 
 static void *pm_flag_owner __attribute__((section(".scratch")));
 static unsigned char pm_flag_prev __attribute__((section(".scratch")));
@@ -164,6 +165,16 @@ int pm_goto_names(const char *album, const char *artist_name, int go_artist) {
 int pm_goto(int artist) {
     pm_no_np = !navigator_window_is_exist("playing_page");
     return (artist ? pm_go_artist((void *)0) : pm_go_album((void *)0)) == RET_STOP;
+}
+
+/* Look up Album/Artist for any record (Queue rows): NetEase lookup, Subsonic source pages, else the local library. */
+int pm_goto_rec(void *rec, int artist) {
+    if (!rec) return 0;
+    pm_no_np = !navigator_window_is_exist("playing_page");
+    if (ne_rec_ours(rec)) return pm_ne_open(rec, artist) == RET_STOP;
+    if (sbs_playing_ours() || sba_rec_track(*(int *)((char *)rec + REC_ID))[0])
+        return pm_lookup_src((void *)0, artist) == RET_STOP;
+    return pm_goto_names(cc_str(rec, REC_ALBUM), cc_str(rec, REC_ARTIST), artist);
 }
 
 /* The hook (tools/pod.py PLAYMORE_INIT): AirPlay/DLNA and fallback use stock More dialog untouched. */

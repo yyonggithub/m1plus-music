@@ -35,6 +35,7 @@
 #include "entries.h"
 #include "podcasts.h"
 #include "books.h"
+#include "neaudio.h"
 #include "qsave.h"
 
 extern int stock_memory_trampoline(void *out);
@@ -105,7 +106,7 @@ static unsigned qs_hash_track(const char *path, unsigned len, int cs, int ce) {
 /* 1 when a queue record has a valid local path. */
 static int qs_local_path(const char *path, unsigned *len_out) {
     unsigned len;
-    if (!path || path[0] != '/') return 0;
+    if (!path || path[0] != '/' || ne_cache_path_ours(path)) return 0;
     len = (unsigned)strlen(path) + 1;
     if (len < 2 || len > QSAVE_PATH_MAX) return 0;
     if (len_out) *len_out = len;
@@ -739,8 +740,9 @@ static int qs_restore_card(void *out) {
         }
     }
 
-    /* Check which saved files can be queued, and query songtable in bounded batches. */
-    for (i = 0; i < h.n; ++i) exists[i] = (unsigned char)qs_playable(paths[i], &refused);
+    /* Check which saved files can be queued, and query songtable in bounded batches. Cache paths are not local rows. */
+    for (i = 0; i < h.n; ++i)
+        exists[i] = (unsigned char)(!ne_cache_path_ours(paths[i]) && qs_playable(paths[i], &refused));
     all = _create_deque("stSongInfo");
     if (!all) goto fail;
     deque_init(all);

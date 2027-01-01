@@ -12,6 +12,8 @@
 #include "entries.h"
 #include "fnv.h"
 #include "lyrics.h"
+#include "neplay.h"
+#include "nelyric.h"
 #include "lvlyr.h"
 
 #define LVLY_SEEK_MS 1500 /* a seek takes the player a moment, and until then it reports the old place */
@@ -180,6 +182,8 @@ void lvly_open(lvn_lyrics *y) {
     y->ms = lvly_ms, y->glyph = lvly_glyph, y->latin = ly_latin, y->split = ly_split, y->join = ly_join;
     y->spring = ly_spring, y->delay = ly_delay, y->opacity = ly_opacity, y->dot_op = ly_dot_op;
     y->none = TR("player_nolyric"), y->find_word = TR("Find Lyrics");
+    y->loading = TR("Loading…"), y->failed = TR("Failed");
+    y->status = -1;
 }
 
 void lvly_track(lvn_lyrics *y) {
@@ -187,19 +191,35 @@ void lvly_track(lvn_lyrics *y) {
     lvly.block = (void *)0;
     y->line = (lvn_line *)0, y->word = (const lvn_word *)0, y->text = (const char *)0,
     y->count = y->plain = y->ready = y->find = 0;
+    y->status = -1;
     ++y->gen;
     lvly.ck.ok = 0, lvly.sought = 0;
     lvly.again = (time_now_ms() + LVLY_SETTLE_MS) | 1;
 }
 
 int lvly_look(lvn_lyrics *y, int again) {
-    int changed = 0, find;
+    int changed = 0, find, st;
     unsigned sig;
     if (lvly.again && (int)(time_now_ms() - lvly.again) >= 0) lvly.again = 0, again = 1;
     sig = lvly_sig();
     if (!y->ready || again || sig != lvly.sig) lvly.sig = sig, changed = lvly_read(y);
-    find = !y->count && get_wifisignal() > 0 && onlineart_can();
-    if (find != y->find) y->find = find, changed = 1, ++y->gen;
+    st = ne_lyric_state();
+    if (st >= 0) {
+        if (!y->count) ne_lyric_request_current();
+        find = st == NE_LYRIC_FAILED;
+    } else
+        find = !y->count && get_wifisignal() > 0 && onlineart_can();
+    if (st != y->status) {
+        y->status = st;
+        changed = 1;
+        ++y->gen;
+    }
+    if (find != y->find) {
+        y->find = find;
+        if (find) y->find_word = st == NE_LYRIC_FAILED ? TR("Try Again") : TR("Find Lyrics");
+        changed = 1;
+        ++y->gen;
+    }
     return changed;
 }
 

@@ -47,6 +47,7 @@ static struct {
     unsigned login_gen;
     unsigned saved_at;
     int loaded, card_loaded, base_ready, net_ready;
+    char uid[NE_ID];
     char jar[NE_COOKIE_MAX];
 } ne __attribute__((section(".scratch")));
 static unsigned ne_mu[8] __attribute__((section(".scratch"), aligned(8)));
@@ -310,6 +311,13 @@ static int ne_whitelist_merged(const char *src, const char *dst) {
         if (h && ne_cookie_hash(dst, ne_whitelist[i]) != h) return 0;
     }
     return 1;
+}
+
+static void ne_stash_uid(const char *uid) {
+    pthread_mutex_lock(ne_mu);
+    ne_init_locked();
+    ne_copy(ne.uid, sizeof ne.uid, uid, ne_strlen(uid));
+    pthread_mutex_unlock(ne_mu);
 }
 
 static void ne_apply_fresh(const char *fresh) {
@@ -1009,6 +1017,7 @@ static int ne_run_poll(ne_job_t *job, ne_result_t *res) {
         int saved = ne_save_jar_locked(cand, 1);
         if (saved >= 0) {
             ne_copy(ne.jar, sizeof ne.jar, cand, ne_strlen(cand));
+            ne.uid[0] = 0;
             ne.auth_gen++;
         }
         pthread_mutex_unlock(ne_mu);
@@ -1034,7 +1043,10 @@ static int ne_run_account(ne_job_t *job, ne_result_t *res) {
     int ok = ne_parse_account(body, len, res->uid, sizeof res->uid, res->nick, sizeof res->nick, &res->vip);
     free(body);
     if (!ok) return biz == 200 ? NE_AUTH : NE_ERR;
-    if (job->cancel_mark == ne.cancel_seq) ne_list_owner_set(res->uid);
+    if (job->cancel_mark == ne.cancel_seq) {
+        ne_list_owner_set(res->uid);
+        ne_stash_uid(res->uid);
+    }
     return NE_OK;
 }
 
@@ -1080,6 +1092,7 @@ static int ne_run_import(ne_job_t *job, ne_result_t *res) {
     int saved = ne_save_jar_locked(cand, 1);
     if (saved >= 0) {
         ne_copy(ne.jar, sizeof ne.jar, cand, ne_strlen(cand));
+        ne_copy(ne.uid, sizeof ne.uid, res->uid, ne_strlen(res->uid));
         ne.auth_gen++;
     }
     pthread_mutex_unlock(ne_mu);
@@ -1105,6 +1118,7 @@ static int ne_run_logout(ne_job_t *job, ne_result_t *res) {
     pthread_mutex_lock(ne_mu);
     ne_init_locked();
     ne_build_base(ne.jar, sizeof ne.jar);
+    ne.uid[0] = 0;
     ne.auth_gen++;
     ne.saved_at = 0;
     ne.base_ready = 1;
@@ -1553,6 +1567,18 @@ int ne_api_logged_in(void) {
     char v[16];
     const char *got = ne_cookie_value(jar, "MUSIC_U", v, sizeof v);
     return got != (const char *)0 && v[0] != 0;
+}
+
+/* Read-only account uid for the playback layer: the last account response, else the persisted list owner. */
+int ne_api_uid(char *out, unsigned cap) {
+    if (!out || !cap) return 0;
+    out[0] = 0;
+    pthread_mutex_lock(ne_mu);
+    ne_init_locked();
+    if (ne.uid[0]) ne_copy(out, cap, ne.uid, ne_strlen(ne.uid));
+    pthread_mutex_unlock(ne_mu);
+    if (out[0]) return 1;
+    return ne_list_owner_get(out, cap);
 }
 
 void ne_api_cancel_all(void) {

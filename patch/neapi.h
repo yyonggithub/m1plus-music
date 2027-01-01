@@ -90,4 +90,6 @@ void ne_api_drop(int kind, unsigned gen); /* free queued results of kind and gen
 int ne_api_step(void);
 unsigned ne_auth_gen(void);
 int ne_api_logged_in(void);
+/* Read-only account uid: the last account response, else the persisted list owner; 1 when written. */
+int ne_api_uid(char *out, unsigned cap);
 void ne_api_cancel_all(void);

@@ -16,7 +16,9 @@
 #include "entries.h"
 #include "covercache.h"
 #include "favset.h"
+#include "neaudio.h"
 #include "neplay.h"
+#include "nelyric.h"
 #include "grid.h"
 #include "libsrc.h"
 #include "picker.h"
@@ -191,7 +193,9 @@ static int lvp_kind(void *rec) {
     if (bk_is_path(p)) return LVN_BOOK;
     return LVN_MUSIC;
 }
-static int lvp_server(void *rec) { return sba_rec_track(*(int *)((char *)rec + REC_ID))[0] != 0; }
+static int lvp_server(void *rec) {
+    return rec && (ne_cache_path_ours(cc_str(rec, REC_PATH)) || sba_rec_track(*(int *)((char *)rec + REC_ID))[0] != 0);
+}
 static int lvp_speed(void) {
     int mode = *(volatile int *)PLAYSPEED_MODE;
     return mode < 0 || mode >= PC_SPEEDS ? 0 : mode;
@@ -204,7 +208,11 @@ int lvp_fav(void *rec) {
     p = cc_str(rec, REC_PATH);
     if (bk_is_path(p) || (!pc_is_path(p) && qp_stream())) return -1;
     if (pc_is_path(p)) return checkFavExist(rec) != 0;
-    if (ne_rec_ours(rec)) return ne_rec_liked(rec) != 0;
+    if (ne_rec_ours(rec)) {
+        int liked = ne_rec_liked(rec) != 0;
+        return ne_likes_ready() ? liked : -1;
+    }
+    if (ne_cache_path_ours(p)) return -1;
     if (!lvp_server(rec)) return fs_has_rec(rec) != 0;
     memset(&x, 0, sizeof x);
     lib_nd.row(&lib_nd, rec, &x);
@@ -303,6 +311,7 @@ static void lvp_track(void *rec) {
     lvp.m.speed = lvp_speed();
     lvp.m.notes_none = TR("No description");
     lvp_meta_sync(rec);
+    if (ne_rec_ours(rec)) ne_likes_sync();
     lvp.m.fav = lvp_fav(rec);
     lvp.fav_gen = ne_rec_ours(rec) ? ne_likes_gen() : sba_gen();
     lvp.m.home = lvt_on() ? lvt_home(rec) : lvp.m.home && !lvp.since; /* (a list lends the cover it opened from) */
@@ -447,7 +456,9 @@ static void lvp_look(void) {
     else if (!wait && !lvp.tags && lvp_meta_sync(rec))
         what = info = 1;
     if (!wait && (lvp_server(rec) || ne_rec_ours(rec))) {
-        unsigned g = ne_rec_ours(rec) ? ne_likes_gen() : sba_gen();
+        int ne = ne_rec_ours(rec);
+        if (ne) ne_likes_sync();
+        unsigned g = ne ? ne_likes_gen() : sba_gen();
         if (g != lvp.fav_gen) {
             int fv = lvp_fav(rec);
             lvp.fav_gen = g;
@@ -1052,6 +1063,7 @@ int lvp_log(char *line, unsigned size) {
 /* What a tap does. */
 /* Like stock manage_myfav (0x4f0030): fill empty title/album/artist/genre from PLAYSONG_ID3INFO before addMyFav. */
 void lvp_fav_add(void *rec) {
+    if (ne_cache_path_ours(cc_str(rec, REC_PATH))) return;
     const char *id3 = lvp_id3_for(rec);
     if (id3) {
         static const unsigned short map[4][2] = {{REC_TITLE, LVP_ID3_TITLE},
@@ -1072,7 +1084,14 @@ void lvp_fav_add(void *rec) {
 }
 
 static void lvp_star(void *rec) {
-    if (ne_rec_ours(rec)) return; /* NetEase liked state is read-only */
+    if (ne_rec_ours(rec)) { /* NetEase liked state is read-only */
+        lvh_toast(TR(ne_likes_ready() ? "Not available while streaming" : "Loading…"), 1200);
+        return;
+    }
+    if (ne_cache_path_ours(cc_str(rec, REC_PATH))) {
+        lvh_toast(TR("Not available while streaming"), 1200);
+        return;
+    }
     if (lvp_server(rec)) {
         int was = lvp_fav(rec);
         if (was < 0) return;
@@ -1436,7 +1455,10 @@ int lvp_act(int what, int arg) {
     else if (what == LVN_MORE)
         lvp_more(rec);
     else if (what == LVN_FIND) {
-        if (get_wifisignal() > 0 && onlineart_can()) onlineart_open_lyrics(); /* (as the stock-drawn page's link) */
+        if (ne_lyric_state() == NE_LYRIC_FAILED) {
+            if (ne_lyric_retry()) lvly_look(&lvp.m.ly, 0);
+        } else if (get_wifisignal() > 0 && onlineart_can())
+            onlineart_open_lyrics(); /* (as the stock-drawn page's link) */
     } else if (what == LVN_SEEK) {
         lvp.m.pos = arg;
         lvn_changed(0);

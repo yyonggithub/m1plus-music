@@ -486,6 +486,8 @@ typedef struct {
     int (*delay)(int i, int c);
     unsigned (*opacity)(int dist);
     unsigned (*dot_op)(int k, int el, int len);
+    const char *loading, *failed; /* NetEase status texts */
+    int status; /* NetEase lyric state (nelyric.h NE_LYRIC_*), -1: not a NetEase record */
 } lvn_lyrics;
 
 /* The track information: rows of a label and a value, then the file's folder. */

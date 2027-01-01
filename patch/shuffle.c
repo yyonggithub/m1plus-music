@@ -1070,9 +1070,12 @@ int pod_queue_remove(unsigned i, int save) { return queue_edit(i, i, 1, save); }
 /* ---------------------------------------------------------------------------
  * NetEase Cloud Music queue helpers (patch/neplay.c, docs/modules/netease.md "Playback"): the playing queue's path of one NetEase
  * record is replaced with a fresh URL, a NetEase record is removed, and a reading of the record id at an index. All take the payload lock
- * and keep Shuffle's saved order and the gapless preload rule the same way the edit engine does.
+ * and keep Shuffle's saved order and the gapless preload rule the same way the edit engine does. Replacement finds the row by REC_ID
+ * anywhere in the queue (current, history or future) without moving the play position or starting playback; only a changed next row
+ * cancels the gapless preload. Removal stays limited to rows after the playing one: removing the current or a history row would have
+ * to renumber the play position.
  */
-static int queue_replace_path(int expected_rec_id, const char *new_path, const char *new_name, int any) {
+static int queue_replace_path(int expected_rec_id, const char *new_path, const char *new_name) {
     void *q;
     char tmp[REC_SIZE], old[REC_SIZE];
     int pos;
@@ -1086,7 +1089,7 @@ static int queue_replace_path(int expected_rec_id, const char *new_path, const c
         return -1;
     }
     unsigned idx = n;
-    for (unsigned i = any ? 0 : (unsigned)pos + 1; i < n; ++i)
+    for (unsigned i = 0; i < n; ++i)
         if (I(deque_at(q, i), REC_ID) == expected_rec_id) {
             idx = i;
             break;
@@ -1126,15 +1129,15 @@ static int queue_replace_path(int expected_rec_id, const char *new_path, const c
 }
 
 int pod_queue_replace_path(int expected_rec_id, const char *new_path) {
-    return queue_replace_path(expected_rec_id, new_path, (const char *)0, 0);
+    return queue_replace_path(expected_rec_id, new_path, (const char *)0);
 }
 
 int pod_queue_replace_netease(int expected_rec_id, const char *new_path, const char *new_name) {
-    return queue_replace_path(expected_rec_id, new_path, new_name, 0);
+    return queue_replace_path(expected_rec_id, new_path, new_name);
 }
 
 int pod_queue_replace_cache_path(int expected_rec_id, const char *new_path) {
-    return queue_replace_path(expected_rec_id, new_path, (const char *)0, 1);
+    return queue_replace_path(expected_rec_id, new_path, (const char *)0);
 }
 
 int pod_queue_remove_netease(int expected_rec_id) {
@@ -1150,12 +1153,12 @@ int pod_queue_remove_netease(int expected_rec_id) {
         return -1;
     }
     unsigned idx = size;
-    for (unsigned i = (unsigned)pos + 1; i < size; ++i)
+    for (unsigned i = 0; i < size; ++i)
         if (I(deque_at(q, i), REC_ID) == expected_rec_id) {
             idx = i;
             break;
         }
-    if (idx >= size) {
+    if (idx >= size || idx <= (unsigned)pos) {
         sh_leave();
         return -1;
     }
