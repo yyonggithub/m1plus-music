@@ -41,5 +41,6 @@ void ne_dl_retime(void);
 void ne_dl_focus(void);
 /* Boot: load the persisted queue (queued/active resume; paused/failed wait for Retry). */
 void ne_dl_boot(void);
-/* Logout: cancel and remove every queued entry and partial file (completed cached songs stay). */
-void ne_dl_clear(void);
+/* Logout: cancel and remove every queued entry and partial file (completed cached songs stay); 0 only once the empty
+ * index is durably saved, -1 on a write or directory sync failure (save_dirty retries it). */
+int ne_dl_clear(void);

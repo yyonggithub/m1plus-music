@@ -253,7 +253,18 @@ static void nl_start_logout(void) {
 static void nl_logout_go(void) {
     if (ne_playing_ours()) stop_player();
     ne_play_stop();
-    ne_dl_clear();
+    if (ne_dl_clear() != 0) {
+        nllog.failed = 1;
+        if (nl.win) {
+            nl.logout_pending = 0;
+            nl.logout_failed = 1;
+            nl.state = NL_LOGGED_IN_VIEW;
+            nl.status_key = "Failed";
+            nl.status_import = 0;
+            nl_update();
+        }
+        return;
+    }
     if (nl.win) {
         nl_start_logout();
     } else {
@@ -316,10 +327,7 @@ static int nl_on_logout(void *ctx, void *e) {
         nl_update();
         return RET_OK;
     }
-    if (ne_playing_ours()) stop_player();
-    ne_play_stop();
-    ne_dl_clear();
-    nl_start_logout();
+    nl_logout_go();
     return RET_OK;
 }
 
@@ -457,7 +465,6 @@ static void nl_handle(ne_result_t *r) {
         nllog.failed = 0;
         nl.nick[0] = 0;
         nl.vip = 0;
-        ne_dl_clear();
         navigator_back();
         return;
     }
@@ -522,7 +529,6 @@ static void nl_wait_timeout(unsigned now) {
             nl.logout_failed = 0;
             nl.nick[0] = 0;
             nl.vip = 0;
-            ne_dl_clear();
             navigator_back();
         }
         return;

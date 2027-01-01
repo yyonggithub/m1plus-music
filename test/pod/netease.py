@@ -2395,6 +2395,83 @@ def login_ui_tests(ctx):
            and m.call(PSYMS['ne_api_logged_in'], count=1_000_000) == 0,
            'reopening after a closed-page logout failure allows retrying it')
 
+    # Sign Out waits for a durable empty download index before /api/logout or credential removal
+    def queue_one_download(m, sid):
+        rows = _rows_buf(m, _specs([int(sid)], title='Logout Song'))
+        expect(_s32(m.call(PSYMS['ne_dl_add'], a0=rows, a1=1, count=10_000_000)) == 1
+               and m.call(PSYMS['ne_dl_count'], count=1_000_000) == 1
+               and m.fs.get(NE_DL_INDEX, b'').startswith(b'M1DL1 1\n'),
+               'a queued download is saved before Sign Out')
+
+    for label, injection in (('index temp write', ('write', NE_DL_INDEX + '.tmp')),
+                             ('ne-dl directory fsync', ('fsync', NE_DL_DIR))):
+        m = login_m([prof, {'rc': 0, 'code': 200, 'body': b'{"code":200}'}], jar=JAR)
+        rr, tick = login_open(m); login_step(m); login_tick(m, tick)
+        expect(rr == 0 and m.call(PSYMS['nelogin_state'], count=100000) == NL_LOGGED_IN_VIEW,
+               'the account view opens before the sign-out clear gate test')
+        queue_one_download(m, '7901')
+        m.fail.add(injection)
+        m.confirm_yes = True
+        g0 = m.call(PSYMS['ne_auth_gen'], count=100000)
+        reqs0 = len(m.site.reqs)
+        m.calls = []
+        m.click('ne_login_logout')
+        click_calls = list(m.calls)
+        step = m.call(PSYMS['ne_api_step'], count=1_000_000)
+        expect(step == 0 and m.call(PSYMS['nelogin_state'], count=100000) == NL_LOGGED_IN_VIEW
+               and status_now(m) == 'Failed' and shows(m, 'ne_login_status')
+               and shows(m, 'ne_login_nick') and shows(m, 'ne_login_vip') and shows(m, 'ne_login_logout')
+               and shows(m, 'ne_login_retry') and m.text('ne_login_retry') == 'Retry'
+               and m.call(PSYMS['ne_api_logged_in'], count=1_000_000) == 1
+               and NE_COOKIE in m.fs and m.call(PSYMS['ne_auth_gen'], count=100000) == g0
+               and not any(c[0] == 'pthread_create' for c in click_calls)
+               and not any(q['url'].endswith('/api/logout') for q in m.site.reqs[reqs0:])
+               and ('navigator_back',) not in click_calls,
+               f'a failing {label} blocks Sign Out, keeps the session and shows Failed with Retry ({status_now(m)}, {m.site.reqs[reqs0:]})')
+        m.fail.discard(injection)
+        m.site.answers = [{'rc': 0, 'code': 200, 'body': b'{"code":200}'}]
+        m.click('ne_login_retry'); login_step(m); m.calls = []; login_tick(m, tick)
+        expect(m.fs.get(NE_DL_INDEX) == b'M1DL1 1\n'
+               and ('navigator_back',) in m.calls and NE_COOKIE not in m.fs
+               and m.call(PSYMS['ne_dl_count'], count=1_000_000) == 0
+               and m.call(PSYMS['ne_api_logged_in'], count=1_000_000) == 0
+               and m.call(PSYMS['ne_auth_gen'], count=100000) == g0 + 1
+               and any(q['url'].endswith('/api/logout') for q in m.site.reqs[reqs0:]),
+               f'Retry after a failing {label} durably clears downloads then finishes logout')
+
+    # A failed clear survives closing the page and Retry works after reopening it
+    m = login_m([prof, {'rc': 0, 'code': 200, 'body': b'{"code":200}'}], jar=JAR)
+    rr, tick = login_open(m); login_step(m); login_tick(m, tick)
+    queue_one_download(m, '7902')
+    m.fail.add(('fsync', NE_DL_DIR))
+    m.confirm_yes = True
+    g0 = m.call(PSYMS['ne_auth_gen'], count=100000)
+    reqs0 = len(m.site.reqs)
+    m.click('ne_login_logout')
+    expect(m.call(PSYMS['nelogin_state'], count=100000) == NL_LOGGED_IN_VIEW
+           and status_now(m) == 'Failed' and shows(m, 'ne_login_retry') and m.text('ne_login_retry') == 'Retry',
+           'the account view reports the failed download clear before closing')
+    dfn, dctx = m.bound[(m.win, O['EVT_DESTROY'])]
+    m.call(dfn, a0=dctx, a1=0, count=5_000_000)
+    rr, tick = login_open(m)
+    expect(rr == 0 and m.call(PSYMS['nelogin_state'], count=100000) == NL_LOGGED_IN_VIEW
+           and status_now(m) == 'Failed' and shows(m, 'ne_login_status')
+           and shows(m, 'ne_login_nick') and shows(m, 'ne_login_vip') and shows(m, 'ne_login_logout')
+           and shows(m, 'ne_login_retry') and m.text('ne_login_retry') == 'Retry'
+           and m.call(PSYMS['ne_api_logged_in'], count=1_000_000) == 1 and NE_COOKIE in m.fs
+           and m.call(PSYMS['ne_auth_gen'], count=100000) == g0
+           and not any(q['url'].endswith('/api/logout') for q in m.site.reqs[reqs0:]),
+           'reopening the sign-in page preserves the failed download clear and keeps the session')
+    m.fail.discard(('fsync', NE_DL_DIR))
+    m.site.answers = [{'rc': 0, 'code': 200, 'body': b'{"code":200}'}]
+    m.click('ne_login_retry'); login_step(m); m.calls = []; login_tick(m, tick)
+    expect(m.fs.get(NE_DL_INDEX) == b'M1DL1 1\n'
+           and ('navigator_back',) in m.calls and NE_COOKIE not in m.fs
+           and m.call(PSYMS['ne_api_logged_in'], count=1_000_000) == 0
+           and m.call(PSYMS['ne_auth_gen'], count=100000) == g0 + 1
+           and any(q['url'].endswith('/api/logout') for q in m.site.reqs[reqs0:]),
+           'reopening after a failed clear lets Retry clear durably and finish logout')
+
     # transient poll network errors keep the QR with backoff; auth/blocked end it immediately
     key_ok = {'rc': 0, 'code': 200, 'body': b'{"code":200,"unikey":"kc"}'}
     m = login_m([key_ok, {'rc': 6, 'code': 0, 'body': b''}, {'rc': 0, 'code': 200, 'body': b'{"code":801}'}])
@@ -10694,6 +10771,22 @@ def download_tests(ctx):
            and f'{NE_DL_DIR}/7804.part' not in m.fs and f'{NE_DL_DIR}/7804.part.etag' not in m.fs
            and f'{NE_AUDIO_DIR}/7805.flac' in m.fs and m.call(PSYMS['ne_cache_lookup'], a0=m.cstr('7805'), a1=0, count=2_000_000) == 1,
            'sign-out clears the queue/parts and keeps completed cached songs')
+
+    # direct ne_dl_clear reports failure until the empty index is durably saved
+    for label, injection in (('empty index temp write', ('write', NE_DL_INDEX + '.tmp')),
+                             ('ne-dl directory fsync', ('fsync', NE_DL_DIR))):
+        st = {}
+        m, st = _dl_m(st)
+        rows = _rows_buf(m, _specs([7806], title='Clear Gate'))
+        m.call(PSYMS['ne_dl_add'], a0=rows, a1=1, count=10_000_000)
+        m.fail.add(injection)
+        r = _s32(m.call(PSYMS['ne_dl_clear'], count=10_000_000))
+        expect(r == -1 and m.call(PSYMS['ne_dl_count'], count=1_000_000) == 0,
+               f'ne_dl_clear returns -1 on a failing {label} ({r})')
+        m.fail.discard(injection)
+        r = _s32(m.call(PSYMS['ne_dl_clear'], count=10_000_000))
+        expect(r == 0 and m.fs.get(NE_DL_INDEX) == b'M1DL1 1\n',
+               f'ne_dl_clear returns 0 after the empty index is durably saved ({r})')
 
 
 def download_ui_tests(ctx):

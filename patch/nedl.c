@@ -445,7 +445,7 @@ static int dl_save(void) {
     }
     int rc = m1_card_write(NE_DL_DIR, NE_DL_INDEX, buf, at, (const void *)0, 0);
     free(buf);
-    if (rc < 0) {
+    if (rc != 0) {
         dl.save_dirty = 1;
         return -1;
     }
@@ -1521,9 +1521,9 @@ void ne_dl_boot(void) {
     dl_update_timer();
 }
 
-void ne_dl_clear(void) {
+int ne_dl_clear(void) {
     dl_load();
-    if (!dl.loaded || !dl.e) return;
+    if (!dl.loaded) return -1;
     if (dl.job) dl.job->cancel = 1;
     if (dl.req_busy) {
         ne_api_drop(NE_KIND_DL_URLS, dl.req_gen);
@@ -1552,7 +1552,8 @@ void ne_dl_clear(void) {
     }
     dl_struct_bump();
     dl_recalc_reserved();
-    dl_save();
+    int r = dl_save() == 0 ? 0 : -1;
     dl_bump();
     dl_update_timer();
+    return r;
 }
