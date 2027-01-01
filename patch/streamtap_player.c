@@ -14,7 +14,7 @@
 
 #define STREAM_READ 0x4a6014u
 #define STREAMTAP_SLOTS 4
-#define STREAMTAP_COMPLETED 16
+#define STREAMTAP_COMPLETED 8
 #define STREAMTAP_RECHECK_MS 1000
 
 static unsigned long long tap_mutex[8] __attribute__((section(".data")));

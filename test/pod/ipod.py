@@ -472,7 +472,7 @@ def open_tests(ctx):
     expect(('widget_load_image', 'ipod_placeholder') in [c_[:2] for c_ in m.calls] and not any(c_[:2] == ('widget_load_image', 'p_default') for c_ in m.calls), 'the placeholder is the Pod\'s own image, not the stock disc')
     # background / foreground / destroy
     m.calls = []; m.fire(EVT_BG, WIN)
-    expect(('lvh_retime', 250) in m.calls, 'to the background: host slows and page pauses')
+    expect(('lvh_retime', 1000) in m.calls, 'to the background: host slows and page pauses')
     m.calls = []; m.fire(EVT_FG, WIN)
     m.first()
     expect(('timer_modify', 0x777, O['IP_PAN_MS']) in m.calls, 'to the foreground: pace is armed again')
@@ -1615,13 +1615,13 @@ def pane_tests(ctx):
     expect(('loadLocalClassList', O['CLASS_ALBUMS']) in settle(m), 'and a new random cover is chosen (the album query runs again)')
     m.top_main = 0
     c = tick(m)
-    expect(('lvh_retime', 250) in c and not [x for x in c if x[0] in ('widget_load_image', 'loadLocalClassList')], 'another window in front: slow, and nothing is decoded or queried')
+    expect(('lvh_retime', 1000) in c and not [x for x in c if x[0] in ('widget_load_image', 'loadLocalClassList')], 'another window in front: slow, and nothing is decoded or queried')
     m.top_main = WIN
     tick(m)
     m.first(); c = list(m.calls)
     expect(('timer_modify', 0x777, FAST) in c, 'in front again: fast')
     m.calls = []; m.fire(EVT_BG, WIN)
-    expect(('lvh_retime', 250) in m.calls, 'to the background: host slows (nothing runs behind another page)')
+    expect(('lvh_retime', 1000) in m.calls, 'to the background: host slows (nothing runs behind another page)')
     m.calls = []; m.fire(EVT_FG, WIN)
     m.first(); c = list(m.calls)
     expect(('timer_modify', 0x777, FAST) in c, 'and comes back with the page at the fast interval')

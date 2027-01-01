@@ -324,14 +324,14 @@ def unlock_snap_tests(ctx):
     m6.destroy()
 
     # 6. Direct screen wake (lvh_on_dark / lvh_on_wake) on a non-Now-Playing list does NOT run page->front()
-    #    and immediately retimes the timer from 250 ms dark cadence back to LVH_TICK_MS (8 ms).
+    #    and immediately retimes the timer from 1 s dark cadence back to LVH_TICK_MS (8 ms).
     m7 = L.LVG()
     m7.playlist()
     m7.call(PSYMS['lvh_on_dark'], count=10_000)
     m7.screen(False)
     m7.tick(1)
-    expect(m7._lvh_period == 250,
-           f'screen-off tick slows lvh timer to 250 ms dark period ({m7._lvh_period})')
+    expect(m7._lvh_period == 1000,
+           f'screen-off tick slows lvh timer to 1 s dark period ({m7._lvh_period})')
     m7.calls = []
     m7.call(PSYMS['lvh_on_wake'], count=BIG)
     wake_calls = list(m7.calls)

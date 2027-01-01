@@ -523,7 +523,7 @@ def life_tests(ctx):
     m = machine(); enter(m)
     for _ in range(3): tick(m)
     m.calls = []; m.fire(O['EVT_WINDOW_TO_BG'], ip.WIN)
-    expect(('lvh_retime', 250) in m.calls, 'to the background (a window above, the screen off): host slows')
+    expect(('lvh_retime', 1000) in m.calls, 'to the background (a window above, the screen off): host slows')
     m.calls = []; m.fire(O['EVT_WINDOW_TO_FG'], ip.WIN)
     expect(('loadLocalClassList', O['CLASS_ALBUMS']) in m.calls, 'back in front: the albums are read again')
     m.timers = []; m.first()
