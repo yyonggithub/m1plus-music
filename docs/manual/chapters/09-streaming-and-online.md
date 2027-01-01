@@ -48,6 +48,35 @@ Open **Extras → Subsonic** to browse, stream and cache music from any Subsonic
 
 > **Limits:** Subsonic lists hold up to 10,000 songs; playlists and favourites hold up to 3,000 songs; a single play queue holds up to 500 songs (from the tapped song in a longer list).
 
+## NetEase Cloud Music
+
+Open **Extras → NetEase Cloud Music** over Wi-Fi to browse your account, stream songs and keep music offline. NetEase collections are read-only on this player: browsing, playback, liked indicators, local cache, downloads and export are available, while playlist/album/like writes are disabled. NetEase music stays separate from your local library, Favorites, playlists, pinned items and listening history.
+
+### Sign in and account
+
+- On the signed-out screen tap **Scan with NetEase Cloud Music** (or **… → Scan with NetEase Cloud Music**) and scan the QR code with the NetEase Cloud Music app. **Refresh QR Code** requests a new code after expiry; the page shows scanned and expired states; confirm the sign-in on your phone.
+- To sign in with a cookie instead, create `.m1plus/netease-cookie-import.txt` on the card (up to 16 KiB, optional `Cookie:` prefix, `;`-separated pairs) and choose **Import Cookie**. The signed-out screen's **Import Cookie** button opens the page and imports immediately. The file is removed only after the cookie is verified; a bad file stays on the card and the session is unchanged. Verification requests also mention importing a cookie file.
+- Signed in, the root shows your account (nickname and membership), Recommendations, Charts, Artists, Search, Podcasts, My Music and Cached Songs; **Downloads** appears above Cached Songs while the queue is non-empty, and **Exporting...** appears while a move runs. The top **…** menu opens Account, Refresh Data, Settings, Select and (where available) Download. An offline/account error keeps the account view with the reason and **Retry**; **Sign Out** asks first (cancelling an active move before finishing), stops NetEase playback, clears the download queue and removes the session files; already cached audio stays on the card. A failed sign-out keeps you signed in with **Failed** and **Retry**.
+
+### Browse, search and play
+
+- Lists show cached data immediately and refresh in the background when older than five minutes; **… → Refresh Data** refreshes the current page and keeps your scroll position. Failed pages show **Tap to Retry**; auth errors open sign-in and verification errors open cookie import directly.
+- On sortable lists, **…** opens the view/sort card: Grid/List, sort order, **Select** and **Refresh Data**. **Search** remembers the last query and category; songs can be played, added to Play Next/After, downloaded or used in selection mode. **Cached Songs** groups cached audio by artist/album or shows a flat list, sorted by Recent/Most Played/A–Z, with usage and free-space info and **Clear All** (after a confirmation with count/size).
+- Selection follows the selected songs across refresh, sorting and paging, and selected groups (artists/albums) expand to their songs in display order.
+- Tapping a song starts playback; URL availability is refreshed in the background for the current and upcoming queue tracks. If Wi-Fi is unavailable, cached songs still play and uncached ones say **Connect to Wi-Fi first**.
+- In LVGL Now Playing/Queue, NetEase songs use the shared covers, lyrics, queue and playback controls. The favourite star is a read-only liked indicator (neutral until likes load; tapping only shows a hint). **… → Look up Album / Look up Artist** and the Queue row/header lookups open the matching NetEase album or artist page. The lyrics page shows Loading, No lyrics, or Failed with **Try Again** when a lyric fetch can be retried.
+- **… → Settings → Audio Quality** picks Standard, Higher, Very High, Lossless, Hi-Res or Master; returned levels such as HD Effect, Immersive, Panorama or Dolby are shown in track info.
+- **… → Settings → Cache** chooses **While Playing** (default: stream the song while caching it, up to 8 GB, with usage/free shown) or **Off**. Cached songs can be played offline and are listed under Cached Songs.
+
+### Downloads and export
+
+- Choose **Download** in a song's **…** sheet, **Download** from a list's **…** menu where available, or use **Select** and the bottom Download action. Trial songs are skipped with a **Skipped** message; already cached songs say **Already downloaded**. The sheet switches to Pause/Resume/Retry/Cancel Download as the row changes.
+- The **Downloads** page summarises count, downloaded bytes and free space, and shows `Waiting`, `Downloading` (percent, or bytes when the total size is unknown), `Paused` (percent/bytes) and `Failed: <reason>`. Tap a row to pause or resume it; the sheet offers Pause/Resume/Retry/Cancel.
+- To move cached or downloaded songs onto the card, use **Cached Songs → … → Select**, tick songs or artist/album groups, choose **Move to Folder**, pick the destination and tap **Move Here**. The player writes the audio with tags plus cover/lyric sidecars, removes the cached copy after success, and shows **Moving Songs** with the destination path, per-song progress and Cancel; after it finishes, failed rows can be restarted with **Retry**. If removing the cached copy fails, the song stays in cache marked **Cache kept** as a warning. An active move keeps running if you navigate away.
+- **Cached Songs → … → Refresh Data** reloads the list; **Clear All** removes all cached entries after confirming. Removing a cached song that is playing or queued asks first. Caches and NetEase state live under `.m1plus/` on the card; lists, covers, lyrics and stream files are trimmed automatically.
+
+> **Limits:** lists hold up to 1,000 rows; the audio cache is capped at 8 GB and 2,048 entries; the download queue holds up to 500 songs and transfers one at a time; a move handles up to 2,048 selected songs; only trusted HTTPS requests are sent; cookie and cache files are plain text. Background/traffic behaviour follows the same Wi-Fi and power rules as other network pages.
+
 ## Listening Stats and Scrobbling
 
 ### Listening Stats

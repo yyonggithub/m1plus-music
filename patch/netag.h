@@ -1,7 +1,4 @@
-/* Container tag writer for exported NetEase cache songs (patch/netag.c, docs/modules/neexport.md).
- *
- * Copyright (c) 2026 Xin. MIT licence (see LICENSE).
- */
+/* Container tag writer for exported NetEase cache songs (patch/netag.c, docs/modules/neexport.md). */
 #pragma once
 
 #define NT_OK 0

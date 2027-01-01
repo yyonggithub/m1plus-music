@@ -49,6 +49,8 @@ SOURCES = ['m1plus.c', 'common.c', 'filetime.c', 'libload.c', 'menu.c', 'coverca
 
 # LibriVox (patch/bknet.c, patch/bkdl.c) and public C helpers tested directly: kept by the linker
 BN_KEEP = ['bd_fat', 'bd_present', 'pn_arch_code', 'pn_current', 'lvset_active_page', 'lvpeq_active_view', 'lvlupick_scan_done', 'lvcc_open', 'lvcc_is_open', 'lvradioinfo_open', 'lvsonginfo_open', 'lvcovlist_open']
+# NetEase entry points and helpers the tests call directly, passed as linker roots so --gc-sections keeps
+# them even when their only production caller is optional. Some entries also have page/playback callers.
 NE_KEEP = ['ne_quality_level', 'ne_quality_label', 'ne_level_label', 'neqr_make', 'ne_rows_free', 'ne_parse_login_code', 'ne_parse_qr_key',
            'ne_parse_account', 'ne_parse_ids', 'ne_parse_likes', 'ne_parse_rows', 'ne_parse_rows_uid', 'ne_parse_urls', 'ne_cookie_merge', 'ne_cookie_value', 'ne_cookie_parse_import',
            'ne_result_free', 'ne_api_start', 'ne_api_guard', 'ne_api_key', 'ne_api_poll_qr', 'ne_api_verify', 'ne_api_import', 'ne_api_logout',
@@ -66,7 +68,11 @@ NE_KEEP = ['ne_quality_level', 'ne_quality_label', 'ne_level_label', 'neqr_make'
            'pod_queue_replace_path', 'pod_queue_remove_netease', 'pod_queue_id_at', 'queuepage_netease_jump_complete',
            'ne_export_arm', 'ne_export_begin', 'ne_export_disarm', 'ne_export_active', 'ne_export_count', 'ne_export_row',
            'ne_export_fail_count', 'ne_export_warn_count', 'ne_export_cancel', 'ne_export_close', 'ne_export_err_key',
-           'ne_export_component', 'ne_export_paths', 'lupick_open_move', 'nt_write', 'nt_write_step', 'nt_type_of']   # helpers the tests call directly until the NetEase pages call them
+           'ne_export_component', 'ne_export_paths', 'ne_export_target', 'ne_export_retry', 'lupick_open_move', 'nt_write', 'nt_write_step', 'nt_type_of',
+           'ne_api_uid', 'ne_cache_cancel', 'ne_cache_index_unreadable', 'ne_cache_lookup', 'ne_cache_mode', 'ne_cache_mode_key', 'ne_cache_path_for',
+           'ne_cache_path_ours', 'ne_cache_protect_set', 'ne_cache_rows', 'ne_cache_set', 'ne_cache_take_saved', 'ne_cover_cancel_queued',
+           'ne_likes_sync', 'ne_lyric_state', 'ne_lyric_retry', 'ne_parse_playlist_info', 'ne_play_start_cached', 'ne_play_timer_active',
+           'ne_playlist_info_free', 'ne_quality_get', 'ne_quality_set', 'ne_rec_song_id', 'ne_stream_budget_shrink', 'ne_stream_disk_bytes']
 
 # Settings > Bluetooth control layer (patch/btset.c): the entry point the page (patch/btpage.c) does not call, kept by the linker; test/pod/btset.py calls these
 BS_KEEP = ['bs_codec_key']

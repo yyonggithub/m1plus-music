@@ -1,8 +1,5 @@
-/* NetEase stream cache demo-side control (patch/nestream.c): writes/removes the hciplayer stream tap control file and
- * keeps the generation and budgets for the current While Playing session.
- *
- * Copyright (c) 2026 Xin. MIT licence (see LICENSE).
- */
+/* NetEase stream cache demo-side control (patch/nestream.c): writes and removes the hciplayer stream tap control file
+ * and keeps the generation and budgets for the current While Playing session. */
 #pragma once
 
 /* Boot cleanup: unlink the control file and, when the card is mounted, clear STREAMTAP_DIR. */

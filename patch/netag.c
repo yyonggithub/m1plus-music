@@ -12,6 +12,7 @@
 
 #define NT_CHUNK 65536u
 #define NT_ENOSPC_ERRNO 28
+#define NT_EDQUOT_ERRNO 1133 /* MIPS o32 errno numbers */
 #define NT_ID3_MAX 0x0fffffffu
 #define NT_FLAC_MAX 0x00ffffffu
 
@@ -47,8 +48,22 @@ int nt_type_of(const char *type) {
     return 0;
 }
 
-/* The errno of the call that just failed: NT_ENOSPC when the volume is full, else NT_EIO. */
-static int nt_errcode(void) { return *__errno_location() == NT_ENOSPC_ERRNO ? NT_ENOSPC : NT_EIO; }
+/* The errno of the call that just failed: NT_ENOSPC when the volume is full or over quota, else NT_EIO. */
+static int nt_errcode(void) {
+    int e = *__errno_location();
+    return e == NT_ENOSPC_ERRNO || e == NT_EDQUOT_ERRNO ? NT_ENOSPC : NT_EIO;
+}
+
+/* Skip a leading UTF-8 BOM when the text is long enough to hold one; returns the new text and its length. */
+static const char *nt_lyrics(const char *s, unsigned *len) {
+    unsigned n = nt_len(s);
+    if (n >= 3 && (unsigned char)s[0] == 0xef && (unsigned char)s[1] == 0xbb && (unsigned char)s[2] == 0xbf) {
+        s += 3;
+        n -= 3;
+    }
+    if (len) *len = n;
+    return s;
+}
 
 static int nt_write_all(int fd, const void *data, unsigned n) {
     const char *p = (const char *)data;
@@ -339,11 +354,7 @@ static int nt_write_flac(const nt_job_t *j, nt_progress_t *p) {
     if (j->track) trk_len = nt_dec(j->track, trk);
     if (j->disc) dsc_len = nt_dec(j->disc, dsc);
     if (j->year) yr_len = nt_dec(j->year, yr);
-    if (lyrics) {
-        const unsigned char *p = (const unsigned char *)lyrics;
-        if (p[0] == 0xef && p[1] == 0xbb && p[2] == 0xbf) lyrics += 3;
-        lyr_len = nt_len(lyrics);
-    }
+    if (lyrics) lyrics = nt_lyrics(lyrics, &lyr_len);
 
     sfd = open(j->src, O_RDONLY, 0);
     if (sfd < 0) {
@@ -693,11 +704,7 @@ static int nt_write_m4a(const nt_job_t *j, nt_progress_t *p) {
     char yr[12];
 
     if (j->year) yr_len = nt_dec(j->year, yr);
-    if (lyrics) {
-        const unsigned char *p = (const unsigned char *)lyrics;
-        if (p[0] == 0xef && p[1] == 0xbb && p[2] == 0xbf) lyrics += 3;
-        lyr_len = nt_len(lyrics);
-    }
+    if (lyrics) lyrics = nt_lyrics(lyrics, &lyr_len);
 
     sfd = open(j->src, O_RDONLY, 0);
     if (sfd < 0) {
@@ -921,11 +928,7 @@ static int nt_write_mp3(const nt_job_t *j, nt_progress_t *p) {
     if (has_trk) nt_pair(j->track, trk);
     if (has_dsc) nt_pair(j->disc, dsc);
     if (has_yr) yr[nt_dec(j->year, yr)] = 0;
-    if (lyrics) {
-        const unsigned char *p = (const unsigned char *)lyrics;
-        if (p[0] == 0xef && p[1] == 0xbb && p[2] == 0xbf) lyrics += 3;
-        lyr_len = nt_len(lyrics);
-    }
+    if (lyrics) lyrics = nt_lyrics(lyrics, &lyr_len);
 
     sfd = open(j->src, O_RDONLY, 0);
     if (sfd < 0) {

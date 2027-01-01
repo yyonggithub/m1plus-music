@@ -81,7 +81,7 @@ Every special file or folder M1+ Music reads or writes on your microSD card:
 | `.scrobbler.log` | Pending offline scrobble queue (`.sent` and `.rejected` store processed entries). |
 | `artist-exceptions.txt` | Protected artist names that **Split Artists** must never split (one per line). |
 | `genre-exceptions.txt` | Protected genre names that **Split Genres** must never split (one per line). |
-| `.m1plus/` | Internal M1+ Music data: `home-pins`, `listens`, `subsonic.conf`, `scrobble-uploads`. |
+| `.m1plus/` | Internal M1+ Music data: `home-pins`, `listens`, `subsonic.conf`, `scrobble-uploads`, and NetEase data: `netease-cookie`, `netease-cookie-import.txt`, `ne-audio/` (audio cache and `index`), `ne-lists/`, `ne-lyrics/`, `ne-art/`, `ne-cache-art/`, `ne-dl/`, `ne-stream/`. |
 
 ## Troubleshooting and recovery
 

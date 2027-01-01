@@ -1,5 +1,5 @@
-/* NetEase compatibility helpers for the AWTK NetEase window (patch/nepage.c, patch/nelogin.c, patch/lupick.c, patch/nerowmenu.c,
- * patch/viewsort.c, patch/lift.c): old common/grid/azlist/selmode helpers removed from upstream 1.14.1's LVGL UI. */
+/* AWTK compatibility helpers for the NetEase, row-sheet, view-sort and folder-picker windows (patch/nepage.c, nelogin.c,
+ * lupick.c, nerowmenu.c, viewsort.c, lift.c): the shared grid/azlist/selmode helpers these AWTK pages need. */
 #include "offsets.inc"
 #include "stock.h"
 #include "common.h"
@@ -556,11 +556,11 @@ void az_bind_rail(az_t *az, int (*on)(void *, void *), int (*paint)(void *, void
 
 /* The sections of the stock Title order. It sorts by the whole title (toolsQueryDbTable's comparator) and the Initial is the scan's first surviving character, so the
  * two only roughly agree (a symbol that sorts after 'z', an accented letter, a dropped kana, a CJK title placed by its whole pinyin): the songs are not in runs of
- * equal letters (V2.1oGS made a section per run and fell back to a plain list over SG_MAX_SEC runs: on the device no headers, no rail). The list keeps the stock
- * order (the play queue), so the sections are the non-decreasing labelling of the songs that puts the most of them under their own letter: a stray stays in the
- * section around it and cannot open one early. One pass forward keeps m[r] = the most songs labelled correctly so far with a last label <= r and, per song, a
- * bit per rank that says the best for r came from a lower label; one pass back reads the labels off; a section starts where the label changes. 4 bytes per
- * song, for the duration of the call; no memory = a plain list. At most SG_RANKS sections. */
+ * equal letters, and a section per run would leave no headers and no rail over SG_MAX_SEC runs. The list keeps the stock order (the play queue), so the sections
+ * are the non-decreasing labelling of the songs that puts the most of them under their own letter: a stray stays in the section around it and cannot open one
+ * early. One pass forward keeps m[r] = the most songs labelled correctly so far with a last label <= r and, per song, a bit per rank that says the best for r
+ * came from a lower label; one pass back reads the labels off; a section starts where the label changes. 4 bytes per song, for the duration of the call; no
+ * memory = a plain list. At most SG_RANKS sections. */
 
 /* The Year order's sections (Albums, list mode): the albums are already sorted by year (newest first or oldest first, the ones without a year last), so a section is a run of equal years and
  * the Unknown section, if there is one, is the last. The rail has an entry per decade that has albums (from 1900, named by its first year) and one per century before 1900 ("1800", "1700"), the
@@ -590,17 +590,13 @@ void az_decade_sections(az_t *az, const unsigned short *year, int n, int per, un
 
 int az_rail_on(const az_t *az) { return az->nsec > 0 && !az->norail && (!az->years || az->nrail > 1); }
 
-/* ---------------------------------------------------------------------------
- * The two switches of Settings > Library, read when a page opens (set_read: one character). Index Rail and Section Headers are
- * both on unless the file says "0". A toggle saves first and changes only when the save worked: the new state, or -1.
- */
+/* The two switches of Settings > Library, read when a page opens (set_read: one character). Index Rail and Section Headers are
+ * both on unless the file says "0". A toggle saves first and changes only when the save worked: the new state, or -1. */
 
 int az_inset(const az_t *az) { return az_rail_on(az) ? SG_RAIL_INSET : 0; }
 int az_end(const az_t *az) { return LIST_HAIR_END - az_inset(az); }
 
-/* ---------------------------------------------------------------------------
- * Geometry. The rows (and the headers, with sections) start at az->top; section s's header is at az_hdr_y(s), its rows follow.
- */
+/* Geometry. The rows (and the headers, with sections) start at az->top; section s's header is at az_hdr_y(s), its rows follow. */
 int az_off(const az_t *az) { return az->sv ? I(az->sv, SC_YOFF) : 0; }
 
 int az_hdr_y(const az_t *az, int s) { return az->top + s * az->hdr_h + (int)az->sec_start[s] * az->row; }
@@ -655,9 +651,7 @@ void az_span(const az_t *az, int *r0, int *r1) {
     if (*r0 < 0) *r0 = 0;
 }
 
-/* ---------------------------------------------------------------------------
- * Paint: coordinates are the window's (its top is 0): the scroll_view has moved the canvas up by yoffset, which the page's paint adds back (CANVAS_OY).
- */
+/* Paint: coordinates are the window's (its top is 0): the scroll_view has moved the canvas up by yoffset, which the page's paint adds back (CANVAS_OY). */
 void az_fill_h(void *canvas, int x, int y0, int y1, int w, unsigned c, int view_h) {
     if (y0 < 0) y0 = 0;
     if (y1 > view_h) y1 = view_h;
@@ -768,9 +762,7 @@ void az_paint_heads(az_t *az, void *canvas) {
     }
 }
 
-/* ---------------------------------------------------------------------------
- * The rail
- */
+/* The rail. */
 void az_redraw_rail(const az_t *az) { widget_invalidate_force(az->rail, (void *)0); }
 
 /* The rail's plan (the stock page's index shows A F K P U Z with two dots between: an image, search_icon.png): the letters it draws, as section numbers in sec[],
@@ -1011,9 +1003,7 @@ void az_free(az_t *az) {
     az->disc = (void *)0;
 }
 
-/* ---------------------------------------------------------------------------
- * Titles cut to their label
- */
+/* Titles cut to their label. */
 
 /* The UTF-8 text on label w, cut with an ellipsis to the label's width, measured in its own style (grid_fit's rule: the longest prefix that fits with the
  * ellipsis after it, a binary search). At most SG_NAME_MAX wide chars are looked at. */
@@ -1122,7 +1112,7 @@ void m1_sel_paint(const m1_sel_t *s, void *canvas, int i, int y, int rh, int w, 
     grid_mark_draw(canvas, s->mark[m1_sel_is(s, i)], mark_x, y + (rh - SG_MARK) / 2, view_h);
 }
 
-/* ---- NetEase AWTK cards pages: Settings, Quality picker, Cache picker ---- */
+/* NetEase AWTK cards pages: Settings, Quality picker, Cache picker. */
 static int ne_cards_win_kind __attribute__((section(".scratch")));
 static void *ne_cards_win __attribute__((section(".scratch")));
 

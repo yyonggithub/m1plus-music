@@ -2,7 +2,7 @@
 
 **Sources:** `patch/streamtap.h` (shared control/done records and path helpers), `patch/streamtap_player.c`
 (hciplayer read-only tap), `patch/nestream.c` / `nestream.h` (demo-side control and lifecycle),
-`patch/neaudio.c` / `neaudio.h` (`ne_cache_adopt_stream`), `patch/neplay.c` (While Playing watch/adoption),
+`patch/neaudio.c` / `neaudio.h` (`ne_cache_adopt_stream`), `patch/neplay.c` (`stream_sync`, While Playing watch/adoption),
 `tools/mod_player.py` (`STREAM_READ`, `STREAM_READ_CALLS`, `PINS`, `LIBC`, manifest); tests
 `test/pod/streamtap.py` and `test/pod/netease.py`.
 
@@ -56,22 +56,31 @@ mutex serializes tap work.
   `FILE *`, active flag, `url_hash`, `gen`, `expected` bytes, `last_used` sequence and URL text.
   When all slots are active, a new stream evicts the least-recently-used slot (closing/unlinking its
   `.part` and subtracting its bytes from `used_total`). A duplicate active `url_hash`+`gen` is ignored.
+  Finished streams are tracked in a bounded `completed` table of `url_hash`/`gen`/`size` records for
+  the current generation (at most `STREAMTAP_COMPLETED` entries).
 - **Start and restart**: with no matching slot, writing starts only when `pos0 == 0`, the control is
   valid with a non-zero generation, the URL is eligible, the computed `.done` path does not exist
   (`fopen(done_path, "rb")` fails), and the first read fits `max_file` and `max_total - used_total`.
-  This reserves a completed `.part`+`.done` pair until demo adopts or removes it. `mkdir` creates the
-  stream directory, the `.part` opens `"wb"`, and the bytes are written. If an active slot sees
-  `pos0 == 0` with a different or disallowed URL, the old slot is aborted, the control is reloaded
-  (forced), and the read is handled as a new stream start. Otherwise `pos0 == 0` again (a restart from
-  the beginning) closes and truncates its `.part`, resets `expected`, returns the old bytes to budget,
-  and rewrites from the start. Any other `pos0 != slot->expected` (seek or gap) aborts the slot:
-  closes, unlinks `.part`, frees its budget and stops tapping that stream. Budget or `fwrite` failure
-  also aborts.
+  `mkdir` creates the stream directory, the `.part` opens `"wb"`, and the bytes are written. If an
+  active slot sees `pos0 == 0` with a different or disallowed URL, the old slot is aborted, the
+  control is reloaded (forced), and the read is handled as a new stream start. Otherwise `pos0 == 0`
+  again (a restart from the beginning) closes and truncates its `.part`, resets `expected`, returns
+  the old bytes to budget, and rewrites from the start. Any other `pos0 != slot->expected` (seek or
+  gap) aborts the slot: closes, unlinks `.part`, frees its budget and stops tapping that stream.
+  Budget or `fwrite` failure also aborts.
 - **EOF**: on `ret == 0` with `eof` set, `expected > 0`, and the control still valid for the same
   generation, the tap closes `.part` and writes a `streamtap_done_t` (`magic M1SD001`, `url_hash`,
-  `gen`, `size == expected`, URL) to `.done` via `"wb"`; close/write failure removes `.done` and
-  `.part`. `ret < 0`, or `ret == 0` with `eof` set and no bytes (or zero `expected`), aborts the slot.
-  A non-EOF `ret == 0` keeps the slot waiting for a retry; an empty/`fwrite` failure aborts.
+  `gen`, `size == expected`, URL) to `.done` via `"wb"`. On success the slot is dropped without
+  unlinking or refunding its bytes: its size stays in `used_total` and a `completed` record is added.
+  Close/write failure removes `.done` and `.part` and refunds the bytes. `ret < 0`, or `ret == 0`
+  with `eof` set and no bytes (or zero `expected`), aborts the slot. A non-EOF `ret == 0` keeps the
+  slot waiting for a retry; an empty/`fwrite` failure aborts.
+- **Completed reservations**: a completed `.done` keeps its bytes reserved in `used_total` until
+  `completed_reconcile_locked` finds the `.done` gone, which happens on every `pos0 == 0` read and
+  on EOF (and releases the record's size), or until a control/generation reset clears the completed
+  table and `used_total`. Until then other streams see the reduced `max_total - used_total` budget
+  and a new start for the same URL+gen is refused by the `.done` existence check. A successful
+  `.done` write whose record does not fit the table keeps its bytes charged until a reset.
 - **Kill switch**: `/mnt/mmc/m1plus-off` (checked on each control reload and forced reload) invalidates
   the tap and aborts all active slots; stock playback is unaffected.
 
@@ -79,28 +88,36 @@ mutex serializes tap work.
 
 `patch/nestream.c` publishes the control file for a While Playing session:
 
-- `ne_stream_enable()` requires `ne_cache_mode() == NE_CACHE_BACKGROUND` (While Playing), no kill
-  switch (`home_off()`), a mounted card, no active Radio (`rd_running()`), Wi-Fi signal > 0 and
-  `ne_api_guard() == NE_OK`; otherwise it disables and returns 0. It creates the cache and stream
-  directories, reads free space on `NE_AUDIO_DIR` with `m1_free_kb`, and computes
-  `max_total = min(STREAMTAP_TOTAL_MAX, NE_AUDIO_MAX - ne_cache_total(), free_bytes - NET_RESERVE_KB*1024)`.
-  Zero budget disables and returns 0. It clears `STREAMTAP_DIR`, increments a separate monotonic
-  `next_gen` counter (skipping 0) for the active `gen`, writes `streamtap_ctl_t`
-  (`host = "music.126.net"`, `max_file = min(STREAMTAP_FILE_MAX, max_total)`) atomically via
-  `m1_save_as(STREAMTAP_CTL, STREAMTAP_CTL ".tmp", 0644)` and records the active generation and budget;
-  write failure cleans up and returns 0. `ne_stream_disable()` does not reset `next_gen`, so rapid
+- `ne_stream_enable()` (see `patch/nestream.c`) requires While Playing mode, no kill switch
+  (`home_off()`), a mounted card, no active Radio (`rd_running()`), Wi-Fi signal > 0 and
+  `ne_api_guard() == NE_OK`; it also requires a readable audio index (`ne_cache_index_unreadable()`),
+  successful card/audio/stream directory setup, a successful `m1_free_kb` on `NE_AUDIO_DIR`, and a
+  positive budget; any failure disables the tap and returns 0. The generation budget is bounded by
+  the free room in the audio cache after indexed bytes plus download reservations
+  (`ne_cache_total() + ne_cache_reserved()`), by `STREAMTAP_TOTAL_MAX`, and by card free space above
+  `NET_RESERVE_KB`; `ns_fill_ctl` caps `max_file` at `STREAMTAP_FILE_MAX` and the generation total.
+  On success it clears `STREAMTAP_DIR`, increments a separate monotonic `next_gen` (skipping 0),
+  writes `streamtap_ctl_t` (`host = "music.126.net"`) atomically via
+  `m1_save_as(STREAMTAP_CTL, STREAMTAP_CTL ".tmp", 0644)`, and records active/gen/budget; write
+  failure cleans up and returns 0. `ne_stream_disable()` does not reset `next_gen`, so rapid
   disable/re-enable always gets a fresh non-zero generation.
-- `ne_stream_disable()` unlinks the control and `.tmp`, clears `STREAMTAP_DIR` when the card is mounted,
-  and resets active/gen/budget (not `next_gen`).
+- `ne_stream_disable()` unlinks the control and `.tmp`, clears `STREAMTAP_DIR` when the card is
+  mounted, and resets active/gen/budget (not `next_gen`).
 - `ne_stream_gen()` returns the active generation or 0.
 - `ne_stream_budget_add(bytes)` raises the active generation's `max_total` (capped at
-  `STREAMTAP_TOTAL_MAX`) and rewrites the control file; failures are ignored.
+  `STREAMTAP_TOTAL_MAX`), rewriting the same-generation control (and its `max_file`); failures are
+  ignored. `ne_stream_budget_shrink(bytes)` lowers `max_total` for a download reservation, keeping
+  at least 1, and returns the bytes actually removed; failures change nothing. `ne_stream_disk_bytes()`
+  sums current `.part` sizes in `STREAMTAP_DIR` for the cache quota checks.
 - `ne_stream_boot()` is `ne_stream_disable()` called from `home_boot` to remove a stale control file
   and partial streams left by an earlier run.
 - `ne_cache_cancel()` calls `ne_stream_disable()`, so stop, logout, mode/source changes, Radio start,
-  kill switch and session deactivation clear the control and stream directory. `prep_finish` calls
-  `ne_stream_enable()` before starting the queue when While Playing has uncached remote slots; enable
-  failure does not block playback. A new generation on enable also aborts old player slots.
+  kill switch and session deactivation clear the control and stream directory. `patch/neplay.c`
+  `stream_sync()` runs on preparation finish, queue appends and playback steps: it enables the tap
+  when While Playing has an active uncached remote slot with a URL or URL request pending, disables
+  it when the mode is Off or no such slot remains, and retries a failed enable after a delay without
+  rewriting the control on every tick. Enable failure does not block playback; a new generation
+  aborts old player slots.
 
 ## Adoption into the offline cache
 
@@ -112,10 +129,10 @@ indexes a completed stream:
 - Validates `done->magic == STREAMTAP_DONE_MAGIC`, non-zero `done->gen`, `0 < done->size <=
   NE_AUDIO_FILE_MAX`, `done->url_hash == st_url_hash(url)`, `done->url[STREAMTAP_URL_MAX - 1] == 0`
   and `done->url` equal to `url`, and when `meta->size > 0` that `meta->size == done->size`. It refuses
-  an already-cached song id, and reads up to the first 32 bytes of `.part` with `m1_read_file`: empty
-  data or a first non-whitespace byte `<`, `{` or `[` is rejected as non-media. Before eviction it opens `.part` and gets its
-  actual length with `lseek(fd, 0, 2)`; an open/lseek failure or a length different from `done->size`
-  rejects the stream.
+  an already-cached song id and an unreadable audio index, and reads up to the first 32 bytes of
+  `.part` with `m1_read_file`: empty data or a first non-whitespace byte `<`, `{` or `[` is rejected
+  as non-media. Before eviction it opens `.part` and gets its actual length with `lseek(fd, 0, 2)`;
+  an open/lseek failure or a length different from `done->size` rejects the stream.
 - Calls `cache_make_room_other(done->size, 1, &cap, disk - done->size)` (other on-disk stream parts
   count against the 8 GiB cache quota) to evict existing entries when needed; if eviction freed
   bytes, `ne_stream_budget_add` returns that capacity to the active tap. Requires room and
@@ -127,11 +144,14 @@ indexes a completed stream:
   file and fails.
 - On success updates `cw.saved_id` (so `ne_cache_take_saved` lets `patch/neplay.c` call
   `cache_slot_from_cache` and switch matching live queue rows/slots to the local file), requests the
-  cached cover via `ne_cached_cover_get(e->art, ...)` and unlinks `.done`, returning 1.
+  cached cover via `ne_cached_cover_get(e->art, ...)` and unlinks `.done`, returning 1. The adopted
+  bytes now count in the audio cache; the tap releases the completed `.done` reservation when its
+  reconciliation sees `.done` gone (or on generation reset).
 - Any failure calls `cache_adopt_cleanup` to unlink both `.part` and `.done`, adds the freed part
-  bytes back to the stream budget, and returns 0, leaving no half-adopted file. Demo successful
-  adoption and cleanup also return freed part bytes to the budget; a short/partially-written `.done`
-  is retried for up to 5 ticks before it is treated as corrupt.
+  bytes back to the stream budget (`ne_stream_budget_add`), and returns 0, leaving no half-adopted
+  file; a short/partially-written `.done` is retried for up to 5 ticks before it is treated as
+  corrupt and discarded. `stream_discard` likewise frees part bytes to the budget when its unlink
+  removes a non-empty `.part`.
 
 ## While Playing watch and cleanup
 
@@ -155,9 +175,9 @@ hash and retry count, driven by the session timer (`stream_tick` inside `ne_play
   `.part` waits for playback to reach EOF. Slots that became local/cached or lost their URL discard
   their files and drop from the watch table; when a slot's URL changes, the old hash files are cleaned
   and the watch follows the new URL.
-- While Playing `cache_play_tick` only touches the current cached entry; it no longer queues a second
-  background download. Off mode streams remote without enabling the tap; the old background download
-  worker and Before Play mode are removed.
+- While Playing `cache_play_tick` only touches the current cached entry; no second background
+  download runs. Off mode streams remote without enabling the tap; stored Before Play maps to While
+  Playing in `ne_cache_mode()`.
 
 ## Limits and known gaps
 
@@ -169,10 +189,11 @@ hash and retry count, driven by the session timer (`stream_tick` inside `ne_play
 - The tap does not know the announced remote size: `.done.size` is the number of bytes read at EOF.
   Adoption compares `meta->size` only when known, so an unknown size accepts an EOF-truncated stream as
   complete. Content sniffing is limited to the first 32 bytes after leading whitespace (`<`, `{`, `[`).
-- Budgets: 4 player slots, per-file cap `min(STREAMTAP_FILE_MAX, max_total)` (512 MiB), generation
-  total `min(STREAMTAP_TOTAL_MAX, cache room, card free - 32 MiB reserve)` (2 GiB cap), and the same
-  disk/index limits as the offline cache. Control reload is at most every 1000 ms, with forced reloads
-  at stream start and EOF.
-- `.part`/`.done` live untracked under `ne-stream`; boot cleanup removes stale files. Streaming remains
-  serialized by the static tap mutex inside hciplayer; no stock return value or buffer is changed.
+- Budgets: 4 player slots, per-file cap clamped by `STREAMTAP_FILE_MAX` and the control budget,
+  generation total bounded by `STREAMTAP_TOTAL_MAX` and the same cache/disk limits as the offline
+  cache; completed `.done` reservations stay charged as described above (up to `STREAMTAP_COMPLETED`
+  tracked records). Control reload is periodic with forced reloads at stream start and EOF.
+- `.part`/`.done` are not in the cache index (`.part` sizes feed `ne_stream_disk_bytes` for quota);
+  boot cleanup removes stale files. Streaming remains serialized by the static tap mutex inside
+  hciplayer; no stock return value or buffer is changed.
 - Behavior is verified in the Unicorn harness with mocked stock calls, not on hardware audio/timing.

@@ -1,12 +1,6 @@
-/* M1+ Music track rows' "..." menu: Play Next, Play After, Add to Playlist, Favorite, Get Info (docs/modules/nerowmenu.md has the design, the geometry and the device checklist).
- *
- * Copyright (c) 2026 Xin. MIT licence (see LICENSE).
- *
- * Shared by the album page and the Songs page. Each page paints the grey "..." at the right end of its rows and hit-tests it with the same press and drag rules as its row tap; this file
- * is what happens after: the bottom sheet (Now Playing's More sheet's look, laid out by the asset) shows over a scrim that closes it, and a
- * row of the sheet runs Play Next / Play After (a one-row deque holding a copy of the row's stSongInfo through upnext_add, patch/upnext.c) or hands Add to Playlist back to the page
- * (its one-row selection and the picker). The widgets are the page asset's (tools/pod_ui.py row_menu): the hidden, insensitive scrim and card, last in z-order. No hook, no timer.
- */
+/* Item sheets for the AWTK pages (NetEase rows in docs/modules/netease.md; item-sheet rules in docs/modules/rowmenu.md):
+ * the page paints its grey "..." and hit-tests the zone, then opens a bounded table of rows; this file binds the page asset's
+ * scrim, card, rows and hairlines and runs an action after the sheet closes. The scrim and card stay last in z-order. No hook, no timer. */
 #include "offsets.inc"
 #include "stock.h"
 #include "home.h"

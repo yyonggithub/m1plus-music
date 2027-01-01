@@ -1,10 +1,6 @@
-/* The track rows' "..." menu: Play Next, Play After, Add to Playlist, Favorite, Get Info (patch/nerowmenu.c, docs/modules/nerowmenu.md).
- *
- * Copyright (c) 2026 Xin. MIT licence (see LICENSE).
- * Shared by the album page (patch/albumpage.c) and the Songs page (patch/songs.c). A page paints the "..." in its own row painter (nerowmenu_paint), hit-tests the zone itself
- * with its own press and drag rules (nerowmenu_zone_x) and calls nerowmenu_open_src for the row; the scrim, the bottom sheet and its five rows are widgets of the page's asset
- * (tools/pod_ui.py row_menu, last in z-order); nothing here adds a widget per row.
- */
+/* AWTK item sheets (patch/nerowmenu.c; NetEase rows in docs/modules/netease.md, item-sheet rules in docs/modules/rowmenu.md):
+ * a page paints its grey "..." with nerowmenu_paint, hit-tests with nerowmenu_zone_x and opens a table of rows; the scrim,
+ * bottom sheet or popup card are widgets of the page asset (tools/pod_ui.py row_menu / popup_menu). Nothing here adds a widget per row. */
 #pragma once
 #include "offsets.inc"
 #include "libsrc.h"

@@ -19,7 +19,7 @@ Home opens with your main library rows—**Cover Flow**, **Albums**, **Artists**
 | **Play** | **Now Playing**; **Shuffle** (Shuffle Songs, Albums or Folders across the whole library); **Pod** ([Pod View](06-display-modes-and-pod.md#pod-view)) |
 | **Library** | **Genres**, **Composers**, [Folders](04-browse-your-music.md#folders), [Podcasts](08-podcasts-and-audiobooks.md), [Audiobooks](08-podcasts-and-audiobooks.md#audiobooks-add-your-own-books), [Radio](09-streaming-and-online.md#internet-radio) and [Search](04-browse-your-music.md#search-and-the-on-screen-keyboard) |
 | **Collections** | **Favorites**, **Recently Played**, **Recently Added**, **Most Played** and **Hi-Res** song lists |
-| **Streaming** | [Subsonic](09-streaming-and-online.md#subsonic-navidrome-gonic-airsonic) and [Tidal](09-streaming-and-online.md#tidal) |
+| **Streaming** | [NetEase Cloud Music](09-streaming-and-online.md#netease-cloud-music), [Subsonic](09-streaming-and-online.md#subsonic-navidrome-gonic-airsonic) and [Tidal](09-streaming-and-online.md#tidal) |
 | **Tools** | [Update Library](01-getting-started.md#add-music-and-update-your-library) and **CD Ripper** |
 
 By default Home shows Cover Flow, Albums, Artists, Songs and Playlists, so those are not listed here. Move any item onto Home, or hide it from Extras, in [Customize Home and Extras](#customize-home-and-extras).
