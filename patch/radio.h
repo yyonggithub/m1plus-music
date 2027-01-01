@@ -183,7 +183,9 @@ int rn_open(void);
 int sinfo_open(void);
 /* A Now Playing entry while a station connects or plays: opens Radio Now Playing, 1; else 0 (stock's player is for the caller). */
 int rn_open_if_active(void);
-/* The hook (tools/pod.py BACKTOPLAYER) over stock's on_backtoplayer_onclick: Radio Now Playing while radio is active, else stock. */
+/* A Now Playing entry while a local, Subsonic or NetEase track is active: opens standalone LVGL Now Playing, 1; else 0 (stock's player is for the caller). */
+int rn_open_track(void);
+/* The hook (tools/pod.py BACKTOPLAYER) over stock's on_backtoplayer_onclick: Radio Now Playing while radio is active, standalone LVGL Now Playing while a track is active, else stock. */
 extern int rn_backtoplayer(void *ctx, void *e);
 
 /* The hook (tools/pod.py START_PLAYER): installed over mclStartPlayer; local music stops the radio first, then stock runs. */

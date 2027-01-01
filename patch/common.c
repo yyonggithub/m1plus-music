@@ -337,9 +337,9 @@ int m1_on_back(void *ctx, void *e) {
     return RET_OK;
 }
 
-/* Every Now Playing entry of our pages: Radio's page while a station plays, else stock's player (the trampoline: the hook on stock's handler would decide again). */
+/* Every Now Playing entry of our pages: Radio's page while a station plays, standalone LVGL Now Playing while a track is active, else stock's player (the trampoline: the hook on stock's handler would decide again). */
 void m1_open_now_playing(void) {
-    if (!rn_open_if_active()) stock_backtoplayer_trampoline((void *)0, (void *)0);
+    if (!rn_open_if_active() && !rn_open_track()) stock_backtoplayer_trampoline((void *)0, (void *)0);
 }
 
 int m1_on_player(void *ctx, void *e) {

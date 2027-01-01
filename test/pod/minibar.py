@@ -23,10 +23,12 @@ class BM(Machine):
         self.on_fail = set()      # event types whose widget_on returns 0
         self.cmds = []            # ('playpause',) / ('next', ...) / ('prev', ...) / radio cmds
         self.hs = 0               # mclGetHciplayerStatus
+        self.play_type = 0        # mclGetPlayType
         self.logo_busy = 0        # rd_logo_running, when a test hooks the logo worker's entry points
         self.present.add('/tmp/ignored')
         self.sbtrack, self.sbcover = {}, {}   # server track REC_ID -> track id (sba_rec_track); REC_ID -> (sba_rec_cover's answer, the file's path) (patch/sbapi.c, tested in sbapi.py)
         for n in ('sba_rec_track', 'sba_rec_cover', 'sba_now_cover', 'home_ready'): self.handlers[PSYMS[n]] = n
+        self.handlers[PSYMS['lvplay_open_page']] = 'lvplay_open_page'
         self.watch[PSYMS['lvhome_changed']] = 'lvhome_changed'
         self.watch[PSYMS['lvplay_open_radio']] = 'lvplay_open_radio'
         self.watch[PSYMS['mb_words']] = 'mb_words'
@@ -57,6 +59,9 @@ class BM(Machine):
                 ret = r
         elif name == 'mclGetPlayStatus':
             self.calls.append(('mclGetPlayStatus',)); ret = self.status
+        elif name == 'mclGetPlayType': ret = self.play_type
+        elif name == 'lvplay_open_page':
+            self.calls.append(('lvplay_open_page', a0)); ret = 0
         elif name == 'playpause_quick_click':
             self.calls.append(('playpause_quick_click', a0)); self.cmds.append(('playpause',))
             self.status = 2 if self.status != 2 else 3   # mclSetResume / mclSetPause store the status at once
@@ -503,7 +508,8 @@ def run(ctx):
     m.clock = 5353; m.cmds = []; m.calls = []; m.home_skip(1)
     expect(m.cmds == [('prev', 5353, 0, 0)] and ('prev_quick_click', 0) in m.calls, 'minibar_home_skip(1) calls prev_quick_click')
     m.calls = []; m.home_card()
-    expect(m.names() == ['on_backtoplayer_onclick'], 'minibar_home_card opens Now Playing as the menu row does')
+    expect(('lvplay_open_page', 0) in m.calls and 'on_backtoplayer_onclick' not in m.names(),
+           f'minibar_home_card opens LVGL Now Playing directly as the menu row does ({m.calls})')
     expect(O['COVER_SRC_BUSY'] == 1, 'sanity')
 
     # the radio owns the output: the bar shows the station (patch/minibar.c mb_radio)

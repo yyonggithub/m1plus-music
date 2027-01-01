@@ -1437,6 +1437,18 @@ def entry_tests(ctx):
         expect(len(stock_calls(m)) == 1 and not lv_calls(m), f'{fn}: stopped after playing -> stock')
         m = entry_machine(radio_rc=-1); play(m); m.call(PSYMS[fn], count=900000000, **kw)
         expect(len(stock_calls(m)) == 1 and lv_calls(m) == [('lvplay_open_radio',)], f'{fn}: lvplay_open_radio fails -> stock Now Playing')
+        m = entry_machine(); add_local_track(m); r = m.call(PSYMS[fn], count=900000000, **kw)
+        expect(not stock_calls(m) and lv_calls(m) == [('lvplay_open_page', 0)] and (fn != 'm1_on_player' or r == 0),
+               f'{fn}: active local track -> lvplay_open_page(0), no stock playing_page ({[c for c in m.calls if c[0] in ("on_backtoplayer_onclick", "lvplay_open_page")]})')
+        m = entry_machine(page_rc=-1); add_local_track(m); m.call(PSYMS[fn], count=900000000, **kw)
+        expect(len(stock_calls(m)) == 1 and lv_calls(m) == [('lvplay_open_page', 0)], f'{fn}: lvplay_open_page(0) fails -> stock Now Playing')
+        for label, pt in (('AirPlay', O['QP_STREAM_A']), ('DLNA', O['QP_STREAM_B']),
+                          ('HiFi', O['QP_STREAM_C']), ('Tidal', O['QP_STREAM_D'])):
+            m = entry_machine(); add_local_track(m); m.ptype = pt; m.call(PSYMS[fn], count=900000000, **kw)
+            expect(len(stock_calls(m)) == 1 and not lv_calls(m), f'{fn}: {label} (play type {pt}) skips LVGL and runs stock')
+        m = entry_machine(); add_local_track(m); m.fs[KILL] = b''
+        m.call(PSYMS[fn], count=900000000, **kw)
+        expect(len(stock_calls(m)) == 1 and not lv_calls(m), f'{fn}: kill switch with local track skips LVGL and runs stock')
     # the Home menu's Now Playing row (patch/m1plus.c)
     page = next(p for p in pod_pages.PAGES if p.key == 'm1plus_menu')
     row = next(i for i, r in enumerate(page.rows) if r.action == pod_pages.ACT_PLAYER)

@@ -29,7 +29,7 @@ int m1_sync_dir(const char *dir);
 int m1_screen_lit(void); /* stock backlight state */
 
 int m1_on_back(void *ctx, void *e); /* click handler: navigator_back() */
-void m1_open_now_playing(void); /* Radio Now Playing while a station plays, else the stock player */
+void m1_open_now_playing(void); /* Radio while a station plays, LVGL Now Playing while a track is active, else stock */
 int m1_on_player(void *ctx, void *e); /* click handler: the stock "back to the player" button */
 int m1_scan_dir(
     const char *name,

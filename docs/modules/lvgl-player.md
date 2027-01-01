@@ -22,6 +22,8 @@ for AirPlay, DLNA, HiFi, Tidal, the kill switch and the crash guard.
   unless the play type is a stream.
 - **Stock's back-to-player button** (hook 17, `on_backtoplayer_onclick` `0x4cd82c`, `patch/radionp.c`): same gate,
   same routing, stock's handler as the fallback.
+- **Our pages' Now Playing buttons** (`m1_open_now_playing` in `patch/common.c`): the same radio and track routing,
+  without opening stock `playing_page`, before falling back to stock.
 
 Both hooks resume stock through PIC-prologue trampolines.
 

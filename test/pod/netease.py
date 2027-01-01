@@ -1411,6 +1411,22 @@ def lookup_tests(ctx):
     expect(page_title(m) == 'NetEase Cloud Music' and 'Cached Songs' in paint_text(m),
            f'Back from the superseding lookup returns to the root ({page_title(m)})')
 
+    # The Now Playing button after a lookup opens LVGL Now Playing directly, without a stock playing_page round trip.
+    m = page_m(lookup_route(), logged=False)
+    open_root(m)
+    expect(lookup_call(m, '1001', 0, 'Fallback') == 1, 'the lookup before the Now Playing button is accepted')
+    pump(m)
+    m.play([m.record(title='Song A', artist='Artist A', album='Album X', path='/mnt/mmc/a.flac', rid=1)], 0)
+    opened = []
+    iso = _Iso(m)
+    iso.add('home_ready', lambda mm, *a: 1)
+    iso.add('lvplay_open_page', lambda mm, a0, *a: (opened.append(a0), 0)[1])
+    m.calls = []
+    page_click(m, 'btn_backtoplayer')
+    expect(page_title(m) == 'Album X' and opened == [0]
+           and not any(c[0] == 'on_backtoplayer_onclick' for c in m.calls),
+           f'Now Playing after lookup opens LVGL directly, no stock playing_page round trip ({opened}, {m.calls[:6]})')
+
     # Reusing the open browser restacks its window by its root widget name (m1plus_nemusic_page).
     m = page_m(lookup_route(), logged=False)
     open_root(m)
