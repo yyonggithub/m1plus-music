@@ -12294,6 +12294,11 @@ def az_view_tests(ctx):
     ar, afr = covers_at(ma, 0)
     ags = [t for (t, r), s in zip(afr['texts'], afr['styles']) if s == 'label_grid_sub']
     expect(len(ar) == 4 and ags[:4] == ['Zed', 'Beatles', 'Steely', 'Joni'], f'album Grid keeps its artist subtitles ({ags})')
+    tiles = [(data, w, h) for data, w, h in ma.bitmaps.values() if (w, h) == (COVER, COVER)]
+    corner = [struct.unpack('<I', ma.u.mem_read(d, 4))[0] for d, w, h in tiles]
+    centre = [struct.unpack('<I', ma.u.mem_read(d + ((COVER // 2) * COVER + COVER // 2) * 4, 4))[0] for d, w, h in tiles]
+    expect(tiles and all((p >> 24) == 0 for p in corner) and all((p >> 24) == 255 for p in centre),
+           f'album Grid tiles cut their corners in the alpha so the Light background shows through, instead of blending them into black ({[hex(p) for p in corner[:2]]})')
     card(ma, 1)
     page_tap(ma, 100, x=O['GRID_MARGIN'] + 50)
     expect(ma.call(PSYMS['ne_api_step'], count=200_000_000) == 1 and acfg['calls'].get('al_detail') == ['21'],

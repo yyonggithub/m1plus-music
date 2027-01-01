@@ -1497,7 +1497,7 @@ static int kb_cat_paint(void *ctx, void *e) {
     (void)ctx;
     if (!canvas || !kb.cats || !kb.cat_on || !kb.cat_off) return RET_OK;
     if (!kb.cat_layout) kb_cat_layout();
-    canvas_set_fill_color(canvas, 0xff000000u);
+    ui_fill_color(canvas, 0xff000000u);
     canvas_fill_rect(canvas, 0, 0, KB_W, KB_CAT_H);
     for (int i = 0; i < KB_CAT_N; ++i) {
         int x = kb.cat_x[i] - kb.cat_sx;
@@ -1515,7 +1515,7 @@ static int kb_cat_paint(void *ctx, void *e) {
         if (i != kb.cat)
             kb_cat_wide_text(canvas, kb.cat_off, TR(KB_CAT_KEYS[i]), kb.cat_x[i] - kb.cat_sx, KB_CAT_CHIP_Y,
                              kb.cat_w[i], KB_CAT_CHIP_H);
-    canvas_set_fill_color(canvas, 0xff2e2c2eu);
+    ui_fill_color(canvas, 0xff2e2c2eu);
     canvas_fill_rect(canvas, 0, KB_CAT_SEP_Y, KB_W, 1);
     return RET_OK;
 }

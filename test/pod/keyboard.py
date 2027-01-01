@@ -688,6 +688,28 @@ def category_tests(ctx):
            and shown(m2, 'kb_cats') == (1, 1),
            'keyboard_set_categories accepts an initial Songs selection without a callback')
 
+    # Light mode maps the category strip and separator through the palette instead of drawing raw black.
+    import palette as L
+    ml = keyboard_machine()
+    ml.fs['/mnt/data/m1plus/appearance-background'] = b'2\n'
+    assert kopen(ml) == 0
+    ml.canvas = ml.alloc(0x80)
+    expect(ml.call(PSYMS['keyboard_set_categories'], a0=0, a1=0, count=10_000_000) == 0, 'the Light-theme category row is shown')
+    ev = ml.paint_event()
+    ml.fills.clear()
+    run_evt(ml, 'kb_cats', O['EVT_AFTER_PAINT'], ev)
+    lf = list(ml.fills)
+
+    def flipw(c):
+        r, g, b, a = c & 255, c >> 8 & 255, c >> 16 & 255, c >> 24 & 255
+        f = L.flip((r, g, b, a))
+        return (f[0] | f[1] << 8 | f[2] << 16 | (f[3] if len(f) > 3 else a) << 24)
+
+    expect(any(f[0] == flipw(0xff000000) and f[1:] == (0, 0, 320, PK.CAT_H) for f in lf)
+           and any(f[0] == flipw(0xff2e2c2e) and f[1:] == (0, PK.CAT_SEP_Y, 320, 1) for f in lf)
+           and not any(f[0] in (0xff000000, 0xff2e2c2e) for f in lf),
+           f'Light mode maps the keyboard category strip and its separator through the palette ({lf[:4]})')
+
 
 # ====================================================================================================================================
 # The gap rule: a touch on the pad that hits no key goes to the nearest key

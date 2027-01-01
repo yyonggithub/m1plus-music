@@ -577,6 +577,8 @@ static int np_grid_ensure(void) {
     }
     np.gg.st_title = np.st_gtitle ? np.st_gtitle : np.st_title;
     np.gg.st_sub = np.st_gsub ? np.st_gsub : np.st_sub;
+    grid_shape(&np.gg, GRID_COVER, GRID_R,
+               1); /* cut corners in alpha: the page background shows through in Light mode */
     grid_placeholder(&np.gg);
     return 1;
 }
