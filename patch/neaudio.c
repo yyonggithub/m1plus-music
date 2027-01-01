@@ -34,6 +34,10 @@ static struct {
     unsigned short protect_slot[1024];
     char (*export_ids)[NE_ID];
     int nexport;
+    ne_row_t *snap_rows;
+    int snap_n, snap_mount;
+    unsigned snap_gen, gen;
+    int mount_known, mount_cur;
 } cs __attribute__((section(".scratch")));
 #define ce cs.ce
 #define ce_map cs.ce_map
@@ -49,6 +53,33 @@ static struct {
 #define cache_retry_ms cs.retry_ms
 #define NE_CACHE_FLUSH_MS 300000u
 #define NE_CACHE_FAIL_MS 5000u
+
+static void cache_snapshot_free(void) {
+    if (cs.snap_rows) {
+        free(cs.snap_rows);
+        cs.snap_rows = (ne_row_t *)0;
+    }
+    cs.snap_n = 0;
+    cs.snap_gen = 0;
+    cs.snap_mount = 0;
+}
+
+static void cache_invalidate(void) {
+    cs.gen++;
+    cache_snapshot_free();
+}
+
+static int cache_mounted(void) {
+    int mounted = m1_card_mounted();
+    if (!cs.mount_known) {
+        cs.mount_known = 1;
+        cs.mount_cur = mounted;
+    } else if (cs.mount_cur != mounted) {
+        cs.mount_cur = mounted;
+        cache_invalidate();
+    }
+    return mounted;
+}
 
 static void c_copy(char *d, unsigned cap, const char *s) {
     unsigned n = 0;
@@ -250,7 +281,7 @@ int ne_cache_path_ours(const char *path) {
 }
 
 static void cache_cleanup_orphans(void) {
-    if (!m1_card_mounted()) return;
+    if (!cache_mounted()) return;
     void *d = opendir(NE_AUDIO_DIR);
     if (!d) return;
     char *e;
@@ -351,7 +382,7 @@ static void cache_prune_covers(void) {
 
 static void cache_load(void) {
     if (cloaded) return;
-    if (!m1_card_mounted()) return;
+    if (!cache_mounted()) return;
     unsigned now = (unsigned)time_now_ms();
     if (cs.load_retry_at && (int)(now - cs.load_retry_at) < 0) return;
     unsigned n = 0;
@@ -439,11 +470,13 @@ static void cache_load(void) {
         next_seq = 1;
         cs.load_failed = 1;
         cs.load_retry_at = now + 5000;
+        cache_invalidate();
         if (buf) free(buf);
         return;
     }
     if (buf) free(buf);
     cloaded = 1;
+    cache_invalidate();
     cs.load_failed = 0;
     cs.load_retry_at = 0;
     cache_cleanup_orphans();
@@ -453,7 +486,7 @@ static void cache_load(void) {
 
 static int cache_save(void) {
     if (!cloaded || !ce) return -1;
-    if (!m1_card_mounted()) return -1;
+    if (!cache_mounted()) return -1;
     unsigned cap = 64u + (unsigned)cn * 900u;
     if (cap > NE_AUDIO_INDEX_MAX) return -1;
     char *buf = (char *)calloc(cap, 1);
@@ -583,11 +616,12 @@ static void cache_drop(int i) {
         if (!used) ne_cached_cover_remove(art);
     }
     ne_play_cache_dropped(song);
+    cache_invalidate();
 }
 
 int ne_cache_lookup(const char *song_id, ne_cache_ent_t *out) {
     cache_load();
-    if (!ce || !song_id || !song_id[0] || !m1_card_mounted()) return 0;
+    if (!ce || !song_id || !song_id[0] || !cache_mounted()) return 0;
     int i = cache_find(song_id);
     if (i < 0) return 0;
     if (!cache_entry_ok(i)) {
@@ -604,7 +638,7 @@ int ne_cache_lookup(const char *song_id, ne_cache_ent_t *out) {
 
 int ne_cache_touch(const char *song_id) {
     cache_load();
-    if (!ce || !m1_card_mounted()) return 0;
+    if (!ce || !cache_mounted()) return 0;
     int i = cache_find(song_id);
     if (i < 0) return 0;
     if (!cache_entry_ok(i)) {
@@ -621,6 +655,7 @@ int ne_cache_touch(const char *song_id) {
     }
     ce[i].last_used = next_seq++;
     if (next_seq == 0) next_seq = 1;
+    cache_invalidate();
     int rc = cache_save();
     if (rc == 0) {
         cache_dirty = 0;
@@ -635,7 +670,7 @@ int ne_cache_touch(const char *song_id) {
 
 int ne_cache_touch_lazy(const char *song_id) {
     cache_load();
-    if (!ce || !m1_card_mounted()) return 0;
+    if (!ce || !cache_mounted()) return 0;
     int i = cache_find(song_id);
     if (i < 0) return 0;
     if (!cache_entry_ok(i)) {
@@ -646,12 +681,13 @@ int ne_cache_touch_lazy(const char *song_id) {
     ce[i].last_used = next_seq++;
     if (next_seq == 0) next_seq = 1;
     if (ce[i].play_count < 0xffffffffu) ++ce[i].play_count;
+    cache_invalidate();
     cache_dirty = 1;
     return 1;
 }
 
 void ne_cache_flush(unsigned now_ms, int force) {
-    if (!cache_dirty || !cloaded || !ce || !m1_card_mounted()) return;
+    if (!cache_dirty || !cloaded || !ce || !cache_mounted()) return;
     if (!force && cache_saved_ms && (unsigned)(now_ms - cache_saved_ms) < NE_CACHE_FLUSH_MS) return;
     if (!force && cache_retry_ms && (int)(now_ms - cache_retry_ms) < 0) return;
     if (cache_save() == 0) {
@@ -665,7 +701,7 @@ void ne_cache_flush(unsigned now_ms, int force) {
 
 unsigned long long ne_cache_total(void) {
     cache_load();
-    if (!ce || !m1_card_mounted()) return 0;
+    if (!ce || !cache_mounted()) return 0;
     unsigned long long total = 0;
     for (int i = 0; i < cn; ++i) total += ce[i].size;
     return total;
@@ -680,7 +716,7 @@ static void cache_stream_add(unsigned long long bytes) {
 
 int ne_cache_remove(const char *song_id) {
     cache_load();
-    if (!ce || !m1_card_mounted()) return 0;
+    if (!ce || !cache_mounted()) return 0;
     int i = cache_find(song_id);
     if (i < 0) return 0;
     if (!cache_entry_ok(i)) {
@@ -703,7 +739,7 @@ int ne_cache_remove(const char *song_id) {
 }
 
 int ne_cache_clear(void) {
-    if (!m1_card_mounted()) return -1;
+    if (!cache_mounted()) return -1;
     cache_load();
     if (!ce) return -1;
     unsigned long long freed = 0;
@@ -721,6 +757,7 @@ int ne_cache_clear(void) {
         cache_drop(i);
         ++removed;
     }
+    cache_invalidate();
     cache_prune_covers();
     cache_saved_ms = 0;
     cache_retry_ms = 0;
@@ -739,6 +776,26 @@ static int cache_row_cmp(unsigned a, unsigned b) {
     return a < b ? -1 : a > b ? 1 : 0;
 }
 
+static void cache_row_fill(ne_row_t *r, const ne_cache_ent_t *e) {
+    memset(r, 0, sizeof *r);
+    r->kind = NE_ROW_SONG;
+    c_copy(r->id, sizeof r->id, e->song_id);
+    c_copy(r->title, sizeof r->title, e->title);
+    c_copy(r->sub, sizeof r->sub, e->sub);
+    c_copy(r->album, sizeof r->album, e->album);
+    c_copy(r->art, sizeof r->art, e->art);
+    r->duration_ms = e->duration_ms;
+    r->play_count = e->play_count;
+}
+
+static int cache_rows_copy(ne_rows_t *out, const ne_row_t *src, int n) {
+    out->v = (ne_row_t *)calloc((unsigned)n, sizeof *out->v);
+    if (!out->v) return 0;
+    memcpy(out->v, src, (unsigned)n * sizeof *out->v);
+    out->n = n;
+    return n;
+}
+
 int ne_cache_rows(ne_rows_t *out) {
     if (!out) return 0;
     out->v = (ne_row_t *)0;
@@ -747,7 +804,10 @@ int ne_cache_rows(ne_rows_t *out) {
     out->more = 0;
     out->raw_n = 0;
     cache_load();
-    if (!ce || !m1_card_mounted()) return 0;
+    int mounted = cache_mounted();
+    if (!ce || !mounted) return 0;
+    if (cs.snap_rows && cs.snap_n > 0 && cs.snap_gen == cs.gen && cs.snap_mount == mounted)
+        return cache_rows_copy(out, cs.snap_rows, cs.snap_n);
     int dropped = 0;
     for (int i = 0; i < cn;) {
         if (!cache_entry_ok(i)) {
@@ -767,27 +827,19 @@ int ne_cache_rows(ne_rows_t *out) {
     if (!idx) return 0;
     for (int i = 0; i < cn; ++i) idx[i] = (unsigned)i;
     cc_heapsort(idx, (unsigned)cn, cache_row_cmp);
-    out->v = (ne_row_t *)calloc((unsigned)cn, sizeof *out->v);
-    if (!out->v) {
+    ne_row_t *snap = (ne_row_t *)calloc((unsigned)cn, sizeof *snap);
+    if (!snap) {
         free(idx);
         return 0;
     }
-    out->n = cn;
-    for (int i = 0; i < cn; ++i) {
-        ne_cache_ent_t *e = &ce[idx[i]];
-        ne_row_t *r = &out->v[i];
-        memset(r, 0, sizeof *r);
-        r->kind = NE_ROW_SONG;
-        c_copy(r->id, sizeof r->id, e->song_id);
-        c_copy(r->title, sizeof r->title, e->title);
-        c_copy(r->sub, sizeof r->sub, e->sub);
-        c_copy(r->album, sizeof r->album, e->album);
-        c_copy(r->art, sizeof r->art, e->art);
-        r->duration_ms = e->duration_ms;
-        r->play_count = e->play_count;
-    }
+    for (int i = 0; i < cn; ++i) cache_row_fill(&snap[i], &ce[idx[i]]);
     free(idx);
-    return out->n;
+    cache_snapshot_free();
+    cs.snap_rows = snap;
+    cs.snap_n = cn;
+    cs.snap_gen = cs.gen;
+    cs.snap_mount = mounted;
+    return cache_rows_copy(out, snap, cn);
 }
 
 static unsigned protect_hash(const char *s) {
@@ -988,7 +1040,7 @@ int ne_cache_adopt_stream(const ne_cache_ent_t *meta, const char *url, const str
         cache_adopt_cleanup(part_path, done_path);
         return 0;
     }
-    if (!m1_card_mounted() || !c_id_ok(meta->song_id) || !meta->song_id[0] ||
+    if (!cache_mounted() || !c_id_ok(meta->song_id) || !meta->song_id[0] ||
         !ne_cache_path_for(meta->song_id, meta->type, path, sizeof path))
         goto fail;
     int magic_ok = 1;
@@ -1058,6 +1110,7 @@ int ne_cache_adopt_stream(const ne_cache_ent_t *meta, const char *url, const str
         goto fail;
     }
     cache_map_add(e->song_id, cn - 1);
+    cache_invalidate();
     cache_dirty = 0;
     cache_saved_ms = (unsigned)time_now_ms();
     cache_retry_ms = 0;
@@ -1075,7 +1128,7 @@ fail:
 
 int ne_cache_adopt_download(const ne_cache_ent_t *meta, const char *part_path) {
     char path[NE_AUDIO_PATH];
-    if (!meta || !meta->song_id[0] || !part_path || !part_path[0] || !m1_card_mounted()) return 0;
+    if (!meta || !meta->song_id[0] || !part_path || !part_path[0] || !cache_mounted()) return 0;
     if (!ne_cache_path_for(meta->song_id, meta->type, path, sizeof path)) return 0;
     if (ne_cache_lookup(meta->song_id, (ne_cache_ent_t *)0)) return 0;
     int pfd = open(part_path, O_RDONLY, 0);
@@ -1122,6 +1175,7 @@ int ne_cache_adopt_download(const ne_cache_ent_t *meta, const char *part_path) {
         return 0;
     }
     cache_map_add(e->song_id, cn - 1);
+    cache_invalidate();
     cache_dirty = 0;
     cache_saved_ms = (unsigned)time_now_ms();
     cache_retry_ms = 0;

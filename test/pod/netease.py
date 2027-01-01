@@ -7586,16 +7586,72 @@ def cache_tests(ctx):
     expect(n == 2 and rows[0]['title'] == 'First', 'touched song moves to the front of the cached list')
     m.call(PSYMS['ne_rows_free'], a0=rows_out, count=1_000_000)
     m.fs.pop(f'{NE_AUDIO_DIR}/1002.mp3'); m.present.discard(f'{NE_AUDIO_DIR}/1002.mp3')
+    m.card_mounted = False
+    expect(s32(m.call(PSYMS['ne_cache_rows'], a0=rows_out, count=5_000_000)) == 0,
+           'unmounting drops the cached row snapshot')
+    m.card_mounted = True
     m.u.mem_write(rows_out, bytes(ROWS_SIZE))
     n = s32(m.call(PSYMS['ne_cache_rows'], a0=rows_out, count=5_000_000))
     expect(n == 1 and '1002' not in bytes(m.u.mem_read(m.word(rows_out), ROW_SIZE)).decode('latin-1', 'replace'),
-           'a missing cached file is dropped from the list')
+           'a missing cached file is dropped from the list after a mount change')
     m.call(PSYMS['ne_rows_free'], a0=rows_out, count=1_000_000)
     expect(s32(m.call(PSYMS['ne_cache_remove'], a0=m.cstr('1001'), count=3_000_000)) == 1
            and f'{NE_AUDIO_DIR}/1001.flac' not in m.fs
            and s32(m.call(PSYMS['ne_cache_lookup'], a0=m.cstr('1001'), a1=0, count=3_000_000)) == 0
            and m.call(PSYMS['ne_cache_total'], count=2_000_000) == 0,
            'ne_cache_remove deletes the file, drops the entry and updates the total')
+
+    # validated/sorted rows snapshot: reused until cache or mount state changes, then rebuilt once
+    m = _ne_cache_m()
+    for sid, typ in (('3001', 'flac'), ('3002', 'mp3'), ('3003', 'flac')):
+        _cache_file(m, sid, typ, b'fLaC')
+    _cache_index(m, [{'id': '3001', 'title': 'One', 'size': 4, 'last': 1, 'saved': 1, 'plays': 1, 'type': 'flac'},
+                     {'id': '3002', 'title': 'Two', 'size': 4, 'last': 2, 'saved': 2, 'plays': 2, 'type': 'mp3'},
+                     {'id': '3003', 'title': 'Three', 'size': 4, 'last': 3, 'saved': 3, 'plays': 3, 'type': 'flac'}], next_seq=10)
+    rows_out = m.alloc(ROWS_SIZE)
+    def cache_rows_now():
+        m.u.mem_write(rows_out, bytes(ROWS_SIZE))
+        n = s32(m.call(PSYMS['ne_cache_rows'], a0=rows_out, count=5_000_000))
+        calls = list(m.calls)
+        rows = [_row(m, m.word(rows_out) + i * ROW_SIZE) for i in range(n)] if n > 0 else []
+        m.call(PSYMS['ne_rows_free'], a0=rows_out, count=1_000_000)
+        return n, rows, calls
+    n0, rows0, _ = cache_rows_now()
+    expect(n0 == 3 and [r['id'] for r in rows0] == ['3003', '3002', '3001'],
+           f'repeated-scan test starts with three sorted cached rows ({rows0})')
+    n1, rows1, calls1 = cache_rows_now()
+    audio_calls = [c for c in calls1 if c[0] in ('access', '__xstat') and c[1].startswith(NE_AUDIO_DIR + '/')]
+    expect(n1 == 3 and [(r['id'], r['title'], r['plays']) for r in rows1] == [(r['id'], r['title'], r['plays']) for r in rows0]
+           and not audio_calls,
+           f'a repeated rows scan reuses the validated sorted snapshot without per-entry audio access/stat calls ({audio_calls})')
+    expect(s32(m.call(PSYMS['ne_cache_touch_lazy'], a0=m.cstr('3001'), count=5_000_000)) == 1,
+           'snapshot test lazy touch is accepted')
+    n2, rows2, _ = cache_rows_now()
+    expect(n2 == 3 and [r['id'] for r in rows2] == ['3001', '3003', '3002'] and rows2[0]['plays'] == 2,
+           f'a lazy LRU/play touch invalidates the row snapshot and reorders it ({rows2})')
+    expect(s32(m.call(PSYMS['ne_cache_remove'], a0=m.cstr('3002'), count=5_000_000)) == 1,
+           'snapshot test remove is accepted')
+    n3, rows3, _ = cache_rows_now()
+    expect(n3 == 2 and [r['id'] for r in rows3] == ['3001', '3003'],
+           f'cache removal invalidates the row snapshot ({rows3})')
+    meta = _cache_ent(m, '3004', 'Four', 'Artist', 'Album', '', 'lossless', 'flac', 0, 1000)
+    expect(_cache_adopt(m, meta, 'https://m7.music.126.net/3004.flac', b'fLaC' + b'4' * 40) == 1,
+           'snapshot test adoption is accepted')
+    n4, rows4, _ = cache_rows_now()
+    expect(n4 == 3 and [r['id'] for r in rows4] == ['3004', '3001', '3003'] and rows4[0]['title'] == 'Four',
+           f'cache adoption invalidates the row snapshot ({rows4})')
+    m.fs.pop(f'{NE_AUDIO_DIR}/3004.flac'); m.present.discard(f'{NE_AUDIO_DIR}/3004.flac')
+    m.card_mounted = False
+    expect(s32(m.call(PSYMS['ne_cache_rows'], a0=rows_out, count=5_000_000)) == 0,
+           'snapshot test unmounted rows are empty')
+    m.card_mounted = True
+    n5, rows5, _ = cache_rows_now()
+    expect(n5 == 2 and [r['id'] for r in rows5] == ['3001', '3003'],
+           f'an unmount/remount invalidates the snapshot and drops an externally missing file ({rows5})')
+    expect(s32(m.call(PSYMS['ne_cache_clear'], count=10_000_000)) == 2,
+           'snapshot test clear removes the remaining entries')
+    n6, rows6, _ = cache_rows_now()
+    expect(n6 == 0 and rows6 == [], f'cache clear invalidates the row snapshot ({rows6})')
 
     # lazy LRU touch coalesces index writes; flush is throttled and forced mode writes immediately
     m = _ne_cache_m()

@@ -39,7 +39,8 @@ int ne_cache_touch(const char *song_id);
 int ne_cache_touch_lazy(const char *song_id);
 /* Save a pending lazy touch when due (the flush interval since the last save) or always with force. */
 void ne_cache_flush(unsigned now_ms, int force);
-/* Local rows (NE_ROW_SONG) of valid cached songs, sorted most recently used first. */
+/* Local rows (NE_ROW_SONG) of valid cached songs, sorted most recently used first; reuses the validated
+ * sorted snapshot until cache or card mount state changes. */
 int ne_cache_rows(ne_rows_t *out);
 /* Total bytes of valid cached files. */
 unsigned long long ne_cache_total(void);
