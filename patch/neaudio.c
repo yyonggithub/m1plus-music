@@ -24,6 +24,7 @@ static struct {
     ne_cache_ent_t *ce;
     int *ce_map;
     int cn, cloaded, nprotect, load_failed;
+    int mode, mode_loaded;
     unsigned next_seq, saved_ms, retry_ms, load_retry_at;
     unsigned long long reserved;
     volatile int rlock;
@@ -46,7 +47,7 @@ static struct {
 #define cache_dirty cs.dirty
 #define cache_saved_ms cs.saved_ms
 #define cache_retry_ms cs.retry_ms
-#define NE_CACHE_FLUSH_MS 60000u
+#define NE_CACHE_FLUSH_MS 300000u
 #define NE_CACHE_FAIL_MS 5000u
 
 static void c_copy(char *d, unsigned cap, const char *s) {
@@ -140,11 +141,12 @@ static int c_parse_u(const char *s, unsigned *out) {
 }
 
 int ne_cache_mode(void) {
-    int c = set_read(NE_CACHE_FILE, '1');
-    if (c == '0') return NE_CACHE_OFF;
-    if (c == '1' || c == '2')
-        return NE_CACHE_BACKGROUND; /* 2: released Before Play, kept as While Playing (temporary, drop later) */
-    return NE_CACHE_BACKGROUND;
+    if (!cs.mode_loaded) {
+        int c = set_read(NE_CACHE_FILE, '1');
+        cs.mode = (c == '0') ? NE_CACHE_OFF : NE_CACHE_BACKGROUND; /* 2: released Before Play, now While Playing */
+        cs.mode_loaded = 1;
+    }
+    return cs.mode;
 }
 
 const char *ne_cache_mode_key(int mode) {
@@ -197,6 +199,8 @@ int ne_cache_set(int mode) {
     if (mode < NE_CACHE_OFF || mode > NE_CACHE_BACKGROUND) return -1;
     int old = ne_cache_mode();
     if (home_set_digit(NE_CACHE_FILE, mode, NE_CACHE_BACKGROUND) < 0) return -1;
+    cs.mode = mode;
+    cs.mode_loaded = 1;
     if (mode != old) {
         ne_cache_flush((unsigned)time_now_ms(), 1);
         ne_cache_cancel();

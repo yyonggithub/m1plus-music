@@ -8,6 +8,8 @@
 
 /* FNV-1a 32-bit of the original URL. */
 unsigned ne_cover_hash(const char *url);
+/* Bumps whenever a stored or removed cover file changes what is on the card. */
+unsigned ne_cover_gen(void);
 /* 1 cached, 0 queued or downloading, -2 temporary busy (queue full), -3 failure backoff cooldown,
  * -1 no URL/card/invalid URL/guard refusal. The file is NE_ART_DIR/<hash8>-250.jpg or -500.jpg. */
 int ne_cover_get(const char *url, int big, char *path, unsigned cap);

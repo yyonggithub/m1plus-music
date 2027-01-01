@@ -1770,7 +1770,7 @@ static int lvh_tick(const void *unused) {
         lvh.nap.tap = 0;
         lvh_panel(0);
         lvh.part.paint_end = 0;
-        lvh_retime(POD_DARK_MS / 4);
+        lvh_retime(POD_DARK_MS);
         return RET_REPEAT;
     }
     lvh_check_look(1);

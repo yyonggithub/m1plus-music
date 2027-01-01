@@ -1,0 +1,454 @@
+"""Power and performance checks (patch/net.c, necover.c, lvp/neplay, timers, cache/list I/O): curl easy-handle reuse, cover poll caching, adaptive timers, cached cache-mode, queue/likes scan avoidance, low-risk I/O."""
+import importlib.util, os
+from harness import *  # noqa: F401,F403
+import pod
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+_CACHE = {}
+
+
+def sibling(name):
+    """Another feature's test module (helpers/machines) loaded once; the literal calls below also declare test dependencies."""
+    if name not in _CACHE:
+        spec = importlib.util.spec_from_file_location(f'nepower_{name}', os.path.join(HERE, name + '.py'))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _CACHE[name] = mod
+    return _CACHE[name]
+
+
+def NE():
+    """The NetEase feature test module (machines and row/index/site helpers)."""
+    return sibling('netease')
+
+
+def LV():
+    """The LVGL feature test module (Now Playing/Queue machines)."""
+    return sibling('lvgl')
+
+
+def _iso(m):
+    """Replacement for payload functions after machine construction."""
+    iso = type('Iso', (), {})()
+    iso.m, iso.old, iso.stubs = m, m._hook, {}
+
+    def add(sym, fn):
+        if sym in PSYMS:
+            addr = PSYMS[sym]
+            m.handlers[addr] = sym
+            iso.stubs[addr] = (sym, fn)
+
+    def hook(u, address, size, ud):
+        st = iso.stubs.get(address)
+        if not st:
+            return iso.old(u, address, size, ud)
+        sym, fn = st
+        a0, a1, a2, a3 = (u.reg_read(r) for r in (UC_MIPS_REG_A0, UC_MIPS_REG_A1, UC_MIPS_REG_A2, UC_MIPS_REG_A3))
+        ret = fn(iso.m, a0, a1, a2, a3)
+        u.reg_write(UC_MIPS_REG_V0, (ret or 0) & 0xffffffff)
+        u.reg_write(UC_MIPS_REG_PC, u.reg_read(UC_MIPS_REG_RA))
+
+    m._hook = hook
+    iso.add = add
+    return iso
+
+
+def curl_tests(ctx):
+    """NetEase requests keep one easy handle per worker until its queue ends; failures drop the handle."""
+    expect = ctx.expect
+    NE_ = NE()
+    prof = {'rc': 0, 'code': 200, 'body': b'{"code":200,"profile":{"userId":"42","nickname":"Nick","vipType":3},"account":{"id":42}}'}
+    # Two queued API jobs in one worker run reuse a single easy handle and drop it only at worker exit.
+    m = NE_.api_m([prof, prof])
+    expect(NE_.s32(m.call(PSYMS['ne_api_account'], a0=1, count=2_000_000)) == NE_.NE_OK
+           and NE_.s32(m.call(PSYMS['ne_api_account'], a0=2, count=2_000_000)) == NE_.NE_OK,
+           'two NetEase API jobs queue')
+    m.calls = []
+    m.call(m.thread[0], a0=m.thread[1], count=1 << 30)
+    work = list(m.calls)
+    inits = [c for c in work if c[0] == 'curl_easy_init']
+    cleans = [c for c in work if c[0] == 'curl_easy_cleanup']
+    expect(len(m.site.reqs) == 2, 'the worker sends both NetEase API requests')
+    expect(len(inits) == 1 and len(cleans) == 1 and not m.curl,
+           f'two NetEase requests reuse one easy handle and clean it up at worker exit ({len(inits)}, {len(cleans)}, {len(m.curl)})')
+    r1, r2 = NE_.api_take(m), NE_.api_take(m)
+    expect(r1 is not None and r2 is not None and r1['code'] == NE_.NE_OK and r2['code'] == NE_.NE_OK,
+           'both results remain available after worker exit')
+
+    # A successful cover GET after an API POST on the same handle carries no stale POST body or header callback.
+    m = NE_.api_m([prof])
+    expect(NE_.s32(m.call(PSYMS['ne_api_account'], a0=1, count=2_000_000)) == NE_.NE_OK
+           and m.call(PSYMS['ne_api_step'], count=50_000_000) == 1, 'a POST runs first')
+    m.site.answers = [{'rc': 0, 'code': 200, 'body': b'\xff\xd8\xff\xe0' + b'x' * 32, 'ctype': 'image/jpeg',
+                       'head': ['X-Test: 1']}]
+    path = m.alloc(128)
+    expect(NE_.s32(m.call(PSYMS['ne_cover_get'], a0=m.cstr('https://p1.music.126.net/reuse.jpg'), a1=0, a2=path, a3=128,
+                          count=2_000_000)) == 0, 'the cover queues after the API POST')
+    m.calls = []
+    m.call(m.thread[0], a0=m.thread[1], count=1 << 30)
+    cover_calls = list(m.calls)
+    req = m.site.reqs[-1]
+    expect(not [c for c in cover_calls if c[0] == 'curl_easy_init'],
+           'a cover GET after an API POST reuses the pooled easy handle')
+    expect(req['url'] == 'https://p1.music.126.net/reuse.jpg?param=250y250'
+           and req['body'] is None and not any(h.lower().startswith(('cookie:', 'content-type:')) for h in req['headers']),
+           f'a reused handle sends a clean cover GET with no stale body, Cookie or Content-Type ({req})')
+    expect(m.read_cstr(path) in m.fs, f'the reused cover GET is stored on the card ({m.read_cstr(path)!r}, {list(m.fs)[:4]})')
+    expect(any(c[0] == 'curl_easy_cleanup' for c in cover_calls) and not m.curl,
+           'the cover worker drops the handle when its queue drains')
+
+    # A failed perform drops its handle instead of pooling it; the next request starts fresh.
+    m = NE_.api_m([{'rc': 6, 'code': 0}, prof])
+    m.call(PSYMS['ne_api_account'], a0=1, count=2_000_000)
+    m.calls = []
+    expect(m.call(PSYMS['ne_api_step'], count=50_000_000) == 1 and len(m.site.reqs) == 1, 'a failed request runs')
+    failed = list(m.calls)
+    expect(any(c[0] == 'curl_easy_cleanup' for c in failed) and not m.curl,
+           f'a failed NetEase request drops its easy handle ({failed[:6]})')
+    failed_res = NE_.api_take(m)
+    expect(failed_res is not None and failed_res['code'] == NE_.NE_ERR, 'the failed result is returned')
+    m.call(PSYMS['ne_api_account'], a0=2, count=2_000_000)
+    m.calls = []
+    ran = m.call(PSYMS['ne_api_step'], count=50_000_000)
+    did_init = any(c[0] == 'curl_easy_init' for c in m.calls)
+    expect(ran == 1 and did_init, 'the next request after a failure starts a fresh easy handle')
+    res = NE_.api_take(m)
+    expect(res is not None and res['code'] == NE_.NE_OK, 'the retry succeeds')
+
+
+def cover_gen_tests(ctx):
+    """necover exposes a change version bumped by stored/removed covers for poll avoidance."""
+    expect = ctx.expect
+    NE_ = NE()
+    expect('ne_cover_gen' in PSYMS, 'necover exports ne_cover_gen()')
+    if 'ne_cover_gen' not in PSYMS:
+        return
+    m = NE_.api_m([{'rc': 0, 'code': 200, 'body': b'\xff\xd8\xff\xe0' + b'x' * 32, 'ctype': 'image/jpeg'}])
+    g0 = m.call(PSYMS['ne_cover_gen'], count=1_000_000)
+    path = m.alloc(128)
+    u = 'https://p1.music.126.net/gen.jpg'
+    expect(NE_.s32(m.call(PSYMS['ne_cover_get'], a0=m.cstr(u), a1=0, a2=path, a3=128, count=2_000_000)) == 0,
+           'a cover queues')
+    g1 = m.call(PSYMS['ne_cover_gen'], count=1_000_000)
+    m.call(m.thread[0], a0=m.thread[1], count=1 << 30)
+    g2 = m.call(PSYMS['ne_cover_gen'], count=1_000_000)
+    expect(g2 != g1 and g2 != g0, f'storing a cover bumps the cover version ({g0}, {g1}, {g2})')
+    cs = m.alloc(128)
+    expect(NE_.s32(m.call(PSYMS['ne_cached_cover_get'], a0=m.cstr(u), a1=cs, a2=128, count=2_000_000)) == 0,
+           'a cached cover queues')
+    m.call(m.thread[0], a0=m.thread[1], count=1 << 30)
+    g3 = m.call(PSYMS['ne_cover_gen'], count=1_000_000)
+    m.call(PSYMS['ne_cached_cover_remove'], a0=m.cstr(u), count=2_000_000)
+    g4 = m.call(PSYMS['ne_cover_gen'], count=1_000_000)
+    expect(g3 != g2 and g4 != g3, f'cached cover store and removal bump the cover version ({g2}, {g3}, {g4})')
+
+
+def cover_poll_tests(ctx):
+    """LVGL Now Playing polls a NetEase cover only when missing or its version/token changes."""
+    expect = ctx.expect
+    L = LV()
+    m = L.LVN()
+    m.install_libcstl()
+    m.album()
+    m.tap_at(120, L.NP_ROW)
+    m.settle()
+    m.reports(1)
+    m.tick(80)
+    m.settle()
+    rec = m.deques[m.word(pod.DATA['PLAY_QUEUE'][0])][m.play_pos]
+    m.setword(rec + O['REC_ID'], 0x60000440)
+    state = {'gen': 1, 'ver': 7, 'path_addr': 0, 'mb': 0, 'now_calls': 0, 'ver_calls': 0}
+    cvp = '/mnt/mmc/.m1plus/ne-cache-art/abc00440.jpg'
+    img = (L.W // 2, L.W // 2, bytes((200, 30, 30, 255)) * ((L.W // 2) ** 2))
+    iso = _iso(m)
+    iso.add('ne_rec_ours', lambda mm, a0, a1, a2, a3: int(bool(a0) and mm.word(a0 + O['REC_ID']) == 0x60000440))
+    iso.add('ne_rec_cover', lambda mm, a0, a1, a2, a3: -1)
+    iso.add('ne_rec_thumb', lambda mm, a0, a1, a2, a3: -1)
+    iso.add('ne_likes_ready', lambda mm, a0, a1, a2, a3: 1)
+    iso.add('ne_likes_sync', lambda mm, a0, a1, a2, a3: 1 if state['mb'] else 0)
+    iso.add('ne_likes_gen', lambda mm, a0, a1, a2, a3: 1)
+    iso.add('ne_rec_liked', lambda mm, a0, a1, a2, a3: 0)
+    iso.add('ne_rec_size', lambda mm, a0, a1, a2, a3: 1000)
+    iso.add('ne_rec_song_id', lambda mm, a0, a1, a2, a3: 0)
+    iso.add('ne_rec_level', lambda mm, a0, a1, a2, a3: 0)
+    iso.add('ne_cover_gen', lambda mm, a0, a1, a2, a3: state['gen'])
+    iso.add('ne_rec_cover_ver', lambda mm, a0, a1, a2, a3: (state.__setitem__('ver_calls', state['ver_calls'] + 1), state['ver'])[1])
+
+    def now_cover(mm, a0, a1, a2, a3):
+        state['now_calls'] += 1
+        return state['path_addr']
+
+    iso.add('ne_now_cover', now_cover)
+    # The cover begins missing; a few looks keep checking it while it is not ready.
+    for _ in range(4):
+        m.tick(1, us=250000)
+    m.settle()
+    expect(state['now_calls'] > 0 and m.px(160, 200) != 0xff141e28,
+           f'a missing NetEase cover is polled until it lands ({state["now_calls"]})')
+    # It lands: one look resolves the path/signature, then resting looks skip the poll and file stat/open.
+    m.fs[cvp] = b'\xff\xd8\xff\xe0' + b'c' * 64
+    m.present.add(cvp)
+    m.images['file://' + cvp] = img
+    state['path_addr'] = m.cstr(cvp)
+    state['gen'] += 1
+    calls0 = state['now_calls']
+    m.tick(1, us=250000)
+    m.settle()
+    expect(state['now_calls'] == calls0 + 1,
+           f'a landed cover is resolved once ({state["now_calls"] - calls0})')
+    # A decode of the cover colour proves the image went through; allow the fade to settle.
+    for _ in range(10):
+        m.tick(1, us=100000)
+    m.settle()
+    state['now_calls'] = 0
+    m.calls = []
+    for _ in range(8):
+        m.tick(1, us=250000)
+    m.settle()
+    file_ops = [c for c in m.calls if c[0] in ('access', 'fopen', '__xstat') and len(c) > 1 and c[1] == cvp]
+    expect(state['now_calls'] == 0 and not file_ops,
+           f'steady cover looks do not poll ne_now_cover or stat/open the cover ({state["now_calls"]}, {file_ops[:3]})')
+    # A cover/queue generation change rechecks once.
+    state['gen'] += 1
+    m.tick(1, us=250000)
+    expect(state['now_calls'] == 1, f'a cover generation change rechecks the cover ({state["now_calls"]})')
+    # A path/token change (for example a slot becoming cached) rechecks and updates.
+    cvp2 = '/mnt/mmc/.m1plus/ne-cache-art/def00440.jpg'
+    m.fs[cvp2] = b'\xff\xd8\xff\xe0' + b'd' * 64
+    m.present.add(cvp2)
+    m.images['file://' + cvp2] = (L.W // 2, L.W // 2, bytes((30, 200, 30, 255)) * ((L.W // 2) ** 2))
+    state['path_addr'] = m.cstr(cvp2)
+    state['ver'] += 1
+    m.tick(1, us=250000)
+    expect(state['now_calls'] == 2, f'a record cover token change rechecks the cover ({state["now_calls"]})')
+    # Changing track resets the cache and rechecks even with the same generation/token.
+    m.setword(rec + O['REC_PATH'], m.cstr('https://m7.music.126.net/neww.json'))
+    m.play([rec], 0)
+    m.tick(1, us=250000)
+    expect(state['now_calls'] == 3, f'a track change rechecks the cover ({state["now_calls"]})')
+    m.destroy()
+
+
+def timer_tests(ctx):
+    """Export/download/browse/login/LVGL timers slow when hidden/dark and resync on foreground."""
+    expect = ctx.expect
+    NE_ = NE()
+    L = LV()
+
+    # LVGL dark timer is 1 s rather than 250 ms; foreground restores the fast tick.
+    m = L.LVM(); assert m.open() == 0
+    m.settle()
+    m.screen(False); m.tick()
+    expect(m.timers[-1][1] == 1000, f'LVGL dark timer slows to 1 s ({m.timers[-1][1]})')
+    m.screen(True); m.top_main = L.WIN
+    m.tick()
+    expect(m.timers[-1][1] in (8, 20), f'LVGL lit tick restores the fast timer ({m.timers[-1][1]})')
+    m.destroy()
+
+    # Export: 50 ms while its page is visible/lit; 1 s dark/hidden; foreground steps and retimes immediately.
+    m = NE_.page_m([], logged=False)
+    NE_._cache_file(m, '9001', 'flac', b'fLaC' + b'a' * 40)
+    NE_._cache_index(m, [{'id': '9001', 'title': 'Export Timer', 'sub': 'A', 'album': 'B', 'size': 44, 'dur': 1000,
+                          'last': 1, 'saved': 1, 'type': 'flac'}])
+    expect(NE_.page_open(m) == 0, 'NetEase page opens for the export timer check')
+    ptrs = m.alloc(8); m.setword(ptrs, m.cstr('9001'))
+    expect(NE_.s32(m.call(PSYMS['ne_export_arm'], a0=ptrs, a1=1, count=20_000_000)) == 1, 'export arms')
+    before = len(m.timers)
+    m.calls = []
+    expect(NE_.s32(m.call(PSYMS['ne_export_begin'], a0=m.cstr('/mnt/mmc/Music'), count=20_000_000)) == 1,
+           'export begins')
+    new = m.timers[before:]
+    expect(new and new[0][1] == 50, f'export starts at 50 ms while visible and lit ({new[:1]})')
+    ecb = new[0][0]
+    m.screen(0); m.calls = []
+    m.call(ecb, a0=0, count=120_000_000)
+    expect(any((c[0] == 'timer_modify' and c[2] == 1000) or (c[0] == 'timer_add' and c[2] == 1000) for c in m.calls),
+           'a dark export tick slows the export timer to 1 s')
+    m.screen(1); m.calls = []
+    fn, ctx = m.bound[(m.window, O['EVT_WINDOW_TO_FG'])]
+    m.call(fn, a0=ctx, a1=0, count=120_000_000)
+    expect(any(c[0] == 'timer_modify' and c[2] == 50 for c in m.calls),
+           'returning to the NetEase page steps the export and restores 50 ms')
+    m.calls = []
+    bfn, bctx = m.bound[(m.window, O['EVT_WINDOW_TO_BG'])]
+    m.call(bfn, a0=bctx, a1=0, count=120_000_000)
+    expect(any(c[0] == 'timer_modify' and c[2] == 1000 for c in m.calls),
+           'backgrounding the NetEase page slows an active export to 1 s')
+    m.call(PSYMS['ne_export_cancel'], count=2_000_000)
+    if m.call(PSYMS['ne_export_active'], count=1_000_000):
+        m.call(PSYMS['ne_export_close'], count=2_000_000)
+
+    # Download: 250 ms while the NetEase page is visible/lit; 1 s hidden/dark; foreground retimes.
+    m = NE_.page_m([], logged=False)
+    NE_._cache_index(m, [])
+    m.free_mb = 1024
+    expect(NE_.page_open(m) == 0, 'NetEase page opens for the download timer check')
+    rows = NE_._rows_buf(m, NE_._specs([9002]))
+    before = len(m.timers)
+    m.calls = []
+    expect(NE_.s32(m.call(PSYMS['ne_dl_add'], a0=rows, a1=1, count=10_000_000)) == 1, 'a download queues')
+    new = m.timers[before:]
+    expect(new and new[0][1] == 250, f'download timer is 250 ms while visible and lit ({new[:1]})')
+    m.screen(0); m.calls = []
+    m.call(PSYMS['ne_dl_step'], a0=1000, count=80_000_000)
+    expect(any(c[0] == 'timer_modify' and c[2] == 1000 for c in m.calls),
+           'a dark download step slows the timer to 1 s')
+    m.screen(1); m.calls = []
+    fn, ctx = m.bound[(m.window, O['EVT_WINDOW_TO_FG'])]
+    m.call(fn, a0=ctx, a1=0, count=120_000_000)
+    expect(any(c[0] == 'timer_modify' and c[2] == 250 for c in m.calls),
+           'returning to the NetEase page retimes the download timer to 250 ms')
+    m.call(PSYMS['ne_dl_clear'], count=10_000_000)
+
+    # Browse page foreground retimes a dark timer immediately (before the next tick).
+    m = NE_.page_m([], logged=False)
+    expect(NE_.page_open(m) == 0, 'NetEase page opens for the foreground retime check')
+    m.screen(0); m.calls = []
+    NE_.page_tick(m)
+    expect(any(c[0] == 'timer_modify' and c[2] == 1000 for c in m.calls), 'dark browse timer is 1 s')
+    m.screen(1); m.calls = []
+    fn, ctx = m.bound[(m.window, O['EVT_WINDOW_TO_FG'])]
+    m.call(fn, a0=ctx, a1=0, count=120_000_000)
+    expect(any(c[0] == 'timer_modify' and c[2] == 250 for c in m.calls),
+           'foregrounding the browse page retimes its timer immediately')
+    dfn, dctx = m.bound[(m.window, O['EVT_DESTROY'])]
+    m.call(dfn, a0=dctx, a1=0, count=20_000_000)
+
+    # Login page foreground retimes a dark timer immediately.
+    m = NE_.login_m([{'rc': 0, 'code': 200, 'body': b'{"code":200,"unikey":"k"}'}])
+    rr, tick = NE_.login_open(m)
+    m.clock += 10; m.screen(0); m.calls = []
+    NE_.login_tick(m, tick)
+    expect(any(c[0] == 'timer_modify' and c[2] == 1000 for c in m.calls), 'dark login timer is 1 s')
+    m.screen(1); m.calls = []
+    fn, ctx = m.bound[(m.win, O['EVT_WINDOW_TO_FG'])]
+    m.call(fn, a0=ctx, a1=0, count=120_000_000)
+    expect(any(c[0] == 'timer_modify' and c[2] == 250 for c in m.calls),
+           'foregrounding the sign-in page retimes its timer immediately')
+
+
+def cache_mode_tests(ctx):
+    """ne_cache_mode() caches the setting file in memory; ne_cache_set updates it only on success."""
+    expect = ctx.expect
+    NE_ = NE()
+    m = NE_._ne_cache_m()
+    m.calls = []
+    expect(NE_.s32(m.call(PSYMS['ne_cache_mode'], count=1_000_000)) == 1, 'default cache mode is While Playing')
+    opens = [c for c in m.calls if c[0] == 'open' and len(c) > 1 and c[1] == NE_.NE_CACHE_SET]
+    expect(len(opens) <= 1, f'the first read opens the cache setting at most once ({opens})')
+    m.calls = []
+    for _ in range(5):
+        expect(NE_.s32(m.call(PSYMS['ne_cache_mode'], count=1_000_000)) == 1, 'repeated mode reads stay While Playing')
+    expect(not [c for c in m.calls if c[0] in ('open', 'access') and len(c) > 1 and c[1] == NE_.NE_CACHE_SET],
+           'repeated ne_cache_mode calls do not reopen the setting file')
+    m.fs[NE_.NE_CACHE_SET] = b'0\n'
+    expect(NE_.s32(m.call(PSYMS['ne_cache_mode'], count=1_000_000)) == 1,
+           'the cached value ignores an external file edit until the setting is saved again')
+    expect(NE_.s32(m.call(PSYMS['ne_cache_set'], a0=0, count=2_000_000)) == 0, 'switching cache Off saves')
+    m.calls = []
+    expect(NE_.s32(m.call(PSYMS['ne_cache_mode'], count=1_000_000)) == 0
+           and not [c for c in m.calls if c[0] in ('open', 'access') and len(c) > 1 and c[1] == NE_.NE_CACHE_SET],
+           'a successful save updates the memory cache without rereading the file')
+    m.fail.add(('write', NE_.NE_CACHE_SET + '.tmp'))
+    expect(NE_.s32(m.call(PSYMS['ne_cache_set'], a0=1, count=2_000_000)) == -1
+           and NE_.s32(m.call(PSYMS['ne_cache_mode'], count=1_000_000)) == 0,
+           'a failed save keeps the previous cached mode')
+    m.fail.discard(('write', NE_.NE_CACHE_SET + '.tmp'))
+    m2 = NE_._ne_cache_m()
+    m2.fs[NE_.NE_CACHE_SET] = b'0\n'
+    expect(NE_.s32(m2.call(PSYMS['ne_cache_mode'], count=1_000_000)) == 0, 'a fresh start reads the saved Off mode')
+    m3 = NE_._ne_cache_m()
+    m3.fs[NE_.NE_CACHE_SET] = b'2\n'
+    expect(NE_.s32(m3.call(PSYMS['ne_cache_mode'], count=1_000_000)) == 1, 'a fresh start reads legacy mode 2 as While Playing')
+
+
+def queue_likes_tests(ctx):
+    """Queue live-index scans skip unchanged ticks; loaded likes reads avoid page-tick locks/time."""
+    expect = ctx.expect
+    NE_ = NE()
+    sheets = NE_._specs([1000, 1001, 1002, 1003, 1004, 1005, 1006, 1007])
+    m = NE_.play_m([NE_._url_answer([str(1000 + i) for i in range(8)])])
+    rows = NE_._rows_buf(m, sheets)
+    expect(NE_.s32(m.call(PSYMS['ne_play_start'], a0=rows, a1=8, a2=0, a3=0, count=20_000_000)) == 0
+           and NE_._prep_run(m, 1000) and m.played is not None, 'an 8-song session starts')
+    recs = m.played[0]
+    m.play(recs, 0); m.play_status = 2
+    q = m.word(pod.DATA['PLAY_QUEUE'][0])
+    m.call(PSYMS['ne_play_step'], a0=1000, count=80_000_000)
+    first = m.deque_reads.get(q, 0)
+    m.deque_reads[q] = 0
+    m.call(PSYMS['ne_play_step'], a0=1100, count=80_000_000)
+    delta = m.deque_reads.get(q, 0)
+    expect(first - delta >= len(recs),
+           f'an unchanged queue tick does not rescan all slots ({first}, {delta})')
+    m.play_pos = 1
+    m.deque_reads[q] = 0
+    m.call(PSYMS['ne_play_step'], a0=1200, count=80_000_000)
+    expect(m.deque_reads.get(q, 0) >= delta + len(recs) - 1,
+           f'a play-position change rebuilds the live-index map ({m.deque_reads.get(q, 0)} vs {delta})')
+    # Length change (append a record) also rebuilds.
+    m.deques[q].append(recs[0])
+    m.play_pos = 0
+    m.deque_reads[q] = 0
+    m.call(PSYMS['ne_play_step'], a0=1300, count=80_000_000)
+    expect(m.deque_reads.get(q, 0) >= delta + len(recs) + 1,
+           f'a queue length change rebuilds the live-index map ({m.deque_reads.get(q, 0)} vs {delta})')
+
+    # Loaded likes set: repeated UI-thread need calls take no mutex or time read.
+    JAR = 'MUSIC_U=token; __csrf=csrf'
+    m = NE_.api_m([NE_._body({'code': 200, 'ids': [1001]})], jar=JAR)
+    m.call(PSYMS['ne_likes_need'], a0=m.cstr('42'), count=5_000_000)
+    m.call(PSYMS['ne_api_step'], count=100_000_000)
+    m.call(PSYMS['ne_play_step'], a0=1000, count=80_000_000)
+    expect(m.call(PSYMS['ne_likes_ready'], count=1_000_000) == 1, 'likes are loaded')
+    m.calls = []
+    reads0 = getattr(m, 'time_reads', 0)
+    for _ in range(6):
+        m.call(PSYMS['ne_likes_need'], a0=m.cstr('42'), count=5_000_000)
+    expect(not [c for c in m.calls if c[0] in ('lock', 'unlock')],
+           f'loaded likes need calls take no payload mutex ({[c for c in m.calls if c[0] in ("lock", "unlock")][:2]})')
+    expect(getattr(m, 'time_reads', 0) == reads0,
+           f'loaded likes need calls read no clock ({getattr(m, "time_reads", 0) - reads0})')
+    expect('ne_likes_need_at' in PSYMS, 'neplay exports ne_likes_need_at for page ticks with an existing clock')
+    if 'ne_likes_need_at' in PSYMS:
+        m.calls = []
+        reads0 = getattr(m, 'time_reads', 0)
+        for _ in range(6):
+            m.call(PSYMS['ne_likes_need_at'], a0=m.cstr('42'), a1=1000, count=5_000_000)
+        expect(not [c for c in m.calls if c[0] in ('lock', 'unlock')]
+               and getattr(m, 'time_reads', 0) == reads0,
+               'ne_likes_need_at takes no mutex and reads no clock on a loaded set')
+
+
+def io_tests(ctx):
+    """Cover reuse copies in small chunks; cache/list index debounce saves less often."""
+    expect = ctx.expect
+    NE_ = NE()
+    # Cover reuse: a small existing general cover seeds the cached cover without a 2 MiB read buffer.
+    m = NE_.api_m([])
+    u = 'https://p1.music.126.net/stream-reuse.jpg'
+    h = m.call(PSYMS['ne_cover_hash'], a0=m.cstr(u), count=2_000_000)
+    src = f'/mnt/mmc/.m1plus/ne-art/{h:08x}-500.jpg'
+    dst = f'/mnt/mmc/.m1plus/ne-cache-art/{h:08x}.jpg'
+    data = b'\xff\xd8\xff\xe0' + bytes(range(256)) * 512
+    m.fs[src] = data; m.present.add(src)
+    m.calls = []
+    p = m.alloc(128)
+    expect(NE_.s32(m.call(PSYMS['ne_cached_cover_get'], a0=m.cstr(u), a1=p, a2=128, count=5_000_000)) == 1
+           and m.read_cstr(p) == dst and m.fs.get(dst) == data and m.fs.get(src) == data,
+           'an existing general 500 px cover seeds the cached cover')
+    big = [c for c in m.calls if c[0] == 'calloc' and c[1] >= (1 << 20)]
+    expect(not big, f'cover reuse does not allocate a 2 MiB read buffer ({big[:2]})')
+
+
+def run(ctx):
+    curl_tests(ctx)
+    cover_gen_tests(ctx)
+    cover_poll_tests(ctx)
+    timer_tests(ctx)
+    cache_mode_tests(ctx)
+    queue_likes_tests(ctx)
+    io_tests(ctx)
+
+
+SECTIONS = [curl_tests, cover_gen_tests, cover_poll_tests, timer_tests, cache_mode_tests, queue_likes_tests, io_tests]

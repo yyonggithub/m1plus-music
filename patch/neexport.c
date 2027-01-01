@@ -17,6 +17,7 @@
 
 #define XE_MAX 2048
 #define XE_TICK_MS 50u
+#define XE_SLOW_MS 1000u
 #define XE_COVER_WAIT_MAX 600u
 #define XE_CHUNK 65536u
 #define XE_ENOSPC 28
@@ -261,7 +262,7 @@ typedef struct {
 static struct {
     xe_song_t *songs;
     int n, cur, active, armed, cancel, finished;
-    unsigned timer, auth_gen, seq, req_gen, ui_gen;
+    unsigned timer, timer_ms, auth_gen, seq, req_gen, ui_gen;
     int req_kind;
     char target[NE_EXPORT_PATH];
     xe_job_t *job;
@@ -269,6 +270,7 @@ static struct {
 static unsigned xe_mu[8] __attribute__((section(".scratch"), aligned(8)));
 
 static int xe_timer_cb(const void *unused);
+static void xe_step(void);
 static void xe_update_timer(void);
 static void xe_finish(void);
 static void xe_cleanup_temps(const xe_job_t *j);
@@ -290,17 +292,40 @@ static void xe_drop_req(void) {
     xe.req_gen = 0;
 }
 
+static unsigned xe_want_ms(void) { return m1_screen_lit() && nemusic_visible() ? XE_TICK_MS : XE_SLOW_MS; }
+
 static void xe_update_timer(void) {
     if (!xe.active) {
         if (xe.timer) m1_timer_stop(&xe.timer);
+        xe.timer = 0;
+        xe.timer_ms = 0;
         return;
     }
-    if (!xe.timer) xe.timer = timer_add(xe_timer_cb, (void *)0, XE_TICK_MS);
+    unsigned want = xe_want_ms();
+    if (!xe.timer) {
+        xe.timer = timer_add(xe_timer_cb, (void *)0, want);
+        xe.timer_ms = xe.timer ? want : 0;
+    } else if (xe.timer_ms != want && timer_modify(xe.timer, want) == RET_OK) {
+        xe.timer_ms = want;
+    }
+}
+
+void ne_export_retime(void) {
+    if (xe.active) xe_update_timer();
+}
+
+void ne_export_sync(void) {
+    if (!xe.active) return;
+    unsigned g = xe.ui_gen;
+    xe_step();
+    if (xe.ui_gen != g) nemusic_export_changed();
+    xe_update_timer();
 }
 
 static void xe_finish(void) {
     if (xe.timer) m1_timer_stop(&xe.timer);
     xe.timer = 0;
+    xe.timer_ms = 0;
     xe_drop_req();
     if (xe.job) {
         xe.job->cancel = 1;
@@ -901,6 +926,7 @@ static void xe_step(void) {
 static int xe_timer_cb(const void *unused) {
     (void)unused;
     xe.timer = 0;
+    xe.timer_ms = 0;
     unsigned g = xe.ui_gen;
     xe_step();
     if (xe.ui_gen != g) nemusic_export_changed();

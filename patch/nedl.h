@@ -36,6 +36,9 @@ unsigned ne_dl_version(void);
 unsigned ne_dl_struct_version(void);
 /* UI timer tick: takes URL results, advances the worker/adoption, arms/stops the download timer. */
 void ne_dl_step(unsigned now_ms);
+/* Retime the active download timer after a visibility/screen change; foreground steps and retimes immediately. */
+void ne_dl_retime(void);
+void ne_dl_focus(void);
 /* Boot: load the persisted queue (queued/active resume; paused/failed wait for Retry). */
 void ne_dl_boot(void);
 /* Logout: cancel and remove every queued entry and partial file (completed cached songs stay). */

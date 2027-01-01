@@ -43,6 +43,10 @@ static struct {
     int valid, files;
     unsigned long long bytes;
 } ct __attribute__((section(".scratch")));
+static volatile unsigned cov_gen __attribute__((section(".scratch")));
+
+static void cov_gen_bump(void) { __sync_add_and_fetch(&cov_gen, 1); }
+unsigned ne_cover_gen(void) { return __sync_fetch_and_add(&cov_gen, 0); }
 
 typedef struct {
     char *p;
@@ -173,7 +177,7 @@ static char *cov_fetch(const char *url, int big, int cached, unsigned *out_n) {
     r.err = err;
     r.xfer = cov_xfer;
     r.xdata = (void *)&cs.work_cancel;
-    r.flags = NET_FAIL | NET_HTTPS | NET_NODOWNGRADE;
+    r.flags = NET_FAIL | NET_HTTPS | NET_NODOWNGRADE | NET_KEEP;
     r.redirs = 3;
     r.connect_s = 10;
     r.total_s = 25;
@@ -188,6 +192,19 @@ static char *cov_fetch(const char *url, int big, int cached, unsigned *out_n) {
 
 static void cover_trim_keep(const char *keep_path);
 
+static void cov_store_account(const char *path, int cached, unsigned len) {
+    if (!cached) {
+        if (!ct.valid)
+            cover_trim_keep(path);
+        else {
+            ct.files++;
+            ct.bytes += len;
+            if (ct.bytes > NE_ART_MAX || ct.files > 1024) cover_trim_keep(path);
+        }
+    }
+    cov_gen_bump();
+}
+
 static int cov_store_io(unsigned hash, int big, int cached, const char *data, unsigned len) {
     char path[96], base[64];
     cov_path(hash, big || cached, cached, path, sizeof path);
@@ -199,22 +216,7 @@ static int cov_store_io(unsigned hash, int big, int cached, const char *data, un
     memcpy(base, path, dl);
     base[dl] = 0;
     int ok = m1_card_write(base, path, data, len, (const void *)0, 0) >= 0;
-    if (ok && !cached) {
-        if (!ct.valid)
-            cover_trim_keep(path);
-        else {
-            ct.files++;
-            ct.bytes += len;
-            if (ct.bytes > NE_ART_MAX || ct.files > 1024) cover_trim_keep(path);
-        }
-    }
-    return ok;
-}
-
-static int cov_store(unsigned hash, int big, int cached, const char *data, unsigned len) {
-    pthread_mutex_lock(ne_cov_io_mu);
-    int ok = cov_store_io(hash, big, cached, data, len);
-    pthread_mutex_unlock(ne_cov_io_mu);
+    if (ok) cov_store_account(path, cached, len);
     return ok;
 }
 
@@ -227,6 +229,7 @@ static void *cov_worker(void *unused) {
             cs.work = 0;
             cs.work_cancel = 0;
             pthread_mutex_unlock(ne_cov_mu);
+            net_keep_drop();
             return (void *)0;
         }
         pthread_mutex_lock(ne_cov_mu);
@@ -235,6 +238,7 @@ static void *cov_worker(void *unused) {
             cs.work = 0;
             cs.work_cancel = 0;
             pthread_mutex_unlock(ne_cov_mu);
+            net_keep_drop();
             return (void *)0;
         }
         unsigned hash = cq[cs.head].hash;
@@ -281,15 +285,57 @@ static void *cov_worker(void *unused) {
 
 unsigned ne_cover_hash(const char *url) { return m1_fnv(FNV_SEED, url ? url : ""); }
 
-/* Reuse one 500 px cover cache file for the other: no second download and no duplicate request. */
+/* Reuse one 500 px cover cache file for the other: no second download and no duplicate request.
+ * Copy in small chunks into path.tmp so a 2 MiB cover never needs a 2 MiB heap buffer. */
+static int cov_copy_io(unsigned hash, int big, int cached, const char *src) {
+    if (!m1_card_mounted()) return 0;
+    char path[96], tmp[104], base[64];
+    cov_path(hash, big || cached, cached, path, sizeof path);
+    const char *slash = path;
+    for (const char *p = path; *p; ++p)
+        if (*p == '/') slash = p;
+    unsigned dl = (unsigned)(slash - path);
+    if (dl >= sizeof base) dl = sizeof base - 1;
+    memcpy(base, path, dl);
+    base[dl] = 0;
+    unsigned pl = 0;
+    while (path[pl] && pl + 5 < sizeof tmp) ++pl;
+    if (pl + 5 >= sizeof tmp) return 0;
+    memcpy(tmp, path, pl);
+    memcpy(tmp + pl, ".tmp", 5);
+    int sfd = open(src, O_RDONLY, 0);
+    if (sfd < 0) return 0;
+    mkdir(CARD_DIR, 0755);
+    mkdir(base, 0755);
+    int dfd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (dfd < 0) {
+        close(sfd);
+        return 0;
+    }
+    unsigned char buf[4096];
+    unsigned total = 0;
+    int ok = 1, r;
+    while ((r = read(sfd, buf, sizeof buf)) > 0) {
+        unsigned got = (unsigned)r;
+        if (total + got > (2u << 20) || !m1_write_all(dfd, buf, got)) {
+            ok = 0;
+            break;
+        }
+        total += got;
+    }
+    if (r < 0 || total == 0 || total > (2u << 20)) ok = 0;
+    close(sfd);
+    if (!m1_commit(dfd, ok, tmp, path)) return 0;
+    (void)m1_sync_dir(base); /* a directory fsync failure still counts as a stored cover */
+    cov_store_account(path, cached, total);
+    return 1;
+}
+
 static int cov_reuse(unsigned hash, int big, int cached, const char *src) {
     if (access(src, F_OK) != 0) return 0;
-    unsigned n = 0;
-    char *data = m1_read_file(src, (2u << 20) + 1, &n);
-    if (!data) return 0;
-    int ok = 0;
-    if (n > 0 && n <= (2u << 20)) ok = cov_store(hash, big, cached, data, n);
-    free(data);
+    pthread_mutex_lock(ne_cov_io_mu);
+    int ok = cov_copy_io(hash, big, cached, src);
+    pthread_mutex_unlock(ne_cov_io_mu);
     return ok;
 }
 
@@ -394,6 +440,7 @@ void ne_cached_cover_remove(const char *url) {
         cov_path(hash, 1, 1, path, sizeof path);
         unlink(path);
     }
+    cov_gen_bump();
     pthread_mutex_unlock(ne_cov_io_mu);
     pthread_mutex_unlock(ne_cov_mu);
 }
@@ -477,12 +524,13 @@ void ne_cached_cover_prune(const char *const *urls, int n) {
         return;
     }
     char *e;
+    int removed = 0;
     while ((e = readdir(d)) != (char *)0) {
         const char *nm = e + 11;
         if (cov_ends(nm, ".jpg.tmp")) {
             char p[128];
             snprintf(p, sizeof p, NE_CACHE_ART_DIR "/%s", nm);
-            unlink(p);
+            if (unlink(p) == 0) removed = 1;
             continue;
         }
         unsigned h;
@@ -491,10 +539,11 @@ void ne_cached_cover_prune(const char *const *urls, int n) {
         if (!keep) {
             char p[128];
             snprintf(p, sizeof p, NE_CACHE_ART_DIR "/%s", nm);
-            unlink(p);
+            if (unlink(p) == 0) removed = 1;
         }
     }
     closedir(d);
+    if (removed) cov_gen_bump();
     pthread_mutex_unlock(ne_cov_io_mu);
     if (hashes) free(hashes);
 }
@@ -549,6 +598,7 @@ static void cover_trim_keep(const char *keep_path) {
     if (!m1_card_mounted()) return;
     cov_ent_t *v = calloc(1024, sizeof *v);
     if (!v) return;
+    int removed_any = 0;
     for (int pass = 0; pass < 32; ++pass) {
         void *d = opendir(NE_ART_DIR);
         if (!d) break;
@@ -560,7 +610,7 @@ static void cover_trim_keep(const char *keep_path) {
             if (cov_ends(nm, ".jpg.tmp")) {
                 char tmp[128];
                 snprintf(tmp, sizeof tmp, NE_ART_DIR "/%s", nm);
-                unlink(tmp);
+                if (unlink(tmp) == 0) removed_any = 1;
                 continue;
             }
             unsigned l = 0;
@@ -600,6 +650,7 @@ static void cover_trim_keep(const char *keep_path) {
                     total = total > v[i].sz ? total - v[i].sz : 0;
                     --left;
                     ++removed;
+                    removed_any = 1;
                 }
             }
         } else {
@@ -611,6 +662,7 @@ static void cover_trim_keep(const char *keep_path) {
                     total = total > v[i].sz ? total - v[i].sz : 0;
                     --left;
                     ++removed;
+                    removed_any = 1;
                 }
             }
         }
@@ -622,6 +674,7 @@ static void cover_trim_keep(const char *keep_path) {
         }
         if (!removed) break;
     }
+    if (removed_any) cov_gen_bump();
     free(v);
 }
 

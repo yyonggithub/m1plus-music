@@ -53,33 +53,112 @@ static int net_is_https(const char *url) {
 
 #define SET(option, value) bad |= curl_easy_setopt(h, option, value)
 
+#define NET_KEEP_MAX 4
+static struct {
+    void *h[NET_KEEP_MAX];
+    int lock;
+} nk __attribute__((section(".scratch")));
+
+static void nk_lock(void) {
+    while (__sync_lock_test_and_set(&nk.lock, 1)) {
+    }
+}
+static void nk_unlock(void) { __sync_lock_release(&nk.lock); }
+
+/* A NetEase worker runs one request at a time: keep its handle in a small process-wide pool. A
+ * bail-out on failure or at worker exit cleans up every idle handle; an in-flight one stays owned
+ * by its caller and is never touched here. */
+static void *net_keep_take(int *reused) {
+    void *h = (void *)0;
+    *reused = 0;
+    nk_lock();
+    for (int i = 0; i < NET_KEEP_MAX; ++i)
+        if (nk.h[i]) {
+            h = nk.h[i];
+            nk.h[i] = (void *)0;
+            *reused = 1;
+            break;
+        }
+    nk_unlock();
+    if (!h) h = curl_easy_init();
+    return h;
+}
+
+static void net_keep_give(void *h) {
+    nk_lock();
+    for (int i = 0; i < NET_KEEP_MAX; ++i)
+        if (!nk.h[i]) {
+            nk.h[i] = h;
+            nk_unlock();
+            return;
+        }
+    nk_unlock();
+    curl_easy_cleanup(h);
+}
+
+void net_keep_drop(void) {
+    void *gone[NET_KEEP_MAX];
+    nk_lock();
+    for (int i = 0; i < NET_KEEP_MAX; ++i) {
+        gone[i] = nk.h[i];
+        nk.h[i] = (void *)0;
+    }
+    nk_unlock();
+    for (int i = 0; i < NET_KEEP_MAX; ++i)
+        if (gone[i]) curl_easy_cleanup(gone[i]);
+}
+
+/* Explicitly clear every option net_perform ever sets; demo does not import curl_easy_reset. */
+static void net_reset_options(void *h) {
+    curl_easy_setopt(h, CURLOPT_HEADERFUNCTION, (void *)0);
+    curl_easy_setopt(h, CURLOPT_HEADERDATA, (void *)0);
+    curl_easy_setopt(h, CURLOPT_NOPROGRESS, 1L);
+    curl_easy_setopt(h, CURLOPT_XFERINFOFUNCTION, (void *)0);
+    curl_easy_setopt(h, CURLOPT_XFERINFODATA, (void *)0);
+    curl_easy_setopt(h, CURLOPT_FAILONERROR, 0L);
+    curl_easy_setopt(h, CURLOPT_LOW_SPEED_LIMIT, 0L);
+    curl_easy_setopt(h, CURLOPT_LOW_SPEED_TIME, 0L);
+    curl_easy_setopt(h, CURLOPT_NOBODY, 0L);
+    curl_easy_setopt(h, CURLOPT_FILETIME, 0L);
+    curl_easy_setopt(h, CURLOPT_TIMECONDITION, (long)CURL_TIMECOND_NONE);
+    curl_easy_setopt(h, CURLOPT_TIMEVALUE, 0L);
+    curl_easy_setopt(h, CURLOPT_RANGE, (const char *)0);
+    curl_easy_setopt(h, CURLOPT_HTTPHEADER, (void *)0);
+    curl_easy_setopt(h, CURLOPT_POSTFIELDS, (const char *)0);
+    curl_easy_setopt(h, CURLOPT_POSTFIELDSIZE, 0L);
+    curl_easy_setopt(h, CURLOPT_HTTPGET, 1L);
+}
+
 int net_perform(net_req_t *r) {
-    void *h = curl_easy_init();
+    int keep = (r->flags & NET_KEEP) != 0, reused = 0;
+    void *h = keep ? net_keep_take(&reused) : curl_easy_init();
     const char *s = (const char *)0;
     unsigned f = r->flags;
     long proto = f & NET_HTTPS ? CURLPROTO_HTTPS : CURLPROTO_HTTP_HTTPS;
     int bad = 0;
+    char dummy[1] = {0};
     r->http = 0, r->filetime = -1, r->length = -1;
     net_copy(r->type, r->type_size, s, 1);
     net_copy(r->loc, r->loc_size, s, 0);
     if (!h) return r->rc = NET_NOHANDLE;
+    if (reused) net_reset_options(h);
     SET(CURLOPT_URL, r->url);
     SET(CURLOPT_WRITEFUNCTION, r->write);
     SET(CURLOPT_WRITEDATA, r->wdata);
-    if (r->header) {
+    if (r->header || reused) {
         SET(CURLOPT_HEADERFUNCTION, r->header);
         SET(CURLOPT_HEADERDATA, r->hdata);
     }
-    if (r->xfer) {
-        SET(CURLOPT_NOPROGRESS, 0L);
+    if (r->xfer || reused) {
+        SET(CURLOPT_NOPROGRESS, r->xfer ? 0L : 1L);
         SET(CURLOPT_XFERINFOFUNCTION, r->xfer);
         SET(CURLOPT_XFERINFODATA, r->xdata);
     }
-    if (r->err) SET(CURLOPT_ERRORBUFFER, r->err);
-    if (f & NET_FAIL) SET(CURLOPT_FAILONERROR, 1L);
-    if (r->low_limit) {
-        SET(CURLOPT_LOW_SPEED_LIMIT, (long)r->low_limit);
-        SET(CURLOPT_LOW_SPEED_TIME, (long)r->low_time);
+    if (r->err || reused) SET(CURLOPT_ERRORBUFFER, r->err ? r->err : dummy);
+    if (f & NET_FAIL || reused) SET(CURLOPT_FAILONERROR, f & NET_FAIL ? 1L : 0L);
+    if (r->low_limit || reused) {
+        SET(CURLOPT_LOW_SPEED_LIMIT, r->low_limit ? (long)r->low_limit : 0L);
+        SET(CURLOPT_LOW_SPEED_TIME, r->low_limit ? (long)r->low_time : 0L);
     }
     SET(CURLOPT_NOSIGNAL, 1L); /* a thread: no SIGALRM resolver time-outs */
     SET(CURLOPT_FOLLOWLOCATION, f & NET_NOFOLLOW ? 0L : 1L);
@@ -97,13 +176,13 @@ int net_perform(net_req_t *r) {
         SET(CURLOPT_POSTFIELDS, r->post);
         SET(CURLOPT_POSTFIELDSIZE, (long)r->post_len);
     }
-    if (f & NET_FILETIME) SET(CURLOPT_FILETIME, 1L);
-    if (r->since) {
-        SET(CURLOPT_TIMECONDITION, (long)CURL_TIMECOND_IFMODSINCE);
+    if (f & NET_FILETIME || reused) SET(CURLOPT_FILETIME, f & NET_FILETIME ? 1L : 0L);
+    if (r->since || reused) {
+        SET(CURLOPT_TIMECONDITION, (long)(r->since ? CURL_TIMECOND_IFMODSINCE : CURL_TIMECOND_NONE));
         SET(CURLOPT_TIMEVALUE, r->since);
     }
-    if (r->range) SET(CURLOPT_RANGE, r->range);
-    if (r->headers) SET(CURLOPT_HTTPHEADER, r->headers);
+    if (r->range || reused) SET(CURLOPT_RANGE, r->range);
+    if (r->headers || reused) SET(CURLOPT_HTTPHEADER, r->headers);
     r->h = h;
     r->rc = bad ? CURLE_FAILED_INIT : curl_easy_perform(h); /* an option libcurl refused: nothing is sent */
     if (curl_easy_getinfo(h, CURLINFO_RESPONSE_CODE, &r->http) != CURLE_OK) r->http = 0;
@@ -113,7 +192,10 @@ int net_perform(net_req_t *r) {
     s = (const char *)0;
     if (r->loc && curl_easy_getinfo(h, CURLINFO_REDIRECT_URL, &s) == CURLE_OK) net_copy(r->loc, r->loc_size, s, 0);
     r->h = (void *)0;
-    curl_easy_cleanup(h);
+    if (keep && r->rc == CURLE_OK)
+        net_keep_give(h);
+    else
+        curl_easy_cleanup(h);
     return r->rc;
 }
 

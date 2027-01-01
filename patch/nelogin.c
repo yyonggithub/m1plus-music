@@ -616,6 +616,7 @@ static int nl_on_fg(void *ctx, void *e) {
     (void)e;
     if (!nl.win) return RET_OK;
     nl_arm();
+    nl_retime(nl_want_ms());
     nl_logout_step();
     nl_update();
     return RET_OK;

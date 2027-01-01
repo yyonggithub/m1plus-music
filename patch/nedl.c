@@ -10,6 +10,7 @@
 #include "netfile.h"
 #include "curlopts.h"
 #include "neapi.h"
+#include "nepage.h"
 #include "nequal.h"
 #include "neaudio.h"
 #include "nestream.h"
@@ -18,6 +19,7 @@
 #define NE_DL_LINE 1400
 #define NE_DL_INDEX_MAX (1u << 20)
 #define NE_DL_TICK_MS 250u
+#define NE_DL_SLOW_MS 1000u
 #define NE_DL_CANCELLING 5
 #define NE_DL_ETAG_MAGIC "NEDLRS1\0"
 
@@ -614,7 +616,7 @@ static int dl_http(dl_job_t *j, dl_sink_t *s, const char *range) {
     r.xdata = s;
     r.type = s->type;
     r.type_size = sizeof s->type;
-    r.flags = NET_FAIL | NET_NODOWNGRADE | NET_NOENCODING;
+    r.flags = NET_FAIL | NET_NODOWNGRADE | NET_NOENCODING | NET_KEEP;
     r.redirs = 5;
     r.connect_s = 12;
     r.total_s = 0;
@@ -843,12 +845,14 @@ done:
     if (!j->total && j->rc == 0) j->total = j->got;
     dl_job_mark_done(j);
     free(s);
+    net_keep_drop();
     return (void *)0;
 }
 
 static void dl_update_timer(void) {
     int need = 0, queued = 0, immediate = 0;
-    unsigned want = NE_DL_TICK_MS, due = 0, now = (unsigned)time_now_ms();
+    unsigned base = m1_screen_lit() && nemusic_visible() ? NE_DL_TICK_MS : NE_DL_SLOW_MS;
+    unsigned want = base, due = 0, now = (unsigned)time_now_ms();
     if (dl.loaded) {
         if (dl.job || dl.req_busy)
             need = 1; /* reap/pause an active transfer */
@@ -871,7 +875,7 @@ static void dl_update_timer(void) {
             }
             if (!immediate && due) {
                 unsigned rem = due - now;
-                if (rem < NE_DL_TICK_MS) rem = NE_DL_TICK_MS;
+                if (rem < base) rem = base;
                 if (rem > 60000u) rem = 60000u;
                 want = rem;
             }
@@ -1297,6 +1301,15 @@ static int dl_timer_cb(const void *unused) {
     dl.timer_ms = 0;
     ne_dl_step((unsigned)time_now_ms());
     return RET_OK;
+}
+
+void ne_dl_retime(void) {
+    if (dl.timer) dl_update_timer();
+}
+
+void ne_dl_focus(void) {
+    if (!dl.timer && !dl.loaded) return;
+    ne_dl_step((unsigned)time_now_ms());
 }
 
 int ne_dl_add(const ne_row_t *rows, int n) {

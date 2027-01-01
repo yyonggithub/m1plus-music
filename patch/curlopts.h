@@ -22,6 +22,7 @@
 #define CURLOPT_TIMECONDITION \
     33 /* CURL_TIMECOND_*: with the value below, a 304 and no body when the document is not newer */
 #define CURLOPT_TIMEVALUE 34 /* seconds since 1970 */
+#define CURL_TIMECOND_NONE 0
 #define CURL_TIMECOND_IFMODSINCE 1
 #define CURLOPT_FILETIME 69 /* long 1: the document's Last-Modified is kept for CURLINFO_FILETIME */
 #define CURLOPT_NOPROGRESS 43
@@ -39,6 +40,7 @@
 #define CURLOPT_SSL_VERIFYPEER 64
 #define CURLOPT_SSL_VERIFYHOST 81
 #define CURLOPT_NOBODY 44 /* long 1: a header-only request (HEAD) */
+#define CURLOPT_HTTPGET 80 /* long 1: switch a reused handle back to GET */
 #define CURLPROTO_HTTP 1
 #define CURLPROTO_HTTPS 2
 #define CURLOPT_PROTOCOLS 181

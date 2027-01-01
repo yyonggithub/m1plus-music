@@ -30,7 +30,7 @@ class ApiSite:
 
     def __call__(self, url, o):
         m = self.m
-        body = bytes(m.u.mem_read(o[10015], o[60])) if 10015 in o else None
+        body = bytes(m.u.mem_read(o[10015], o[60])) if o.get(10015) else None
         heads, p = [], o.get(10023, 0)
         while p:
             heads.append(m.read_cstr(m.word(p))); p = m.word(p + 4)

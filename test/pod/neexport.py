@@ -2175,9 +2175,9 @@ def ui_flow_tests(ctx):
            'returning with an active export exits selection, pushes the Moving Songs frame with Back and Cancel, and hides Play/Shuffle/Now Playing/More')
     texts, styles, _, _ = NE.page_paint(m)
     plain = [t for t, _ in texts]
-    expect(plain.count('Waiting') == 3 and 'Alpha Song' in plain and 'Beta Song' in plain and 'Conflict Song' in plain
+    expect(plain.count('Waiting') == 2 and 'Moving 0%' in plain and 'Alpha Song' in plain and 'Beta Song' in plain and 'Conflict Song' in plain
            and 'Keep Song' not in plain and 'label_row_title' in styles and 'label_row_sub' in styles,
-           f'the Moving Songs frame lists the selected songs Waiting with the track row styles ({plain})')
+           f'foreground sync starts the first selected song while the rest stay Waiting with track row styles ({plain})')
     ys = {t: rc[1] for (t, rc), st in zip(texts, styles) if st == 'label_row_title'}
     expect(ys.get('Alpha Song', 0) + 64 == ys.get('Beta Song') and ys.get('Beta Song', 0) + 64 == ys.get('Conflict Song')
            and m.props.get((m.sv, 'virtual_h')) >= 104 + 3 * 64,

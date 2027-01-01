@@ -137,7 +137,7 @@ def page_tests(ctx):
     expect(m.open() == 0 and ('window_open', 'm1plus_lvgl') in m.calls and ('timer_add', PSYMS['lvh_tick'], 8) in m.calls, 'opening the page starts its one timer')
     m.settle()
     m.screen(False); m.point('move', 10, 10); m.point('down', 150, 200); m.point('move', 150, 100); m.tick()
-    expect(not m.areas and m.timers[-1][1] == 250, 'screen off: nothing is drawn, the timer is slow')
+    expect(not m.areas and m.timers[-1][1] == 1000, 'screen off: nothing is drawn, the timer is slow')
     m.screen(True); m.top_main = 0x20001000; m.tick()
     expect(not m.areas, 'nor with another window on top')
     m.top_main = WIN; m.tick()

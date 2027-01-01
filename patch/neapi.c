@@ -171,10 +171,15 @@ static int ne_cookie_text_ok(const char *s, unsigned n) {
     return 1;
 }
 
+static volatile unsigned auth_pub __attribute__((section(".scratch")));
+
+static void auth_pub_sync(void) { auth_pub = ne.auth_gen; }
+
 static void ne_init_locked(void) {
     if (!ne.loaded) {
         ne.loaded = 1;
         if (!ne.auth_gen) ne.auth_gen = 1;
+        auth_pub_sync();
         ne.jar[0] = 0;
     }
     if (!ne.card_loaded && m1_card_mounted()) {
@@ -482,7 +487,7 @@ static int ne_fetch(ne_job_t *job, const char *path, const char *form, const cha
     r.xdata = &cancel;
     r.err = err;
     r.headers = (void *)hd;
-    r.flags = NET_FAIL | NET_HTTPS | NET_NODOWNGRADE | NET_NOFOLLOW;
+    r.flags = NET_FAIL | NET_HTTPS | NET_NODOWNGRADE | NET_NOFOLLOW | NET_KEEP;
     r.redirs = 0;
     r.connect_s = 10;
     r.total_s = job->kind == NE_KIND_SCROBBLE ? 8 : 25;
@@ -1019,6 +1024,7 @@ static int ne_run_poll(ne_job_t *job, ne_result_t *res) {
             ne_copy(ne.jar, sizeof ne.jar, cand, ne_strlen(cand));
             ne.uid[0] = 0;
             ne.auth_gen++;
+            auth_pub_sync();
         }
         pthread_mutex_unlock(ne_mu);
         return saved < 0 ? NE_ERR : NE_OK;
@@ -1094,6 +1100,7 @@ static int ne_run_import(ne_job_t *job, ne_result_t *res) {
         ne_copy(ne.jar, sizeof ne.jar, cand, ne_strlen(cand));
         ne_copy(ne.uid, sizeof ne.uid, res->uid, ne_strlen(res->uid));
         ne.auth_gen++;
+        auth_pub_sync();
     }
     pthread_mutex_unlock(ne_mu);
     if (saved < 0) return NE_ERR;
@@ -1120,6 +1127,7 @@ static int ne_run_logout(ne_job_t *job, ne_result_t *res) {
     ne_build_base(ne.jar, sizeof ne.jar);
     ne.uid[0] = 0;
     ne.auth_gen++;
+    auth_pub_sync();
     ne.saved_at = 0;
     ne.base_ready = 1;
     pthread_mutex_unlock(ne_mu);
@@ -1534,7 +1542,10 @@ static void *ne_worker(void *arg) {
         int empty = ne.head == ne.tail;
         if (empty) ne.running = 0;
         pthread_mutex_unlock(ne_mu);
-        if (empty) return (void *)0;
+        if (empty) {
+            net_keep_drop();
+            return (void *)0;
+        }
     }
 }
 
@@ -1557,9 +1568,12 @@ unsigned ne_auth_gen(void) {
     pthread_mutex_lock(ne_mu);
     ne_init_locked();
     unsigned g = ne.auth_gen;
+    auth_pub_sync();
     pthread_mutex_unlock(ne_mu);
     return g;
 }
+
+unsigned ne_auth_mark(void) { return auth_pub; }
 
 int ne_api_logged_in(void) {
     char jar[NE_COOKIE_MAX];

@@ -33,6 +33,9 @@ void ne_export_disarm(void);
 int ne_export_active(void);
 /* The session's destination root while a session is open, NULL otherwise. */
 const char *ne_export_target(void);
+/* Retime an active session's timer after a screen/visibility change, or step and retime it when the page returns. */
+void ne_export_retime(void);
+void ne_export_sync(void);
 int ne_export_count(void);
 /* Copy row i into out; 1 when i is valid. */
 int ne_export_row(int i, ne_export_row_t *out);

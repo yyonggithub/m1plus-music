@@ -94,6 +94,9 @@ static struct {
     unsigned char stream_tries[4];
     int nstream_watch;
     unsigned timer, timer_ms;
+    void *live_q;
+    unsigned live_len, live_serial, live_rec;
+    int live_pos, live_status, live_valid, live_any;
     int auth_stopped;
     unsigned play_rec, play_ms, last_now, last_scrobble;
     int reported;
@@ -240,8 +243,11 @@ static void like_reset_locked(void) {
     ne.likes_ver++;
 }
 
-/* Liked state belongs to the signed-in account: clear it and abandon its pending fetch when auth_gen changes. */
+/* Liked state belongs to the signed-in account: clear it and abandon its pending fetch when auth_gen changes.
+ * The common unchanged case is a volatile read: the page and player call this every tick. */
 static void ne_browse_sync(void) {
+    unsigned mark = ne_auth_mark();
+    if (ne.auth_gen_seen && ne.auth_gen_seen == mark) return;
     unsigned g = ne_auth_gen();
     ne_lock();
     if (!ne.auth_gen_seen)
@@ -368,6 +374,7 @@ static void clear_session_locked(void) {
     ne.cache_rec = 0;
     ne.nstream_watch = 0;
     memset(ne.stream_hash, 0, sizeof ne.stream_hash);
+    ne.live_valid = 0;
     ne.auth_stopped = 0;
     ne.backoff = 0;
     ne.last_refresh = 0;
@@ -617,6 +624,7 @@ static void prep_finish(unsigned now) {
     ne.cache_rec = 0;
     ne.nstream_watch = 0;
     memset(ne.stream_hash, 0, sizeof ne.stream_hash);
+    ne.live_valid = 0;
     ne.auth_stopped = 0;
     ne.backoff = 0;
     ne.last_refresh = 0;
@@ -906,6 +914,7 @@ static int queue_insert_slots(ne_slot_t *slots, int n, int after, int *idle) {
         free(ne.slots);
         ne.slots = combined;
         ne.nslots = (int)(oldn + (unsigned)n);
+        ne.live_valid = 0;
     } else if (!ne.active) {
         ne.slots = combined;
         ne.nslots = n;
@@ -1634,6 +1643,19 @@ static void scrobble_tick(unsigned now, char *out_song, unsigned *out_gen) {
     ne_unlock();
 }
 
+unsigned ne_rec_cover_ver(void *rec) {
+    ne_lock();
+    ne_slot_t *s = slot_of(rec ? unsigned_at(rec, REC_ID) : 0);
+    unsigned h = 2166136261u;
+    if (s) {
+        for (unsigned i = 0; s->art[i]; ++i) h = (h ^ (unsigned char)s->art[i]) * 16777619u;
+        h = (h ^ (unsigned char)s->cached) * 16777619u;
+        h = (h ^ (unsigned char)s->local) * 16777619u;
+    }
+    ne_unlock();
+    return h ? h : 1u;
+}
+
 int ne_rec_cover(void *rec, char *path, unsigned cap) {
     ne_lock();
     unsigned id = rec ? unsigned_at(rec, REC_ID) : 0;
@@ -1717,18 +1739,14 @@ int ne_liked(const char *song_id) {
 
 int ne_likes_ready(void) {
     ne_browse_sync();
+    if (ne.likes_loaded && !ne.likes_partial && ne.likes_auth == ne.auth_gen_seen) return 1;
     ne_lock();
     int r = ne.likes_loaded && !ne.likes_partial && ne.likes_auth == ne.auth_gen_seen;
     ne_unlock();
     return r;
 }
 
-unsigned ne_likes_gen(void) {
-    ne_lock();
-    unsigned g = ne.likes_ver;
-    ne_unlock();
-    return g;
-}
+unsigned ne_likes_gen(void) { return __sync_fetch_and_add(&ne.likes_ver, 0); }
 
 /* UI-thread helper for the player and Queue pages: fetch the account's liked set once the account uid is known. */
 int ne_likes_sync(void) {
@@ -1766,10 +1784,18 @@ static int ne_uid_ok(const char *s) {
     return 1;
 }
 
-void ne_likes_need(const char *uid) {
+void ne_likes_need_at(const char *uid, unsigned now) {
     ne_browse_sync();
     if (!ne_uid_ok(uid)) return;
-    unsigned now = (unsigned)time_now_ms();
+    /* Fast paths for the repeated page-tick call: no mutex, clock read or kill-switch access when nothing is due. */
+    if (ne.likes_loaded && ne.likes_auth == ne.auth_gen_seen && ne.likes_uid[0] && strcmp(ne.likes_uid, uid) == 0)
+        return;
+    if (ne.likes_pending && ne.likes_uid[0] && strcmp(ne.likes_uid, uid) == 0 &&
+        (int)(now - ne.likes_req_ms) <= (int)NE_LIKES_REQ_TIMEOUT_MS)
+        return;
+    if (!ne.likes_loaded && !ne.likes_pending && ne.likes_retry_ms && ne.likes_uid[0] &&
+        strcmp(ne.likes_uid, uid) == 0 && (int)(now - ne.likes_retry_ms) < 0)
+        return;
     if (home_off()) {
         ne_lock();
         if (ne.likes_pending) {
@@ -1814,6 +1840,17 @@ void ne_likes_need(const char *uid) {
         }
         ne_unlock();
     }
+}
+
+void ne_likes_need(const char *uid) {
+    if (!ne_uid_ok(uid)) {
+        ne_browse_sync();
+        return;
+    }
+    ne_browse_sync();
+    if (ne.likes_loaded && ne.likes_auth == ne.auth_gen_seen && ne.likes_uid[0] && strcmp(ne.likes_uid, uid) == 0)
+        return;
+    ne_likes_need_at(uid, (unsigned)time_now_ms());
 }
 
 int ne_rec_liked(void *rec) {
@@ -2330,21 +2367,36 @@ static void ne_play_step_inner(unsigned now_ms) {
                 deact = 1;
             else {
                 if (ne.slots) {
-                    for (int i = 0; i < ne.nslots; ++i) ne.slots[i].live_idx = -1;
                     void *q = *(void **)PLAY_QUEUE;
-                    if (q) {
-                        unsigned n = deque_size(q);
-                        if (n > 1000) n = 1000;
-                        for (unsigned i = 0; i < n; ++i) {
-                            void *rec = deque_at(q, i);
-                            if (!rec) continue;
-                            ne_slot_t *s = slot_of(unsigned_at(rec, REC_ID));
-                            if (s) {
-                                s->live_idx = (int)i;
-                                any = 1;
+                    unsigned n = q ? deque_size(q) : 0;
+                    if (n > 1000) n = 1000;
+                    int pos = mclGetPlayPos(), st = mclGetPlayStatus();
+                    unsigned rec = rec_id_at(q, pos);
+                    int changed = !ne.live_valid || q != ne.live_q || n != ne.live_len || pos != ne.live_pos ||
+                                  st != ne.live_status || rec != ne.live_rec || ne.serial != ne.live_serial;
+                    if (changed) {
+                        for (int i = 0; i < ne.nslots; ++i) ne.slots[i].live_idx = -1;
+                        any = 0;
+                        if (q)
+                            for (unsigned i = 0; i < n; ++i) {
+                                void *r = deque_at(q, i);
+                                if (!r) continue;
+                                ne_slot_t *s = slot_of(unsigned_at(r, REC_ID));
+                                if (s) {
+                                    s->live_idx = (int)i;
+                                    any = 1;
+                                }
                             }
-                        }
-                    }
+                        ne.live_q = q;
+                        ne.live_len = n;
+                        ne.live_pos = pos;
+                        ne.live_status = st;
+                        ne.live_rec = rec;
+                        ne.live_serial = ne.serial;
+                        ne.live_any = any;
+                        ne.live_valid = 1;
+                    } else
+                        any = ne.live_any;
                 }
                 if (any)
                     ne.seen = 1;

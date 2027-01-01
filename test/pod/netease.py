@@ -593,7 +593,7 @@ class ApiSite:
 
     def __call__(self, url, o):
         m = self.m
-        body = bytes(m.u.mem_read(o[10015], o[60])) if 10015 in o else None
+        body = bytes(m.u.mem_read(o[10015], o[60])) if o.get(10015) else None
         heads, p = [], o.get(10023, 0)
         while p:
             heads.append(m.read_cstr(m.word(p))); p = m.word(p + 4)
@@ -7308,12 +7308,12 @@ def cache_tests(ctx):
            and m.read_cstr(m.call(PSYMS['ne_cache_mode_key'], a0=0, count=1_000_000)) == 'Off'
            and m.read_cstr(m.call(PSYMS['ne_cache_mode_key'], a0=1, count=1_000_000)) == 'While Playing',
            'the two modes save their digits, Before Play is refused and invalid modes are refused')
-    m.fs[NE_CACHE_SET] = b'2\n'
-    expect(s32(m.call(PSYMS['ne_cache_mode'], count=1_000_000)) == 1
-           and m.read_cstr(m.call(PSYMS['ne_cache_mode_key'], a0=1, count=1_000_000)) == 'While Playing',
+    m2 = _ne_cache_m(); m2.fs[NE_CACHE_SET] = b'2\n'
+    expect(s32(m2.call(PSYMS['ne_cache_mode'], count=1_000_000)) == 1
+           and m.read_cstr(m2.call(PSYMS['ne_cache_mode_key'], a0=1, count=1_000_000)) == 'While Playing',
            'a released Before Play setting (2) reads as While Playing')
-    m.fs[NE_CACHE_SET] = b'x'
-    expect(s32(m.call(PSYMS['ne_cache_mode'], count=1_000_000)) == 1, 'an invalid setting reads as the default')
+    m3 = _ne_cache_m(); m3.fs[NE_CACHE_SET] = b'x'
+    expect(s32(m3.call(PSYMS['ne_cache_mode'], count=1_000_000)) == 1, 'an invalid setting reads as the default')
 
     # path validation and owned paths
     m = _ne_cache_m()
@@ -7387,12 +7387,12 @@ def cache_tests(ctx):
     expect(idx1 != idx0 and b'1001' in idx1, 'the first flush saves the lazy touch')
     expect(s32(m.call(PSYMS['ne_cache_touch_lazy'], a0=m.cstr('1002'), count=5_000_000)) == 1, 'second lazy touch is accepted')
     m.call(PSYMS['ne_cache_flush'], a0=3000, a1=0, count=5_000_000)
-    expect(m.fs.get(NE_AUDIO_INDEX) == idx1, 'a second flush inside 60 s is throttled')
-    m.call(PSYMS['ne_cache_flush'], a0=60999, a1=0, count=5_000_000)
-    expect(m.fs.get(NE_AUDIO_INDEX) == idx1, 'the throttle still holds just before 60 s')
-    m.call(PSYMS['ne_cache_flush'], a0=61000, a1=0, count=5_000_000)
+    expect(m.fs.get(NE_AUDIO_INDEX) == idx1, 'a second flush inside the flush interval is throttled')
+    m.call(PSYMS['ne_cache_flush'], a0=300999, a1=0, count=5_000_000)
+    expect(m.fs.get(NE_AUDIO_INDEX) == idx1, 'the throttle still holds just before the interval')
+    m.call(PSYMS['ne_cache_flush'], a0=301000, a1=0, count=5_000_000)
     idx2 = bytes(m.fs[NE_AUDIO_INDEX])
-    expect(idx2 != idx1, 'the next flush after 60 s writes the new LRU')
+    expect(idx2 != idx1, 'the next flush after the interval writes the new LRU')
     expect(s32(m.call(PSYMS['ne_cache_touch_lazy'], a0=m.cstr('1001'), count=5_000_000)) == 1, 'third lazy touch is accepted')
     m.call(PSYMS['ne_cache_flush'], a0=32000, a1=1, count=5_000_000)
     expect(m.fs.get(NE_AUDIO_INDEX) != idx2, 'force flush writes immediately')
@@ -7661,7 +7661,7 @@ def cache_tests(ctx):
            and _cache_ent_read(m, buf)['last'] >= 9 and state.get('cdn') is None,
            'Off mode playing a cached song advances its LRU but downloads nothing')
 
-    # track changes do not force an index write; the 60 s timer coalesces LRU updates and stop flushes
+    # track changes do not force an index write; the flush timer coalesces LRU updates and stop flushes
     m = play_m([_cache_play_route({})])
     m.fs[NE_CACHE_SET] = b'0\n'
     _cache_file(m, '1201', 'flac', b'fLaC' + b'1' * 40); _cache_file(m, '1202', 'mp3', b'ID3' + b'2' * 40)
@@ -7678,13 +7678,13 @@ def cache_tests(ctx):
     m.play(recs, 1)
     m.call(PSYMS['ne_play_step'], a0=2000, count=80_000_000)
     expect(m.fs.get(NE_AUDIO_INDEX) == idx0, 'a track change does not force an index write')
-    m.call(PSYMS['ne_play_step'], a0=60999, count=80_000_000)
-    expect(m.fs.get(NE_AUDIO_INDEX) == idx0, 'the coalesced LRU waits for the 60 s flush interval')
-    m.call(PSYMS['ne_play_step'], a0=61000, count=80_000_000)
+    m.call(PSYMS['ne_play_step'], a0=300999, count=80_000_000)
+    expect(m.fs.get(NE_AUDIO_INDEX) == idx0, 'the coalesced LRU waits for the flush interval')
+    m.call(PSYMS['ne_play_step'], a0=301000, count=80_000_000)
     idx1 = bytes(m.fs[NE_AUDIO_INDEX])
-    expect(idx1 != idx0, 'the 60 s timer saves the coalesced LRU touches once')
+    expect(idx1 != idx0, 'the flush timer saves the coalesced LRU touches once')
     expect(s32(m.call(PSYMS['ne_cache_touch_lazy'], a0=m.cstr('1202'), count=5_000_000)) == 1,
-           'a lazy LRU touch after the 60 s flush stays in memory')
+           'a lazy LRU touch after the flush stays in memory')
     m.call(PSYMS['ne_play_stop'], count=2_000_000)
     expect(m.fs.get(NE_AUDIO_INDEX) != idx1, 'stopping the session force-flushes the last lazy touch')
 
@@ -8878,6 +8878,10 @@ def list_cache_ui_tests(ctx):
     page_tick(mp)
     mp.clock += 2000
     page_tick(mp)
+    hmid = _list_cache_info(mp, pp1)
+    expect(hmid['row_count'] == 52, 'an appended page stays deferred inside the list-save debounce')
+    mp.clock += 3000
+    page_tick(mp)
     h3 = _list_cache_info(mp, pp1)
     expect(h3['first_n'] == 50 and h3['first_more'] == 1 and h3['more'] == 0
            and h3['offset'] == 53 and h3['row_count'] == 53
@@ -8936,7 +8940,7 @@ def list_cache_ui_tests(ctx):
     page_tap(mx, err_y, off=footer)
     expect(step_job(mx) == 1, 'tapping the footer retries the same page')
     page_tick(mx)
-    mx.clock += 2000; page_tick(mx)
+    mx.clock += 5000; page_tick(mx)
     hx2 = _list_cache_info(mx, px)
     expect('PL 51' in paint_text(mx, scroll_bottom(mx)) and hx2['row_count'] == 51 and b'PL 51' in hx2['raw'],
            'the retried append succeeds and saves the full accumulated cache after the throttle')
@@ -8953,7 +8957,7 @@ def list_cache_ui_tests(ctx):
     expect('SavedFail 100' in paint_text(mx) and mx.fs[px] == raw_after_retry, 'the UI updates even when the cache save fails')
     quiet(mx, label='save failure ignored')
     mx.fail.discard(('write', px + '.tmp'))
-    mx.clock += 2000; page_tick(mx)
+    mx.clock += 5000; page_tick(mx)
     hretry = _list_cache_info(mx, px)
     expect(b'SavedFail 100' in hretry['raw'] and hretry['row_count'] == 2,
            'a failed list cache save retries after the card becomes writable')
@@ -9076,6 +9080,9 @@ def list_cache_ui_tests(ctx):
     expect(step_job(ml) == 1 and prog_calls[-1][0] == 50, 'paging the program list requests offset 50')
     page_tick(ml)
     ml.clock += 2000; page_tick(ml)
+    hmid = _list_cache_info(ml, pfile)
+    expect(hmid['row_count'] == 50, 'the program paging append stays deferred inside the debounce')
+    ml.clock += 3000; page_tick(ml)
     h1 = _list_cache_info(ml, pfile)
     row_flags = int(h1['raw'].split(b'\n')[1].split(b'\t')[1])
     expect(h1['row_count'] == 51 and h1['first_n'] == 50 and h1['first_more'] == 1

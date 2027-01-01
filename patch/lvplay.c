@@ -17,6 +17,7 @@
 #include "covercache.h"
 #include "favset.h"
 #include "neaudio.h"
+#include "necover.h"
 #include "neplay.h"
 #include "nelyric.h"
 #include "grid.h"
@@ -95,6 +96,9 @@ static struct {
     unsigned
         sheet_track; /* track key when the "..." sheet opened, so Delete never targets a track that changed under it */
     unsigned sig; /* the cover file shown (np_cover_sig), 1 for none */
+    char ne_path[128]; /* cached NetEase cover path while its version/token is unchanged */
+    unsigned ne_gen, ne_ver;
+    int ne_ready;
     unsigned *fit, *last_fit; /* whole non-square artwork for idle, including the outgoing track during a turn */
     int need_fit; /* non-square file, not yet requested by Idle Display */
     int tile; /* COVER_REAL, or COVER_PLACE_* of the theme lvp.art's p_default was decoded in */
@@ -317,6 +321,7 @@ static void lvp_track(void *rec) {
     lvp.m.home = lvt_on() ? lvt_home(rec) : lvp.m.home && !lvp.since; /* (a list lends the cover it opened from) */
     if (*cc_str(rec, REC_ALBUM) && m1_tone_get(cc_album_key(rec), &tone)) lvp_colour(tone);
     lvp.since = time_now_ms() | 1, lvp.saw = 0, lvp.snap_cover = 0;
+    lvp.ne_ready = 0, lvp.ne_path[0] = 0, lvp.ne_gen = 0, lvp.ne_ver = 0;
     lvp.m.back = lvp.back && time_now_ms() - lvp.back < LVP_BACK_MS, lvp.back = 0;
     lvp_notes_load(rec);
     lvly_track(&lvp.m.ly);
@@ -344,7 +349,33 @@ static int lvp_cover(void *rec) {
     int busy = 0, k, side = lvp.m.art;
     int ne = ne_rec_ours(rec);
     int remote = lvp_server(rec) || ne;
-    const char *server = ne ? ne_now_cover(rec) : remote ? sba_now_cover(rec) : (const char *)0;
+    const char *server = (const char *)0;
+    if (ne) {
+        unsigned gen = ne_cover_gen(), ver = ne_rec_cover_ver(rec);
+        if (lvp.ne_ready && lvp.ne_gen == gen && lvp.ne_ver == ver && lvp.ne_path[0]) {
+            server = lvp.ne_path;
+        } else {
+            const char *p = ne_now_cover(rec);
+            lvp.ne_gen = ne_cover_gen();
+            lvp.ne_ver = ver;
+            if (p && p[0]) {
+                unsigned n = 0;
+                while (p[n] && n + 1 < sizeof lvp.ne_path) {
+                    lvp.ne_path[n] = p[n];
+                    ++n;
+                }
+                lvp.ne_path[n] = 0;
+                lvp.ne_ready = 1;
+                server = lvp.ne_path;
+            } else {
+                lvp.ne_ready = 0;
+                lvp.ne_path[0] = 0;
+            }
+        }
+    } else {
+        lvp.ne_ready = 0;
+        server = remote ? sba_now_cover(rec) : (const char *)0;
+    }
     const char *path = server ? server : np_cover_resolve(&busy, (const char *)0);
     unsigned sig, fit, t, *to, now = time_now_ms();
     if (busy) lvp.saw = 1;
@@ -355,7 +386,10 @@ static int lvp_cover(void *rec) {
                         : !lvp.saw && (int)(now - lvp.since) < LVP_NONE_MS))
         return 0; /* (the last track's still) */
     sig = path ? np_cover_sig(path, server ? 0 : *(volatile int *)COVER_SRC) : 1;
-    if (!sig) return 1;
+    if (!sig) {
+        if (ne) lvp.ne_ready = 0;
+        return 1;
+    }
     if (sig == lvp.sig && !cover_place_stale(lvp.tile)) {
         if (path && lvp.need_fit && lvn_idle_mode() == LVN_IDLE_COVER) {
             lvp.need_fit = 0;

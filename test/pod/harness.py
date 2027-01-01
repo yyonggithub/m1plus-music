@@ -1800,6 +1800,7 @@ class Machine:
         elif name == 'toolsRandnum':
             ret = self.seed % a0 if a0 else 0
         elif name == 'time_now_ms':
+            self.time_reads = getattr(self, 'time_reads', 0) + 1
             ret = self.clock; u.reg_write(UC_MIPS_REG_A3, 0)
         elif name == 'get_playtimeandlength':   # (the machines that play something set pt; the default is the player without a time)
             pos, ln, r = self.pt; self.setword(a0, pos); self.setword(a1, ln); ret = r

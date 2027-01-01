@@ -32,7 +32,7 @@
 
 #define NE_PAGE_MS 250u
 #define NE_LIST_TTL_S 300u
-#define NE_LIST_SAVE_MS 2000u
+#define NE_LIST_SAVE_MS 5000u
 #define NE_PAGE_RETRY_MS 30000u
 #define NP_ROW_H POD_ROW_H
 #define NP_TRACK_H LIST_ROW_H
@@ -208,6 +208,7 @@ static struct {
     unsigned page_retry_at, refresh_retry_at, dl_ver, dl_struct_ver;
     int dl_shown;
     int refreshing, cache_stale, cache_first_n, cache_first_more, cache_ok, cache_hit, force_refresh, cache_dirty, dark;
+    int visible;
     unsigned cache_dirty_ms;
     char cache_key[NE_LIST_KEY_MAX];
     int filter_down, search_down;
@@ -860,8 +861,8 @@ static void np_order_sync(int reset_scroll) {
     np_order_sync_ex(reset_scroll, keys, keys_n);
 }
 
-static int np_likes_step(void) {
-    if (np.logged && np.uid[0]) ne_likes_need(np.uid);
+static int np_likes_step(unsigned now) {
+    if (np.logged && np.uid[0]) ne_likes_need_at(np.uid, now);
     int changed = 0;
     unsigned v = ne_likes_gen();
     if (v != np.likes_ver) {
@@ -5023,7 +5024,9 @@ static int np_on_fg(void *ctx, void *e) {
     (void)ctx;
     (void)e;
     if (!np.win) return RET_OK;
+    np.visible = 1;
     np_arm();
+    np_retime(np_want_ms());
     int logged = ne_api_logged_in() ? 1 : 0;
     unsigned ag = ne_auth_gen();
     if (logged != np.logged || ag != np.auth_gen) {
@@ -5053,7 +5056,9 @@ static int np_on_fg(void *ctx, void *e) {
         np_redraw();
     }
     np_move_sync();
-    if (np_likes_step() && np.win) {
+    ne_export_sync();
+    ne_dl_focus();
+    if (np_likes_step((unsigned)time_now_ms()) && np.win) {
         np_update_layout();
         np_update_status();
         np_redraw();
@@ -5066,9 +5071,12 @@ static int neg_on_bg(void *ctx, void *e) {
     (void)e;
     np_lookup_cancel();
     if (!np.win) return RET_OK;
+    np.visible = 0;
     m1_timer_stop(&np.timer);
     np.timer_ms = 0;
     np.dark = 0;
+    ne_export_retime();
+    ne_dl_retime();
     np_cache_flush();
     ne_cache_flush((unsigned)time_now_ms(), 1);
     ne_cover_cancel_queued();
@@ -5083,6 +5091,9 @@ static int neg_on_bg(void *ctx, void *e) {
 static int neg_on_destroy(void *ctx, void *e) {
     (void)e;
     if (ctx != np.win || !ctx) return RET_OK;
+    np.visible = 0;
+    ne_export_retime();
+    ne_dl_retime();
     np_lookup_cancel();
     if (!ne_export_active() && ne_export_count() > 0) ne_export_close();
     np_cache_flush();
@@ -5137,7 +5148,7 @@ static void np_handle_account(ne_result_t *r) {
     np.vip = r->vip ? 1 : 0;
     np.account_loaded = 1;
     if (np.loading) np_clear_error();
-    np_likes_step();
+    np_likes_step((unsigned)time_now_ms());
     int acct_kind =
         np.depth > 0 && np.depth < NP_FRAMES &&
         (np_cache_account_kind(np.stack[np.depth].kind) ||
@@ -5498,6 +5509,8 @@ static int neg_tick(const void *timer) {
             np_cache_flush();
             ne_cache_flush((unsigned)time_now_ms(), 1);
             ne_cover_cancel_queued();
+            ne_export_retime();
+            ne_dl_retime();
         }
         np_retime(POD_DARK_MS);
         return RET_REPEAT;
@@ -5505,6 +5518,8 @@ static int neg_tick(const void *timer) {
     if (np.dark) {
         np.dark = 0;
         np.dirty = 1;
+        ne_export_sync();
+        ne_dl_focus();
     }
     np_retime(NE_PAGE_MS);
     unsigned now = (unsigned)time_now_ms();
@@ -5597,7 +5612,7 @@ static int neg_tick(const void *timer) {
         np_session_reset(was && !logged);
     }
     np_move_sync();
-    np_likes_step();
+    np_likes_step(now);
     if (np.cover_wait > 0) {
         np_cover_tick();
         if (--np.cover_wait == 0) np.cover_wait = 0;
@@ -5673,6 +5688,8 @@ static int neg_tick(const void *timer) {
 
 int nemusic_active(void) { return np.win != 0; }
 
+int nemusic_visible(void) { return np.win != 0 && np.visible; }
+
 int nemusic_open(void) {
     if (np.win) {
         m1_restack_window("m1plus_nemusic_page");
@@ -5699,6 +5716,8 @@ int nemusic_open(void) {
         memset(&np, 0, sizeof np);
         return -1;
     }
+    np.visible = 1;
+    if (ne_export_active()) ne_export_retime();
     widget_on(np.win, EVT_DESTROY, neg_on_destroy, np.win);
     widget_on(np.win, EVT_WINDOW_TO_FG, np_on_fg, (void *)0);
     widget_on(np.win, EVT_WINDOW_TO_BG, neg_on_bg, (void *)0);

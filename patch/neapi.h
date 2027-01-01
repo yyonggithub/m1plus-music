@@ -89,6 +89,7 @@ int ne_api_take_match(
 void ne_api_drop(int kind, unsigned gen); /* free queued results of kind and gen (gen 0: any) */
 int ne_api_step(void);
 unsigned ne_auth_gen(void);
+unsigned ne_auth_mark(void); /* lock-free generation mirror for UI fast paths */
 int ne_api_logged_in(void);
 /* Read-only account uid: the last account response, else the persisted list owner; 1 when written. */
 int ne_api_uid(char *out, unsigned cap);

@@ -22,6 +22,8 @@ enum {
     NET_IDENTITY = 64, /* the body as it is stored ("identity"): a range of an encoded body would not resume */
     NET_NOENCODING =
         128, /* no Accept-Encoding at all (default: every encoding libcurl has; gzip makes a 3 MB feed 400 kB) */
+    NET_KEEP =
+        256, /* reuse a pooled easy handle on this thread (NetEase workers); reset all per-request options first */
 };
 
 #define NET_NOHANDLE (-1) /* net_perform: libcurl gave no handle, nothing was sent */
@@ -65,8 +67,10 @@ int net_http_passing(long http);
 
 /* libcurl's global state, counted and not thread safe: call on the UI thread before a request's thread is made (stock's own curl_init did it once already). 1 on success. */
 int net_init(void);
-/* Run r on a handle of its own, on the calling thread, to its end; the handle is gone when this returns. Returns r->rc. */
+/* Run r on a handle of its own, on the calling thread, to its end; the handle is gone when this returns. Returns r->rc. With NET_KEEP the handle is pooled for the next request and cleaned on failure or by net_keep_drop. */
 int net_perform(net_req_t *r);
+/* Drop this thread's idle pooled handles (call from a NetEase worker before it exits). */
+void net_keep_drop(void);
 /* From a write or header callback of a running request: the HTTP status so far, and the Content-Type (owned by libcurl, NULL when none). */
 long net_status(const net_req_t *r);
 const char *net_type(const net_req_t *r);

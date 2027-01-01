@@ -32,6 +32,7 @@ unsigned ne_play_gen(void);
 int ne_rec_ours(void *rec);
 int ne_playing_ours(void);
 int ne_rec_cover(void *rec, char *path, unsigned cap);
+unsigned ne_rec_cover_ver(void *rec); /* cheap slot art/cached token; changes when the cover path can change */
 int ne_rec_thumb(void *rec, char *path, unsigned cap);
 int ne_rec_size(void *rec);
 int ne_rec_level(void *rec, char *out, unsigned cap);
@@ -44,7 +45,10 @@ int ne_liked(const char *song_id); /* the current account's liked set (0 unset/u
 int ne_likes_ready(void); /* 1 once the current account's liked set loaded (0 unloaded/fetching/failed) */
 unsigned ne_likes_gen(void); /* bumps whenever the liked set changes */
 void ne_likes_need(const char *uid); /* UI-thread: fetch the liked set once per account when it can */
-int ne_likes_sync(void); /* UI-thread: fetch the liked set for the signed-in account when its uid is known; 1 when ready */
+void ne_likes_need_at(const char *uid,
+                      unsigned now_ms); /* same with the page tick's clock (no time read on the hot path) */
+int ne_likes_sync(
+    void); /* UI-thread: fetch the liked set for the signed-in account when its uid is known; 1 when ready */
 void ne_play_cache_dropped(const char *song_id); /* cache file removed/evicted: invalidate matching playback slots */
 int ne_start_playqueue(int idx);
 void ne_play_step(unsigned now_ms);
