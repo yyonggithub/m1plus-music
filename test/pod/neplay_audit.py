@@ -316,15 +316,26 @@ def offline_hook_tests(ctx):
 
 
 def error_map_tests(ctx):
-    """Playback preparation maps certificate and blocked verification errors to their messages."""
+    """Playback preparation and queue failures map certificate and blocked verification errors."""
     expect = ctx.expect
-    m = play_m([{'rc': 60, 'code': 0, 'body': b''}])
-    rows = _rows_buf(m, _specs([2300]))
-    expect(s32(m.call(PSYMS['ne_play_start'], a0=rows, a1=1, a2=0, a3=0, count=20_000_000)) == 0
-           and m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'certificate failure job runs')
-    m.call(PSYMS['ne_play_step'], a0=1000, count=80_000_000)
-    expect(m.played is None and _toasts(m) == ['Certificates missing'],
-           f'a certificate failure says Certificates missing ({_toasts(m)})')
+    for rc, want in ((60, 'Certificate problem'), (77, 'Certificates missing')):
+        m = play_m([{'rc': rc, 'code': 0, 'body': b''}])
+        rows = _rows_buf(m, _specs([2300 + rc]))
+        expect(s32(m.call(PSYMS['ne_play_start'], a0=rows, a1=1, a2=0, a3=0, count=20_000_000)) == 0
+               and m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, f'curl {rc} failure job runs')
+        m.call(PSYMS['ne_play_step'], a0=1000, count=80_000_000)
+        expect(m.played is None and _toasts(m) == [want],
+               f'curl {rc} preparation failure says {want} ({_toasts(m)})')
+    for rc, want in ((60, -15), (77, -11)):
+        m, _ = _session([2310 + rc], now=1000)
+        m.site.answers = [{'rc': rc, 'code': 0, 'body': b''}]
+        rows = _rows_buf(m, _specs([2350 + rc]))
+        expect(s32(m.call(PSYMS['ne_queue_add'], a0=rows, a1=1, a2=0, count=120_000_000)) == 3,
+               f'curl {rc} queue add waits for its URL request')
+        expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, f'curl {rc} queue URL job runs')
+        m.call(PSYMS['ne_play_step'], a0=1000, count=80_000_000)
+        expect(s32(m.call(PSYMS['ne_queue_take_result'], a0=0, count=2_000_000)) == want,
+               f'curl {rc} queue result is {want}')
     m = play_m([_body({'code': -462})])
     rows = _rows_buf(m, _specs([2301]))
     expect(s32(m.call(PSYMS['ne_play_start'], a0=rows, a1=1, a2=0, a3=0, count=20_000_000)) == 0

@@ -59,6 +59,7 @@ static const char *nl_guard_key(int code) {
     if (code == NE_NOWIFI) return "No Wi-Fi";
     if (code == NE_NOCLOCK) return "Set the date first";
     if (code == NE_NOCERT) return "Certificates missing";
+    if (code == NE_CERT) return "Certificate problem";
     if (code == NE_BLOCKED) return "NetEase requested verification. Import a cookie file.";
     if (code == NE_AUTH) return "Could not sign in";
     return "Could not sign in";

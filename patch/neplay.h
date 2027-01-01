@@ -17,6 +17,7 @@
 #define NE_QUEUE_AUTH (-12) /* Could not sign in */
 #define NE_QUEUE_BLOCKED (-13) /* NetEase requested verification. Import a cookie file. */
 #define NE_QUEUE_FAILED (-14) /* Try Again */
+#define NE_QUEUE_CERT (-15) /* Certificate problem */
 
 int ne_play_start(const ne_row_t *rows, int n, int start, int shuffle);
 int ne_play_start_cached(const ne_row_t *rows, int n, int start, int shuffle);

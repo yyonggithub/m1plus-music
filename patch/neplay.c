@@ -270,7 +270,8 @@ static int ne_radio_active(void) { return rd_running() || (rd_owns_bar() && rd_s
 static const char *err_key(int code, int prep) {
     if (code == NE_NOWIFI) return "No Wi-Fi";
     if (code == NE_NOCLOCK) return "Set the date first";
-    if (code == NE_NOCERT || code == NE_CERT) return "Certificates missing";
+    if (code == NE_NOCERT) return "Certificates missing";
+    if (code == NE_CERT) return "Certificate problem";
     if (code == NE_AUTH) return "Could not sign in";
     if (code == NE_BLOCKED) return "NetEase requested verification. Import a cookie file.";
     return prep ? "Could not prepare stream queue" : "Try Again";
@@ -826,7 +827,8 @@ static int queue_slot_from_row(ne_slot_t *s, const ne_row_t *row) {
 static int queue_api_code(int r) {
     if (r == NE_NOWIFI) return NE_QUEUE_NOWIFI;
     if (r == NE_NOCLOCK) return NE_QUEUE_NOCLOCK;
-    if (r == NE_NOCERT || r == NE_CERT) return NE_QUEUE_NOCERT;
+    if (r == NE_NOCERT) return NE_QUEUE_NOCERT;
+    if (r == NE_CERT) return NE_QUEUE_CERT;
     if (r == NE_AUTH) return NE_QUEUE_AUTH;
     if (r == NE_BLOCKED) return NE_QUEUE_BLOCKED;
     return NE_QUEUE_FAILED;

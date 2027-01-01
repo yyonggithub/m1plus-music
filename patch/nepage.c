@@ -892,6 +892,7 @@ static const char *np_err_key(int code) {
     if (code == NE_NOWIFI) return "No Wi-Fi";
     if (code == NE_NOCLOCK) return "Set the date first";
     if (code == NE_NOCERT) return "Certificates missing";
+    if (code == NE_CERT) return "Certificate problem";
     if (code == NE_AUTH) return "Could not sign in";
     if (code == NE_BLOCKED) return "NetEase requested verification. Import a cookie file.";
     return "Can't connect";
@@ -3466,6 +3467,7 @@ static const char *np_dl_err_key(int code) {
     if (code == NE_NOWIFI) return "No Wi-Fi";
     if (code == NE_NOCLOCK) return "Set the date first";
     if (code == NE_NOCERT) return "Certificates missing";
+    if (code == NE_CERT) return "Certificate problem";
     if (code == NE_AUTH) return "Could not sign in";
     if (code == NE_BLOCKED) return "NetEase requested verification. Import a cookie file.";
     if (code == NE_DL_ERR_SPACE) return "Card is full";
@@ -3779,6 +3781,10 @@ static void np_queue_toast(int r, int after) {
     }
     if (r == NE_QUEUE_NOCERT) {
         pod_toast(TR("Certificates missing"));
+        return;
+    }
+    if (r == NE_QUEUE_CERT) {
+        pod_toast(TR("Certificate problem"));
         return;
     }
     if (r == NE_QUEUE_AUTH) {

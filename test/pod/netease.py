@@ -2100,6 +2100,14 @@ def login_ui_tests(ctx):
                and shows(m, 'ne_login_retry') and shows(m, 'ne_login_import') and not shows(m, 'ne_qr_card'),
                f'guard failure displays {key!r}, shows retry/import and starts no worker ({status_now(m)})')
         expect(m.call(PSYMS['ne_api_step'], count=1_000_000) == 0, 'nothing was queued')
+    # a rejected server certificate maps to Certificate problem instead of a generic sign-in failure
+    m = login_m([{'rc': 60, 'code': 0, 'body': b''}])
+    rr, tick = login_open(m)
+    expect(rr == 0 and tick and m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'certificate failure job runs')
+    login_tick(m, tick)
+    expect(m.call(PSYMS['nelogin_state'], count=100000) == NL_ERROR and status_now(m) == 'Certificate problem'
+           and shows(m, 'ne_login_retry') and m.call(PSYMS['ne_api_logged_in'], count=1_000_000) == 0,
+           f'a rejected server certificate displays Certificate problem ({status_now(m)})')
 
     # Reusing the open Sign In window restacks it by its root widget name (m1plus_nelogin_page).
     m = login_m([{'rc': 0, 'code': 200, 'body': b'{"code":200,"unikey":"k"}'}])
@@ -5913,6 +5921,47 @@ def paging_tests(ctx):
     h = m.props.get((m.sv, 'virtual_h'), 0)
     expect('PL 52' in paint_text(m, max(0, h - O['GRID_VIEW_H'])) and "Can't connect" not in paint_text(m, off),
            'the retried page appends and clears the error footer')
+
+    # a failed next page reports certificate and missing-CA errors distinctly
+    for rc, label in ((60, 'Certificate problem'), (77, 'Certificates missing')):
+        route, calls = make_route({('playlists', 0): pl_body([pl(i) for i in range(1, 51)], True),
+                                   ('playlists', 50): {'rc': rc, 'code': 0, 'body': b''}})
+        m = _open_logged(route)
+        enter(m, 'My Music', 'Created Playlists'); first_page(m)
+        off = scroll_bottom(m); page_tick(m)
+        expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, f'curl {rc}: failing next page runs')
+        page_tick(m)
+        expect(label in paint_text(m, off) and "Can't connect" not in paint_text(m, off),
+               f'curl {rc}: the error footer says {label} ({paint_text(m, off)})')
+
+    # the page queue-action toast distinguishes certificate and missing-CA failures
+    def queue_fail_route(rc):
+        base = _page_route()
+        def ans(req):
+            if req['url'].endswith('/api/v3/discovery/recommend/songs'):
+                return _body({'code': 200, 'data': {'dailySongs': [json.loads(SONG_A)]}})
+            if req['url'].endswith('/api/song/enhance/player/url/v1'):
+                return {'rc': rc, 'code': 0, 'body': b''}
+            return base(req)
+        return ans
+    for rc, label in ((60, 'Certificate problem'), (77, 'Certificates missing')):
+        m = page_m([queue_fail_route(rc)], logged=True)
+        expect(page_open(m) == 0 and m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, f'curl {rc}: page opens')
+        page_tick(m); _drain_likes(m)
+        page_tap(m, text_y(m, 'Recommendations')); page_tap(m, text_y(m, 'Daily Recommendations'))
+        expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, f'curl {rc}: daily list loads')
+        page_tick(m)
+        recs = [m.record(path='/mnt/mmc/q/0.flac', title='Local', name='0.flac', rid=201)]
+        m.play(recs, 0); m.play_status = 2
+        ptick = m.timers[-1][0]
+        page_tap(m, text_y(m, 'Song A'), x=300)
+        m.calls = []; page_click(m, 'rm_item1')
+        expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, f'curl {rc}: queue URL job runs')
+        st_cb = next(cb for cb, ms in m.timers if cb != ptick and ms == 500)
+        m.call(st_cb, a0=0, count=120_000_000)
+        m.calls = []
+        m.call(ptick, a0=0, count=120_000_000)
+        expect(toasts(m) == [label], f'curl {rc}: the queue toast says {label} ({toasts(m)})')
 
     # Back while a next page is in flight: the late result neither paints nor replaces the parent level
     route, calls = make_route({('playlists', 0): pl_body([pl(i) for i in range(1, 51)], True),
@@ -10352,6 +10401,8 @@ def _dl_site(m, st):
             if st.get('audio_code'):
                 code = st['audio_code']; ctype = st.get('audio_ctype', 'text/plain')
                 return {'rc': 0, 'code': code, 'body': b'error', 'length': 5, 'clen': 5, 'ctype': ctype, 'head': [f'Content-Type: {ctype}']}
+            if st.get('audio_rc'):
+                return {'rc': st['audio_rc'], 'code': 0, 'body': b''}
             data = st.get('audio', b'fLaC' + bytes(range(64)))
             etag = st.get('etag', '"v1"')
             chunk = st.get('chunk', 65536)
@@ -10619,6 +10670,25 @@ def download_tests(ctx):
     expect(len(reqs) == 2 and reqs[0][1] == 64 and reqs[0][2] == 'If-Range: "old"' and reqs[1][1] == 0
            and _has,
            f'an ETag mismatch on resume restarts the download fresh ({[(r[1], r[2]) for r in reqs]}, file={_has}, state={_st}, err={m.call(PSYMS["ne_dl_error"], a0=m.cstr("7502"), count=1_000_000)})')
+
+    # a failed download row distinguishes a rejected server certificate from a missing CA bundle
+    for rc, err, label in ((60, NE_CERT, 'Failed: Certificate problem'), (77, NE_NOCERT, 'Failed: Certificates missing')):
+        st = {'audio': audio, 'extra': {'7510': {'size': len(audio)}}, 'audio_rc': rc}
+        m = page_m([], logged=False)
+        m.site = ApiSite(m, [_dl_site(m, st)]); m.curl_site = m.site
+        rows = _rows_buf(m, _specs([7510], title='Cert Download'))
+        expect(_s32(m.call(PSYMS['ne_dl_add'], a0=rows, a1=1, count=10_000_000)) == 1, f'curl {rc}: download queues')
+        page_open(m); page_tap(m, text_y(m, 'Downloads'))
+        m.call(PSYMS['ne_dl_step'], a0=1000, count=80_000_000)
+        m.call(PSYMS['ne_api_step'], count=200_000_000)
+        m.call(PSYMS['ne_dl_step'], a0=1001, count=80_000_000)
+        _dl_worker(m)
+        m.call(PSYMS['ne_dl_step'], a0=1100, count=80_000_000)
+        t = paint_text(m)
+        expect(m.call(PSYMS['ne_dl_state'], a0=m.cstr('7510'), count=1_000_000) == NE_DL_FAILED
+               and m.call(PSYMS['ne_dl_error'], a0=m.cstr('7510'), count=1_000_000) == err
+               and any(label in x for x in t),
+               f'curl {rc}: the download row says {label!r} ({t})')
 
     # no strong ETag record: a partial is not spliced; a changed expected size/type restarts from zero
     st = {'audio': audio, 'extra': {'7503': {'size': len(audio)}}}
