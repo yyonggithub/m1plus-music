@@ -1055,26 +1055,26 @@ class Machine:
             self.deque_reads[a0] = self.deque_reads.get(a0, 0) + 1
             if a1 >= len(items): self.calls.append(('deque_at_oob', a1, len(items)))   # the device's deque_at reads past the end: a crash there
         elif name == 'pthread_mutex_lock':
+            if self.mutex_reentry:
+                if self._mutex_held.get(a0): self.mutex_reentries.append(a0)
+                self._mutex_held[a0] = self._mutex_held.get(a0, 0) + 1
             if a0 == PSYMS.get('cb_mutex'):   # the cover worker's own job-state mutex (patch/covercache.c): not the stock lock
                 self.calls.append(('cb_lock',))
                 if getattr(self, 'on_cb_lock', None): self.on_cb_lock()   # a test's way to interleave the UI thread with the worker's job transitions
             else:
                 self.calls.append(('lock', a0))
                 if getattr(self, 'on_lock', None): self.on_lock()   # a test's way to act while the lock is "waited for"
-            if self.mutex_reentry:
-                if self._mutex_held.get(a0): self.mutex_reentries.append(a0)
-                self._mutex_held[a0] = self._mutex_held.get(a0, 0) + 1
         elif name == 'pthread_mutex_unlock':
+            if self.mutex_reentry:
+                n = self._mutex_held.get(a0, 0)
+                if n > 1: self._mutex_held[a0] = n - 1
+                else: self._mutex_held.pop(a0, None)
             if a0 == PSYMS.get('cb_mutex'):
                 self.calls.append(('cb_unlock',))
                 if getattr(self, 'on_cb_unlock', None): self.on_cb_unlock()
             else:
                 self.calls.append(('unlock', a0))
                 if getattr(self, 'on_unlock', None): self.on_unlock()
-            if self.mutex_reentry:
-                n = self._mutex_held.get(a0, 0)
-                if n > 1: self._mutex_held[a0] = n - 1
-                else: self._mutex_held.pop(a0, None)
         elif name == 'calloc':
             n = a0 * a1
             if self.heap + n >= HEAP + HEAP_SIZE or self.calloc_fail or (self.calloc_fail_size and n == self.calloc_fail_size): ret = 0

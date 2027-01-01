@@ -184,6 +184,72 @@ def cover_lock_tests(ctx):
     m.call(worker[0], a0=worker[1], count=1 << 30)
     expect(m.read_cstr(pc) in m.fs and len(m.site.reqs) == 2, 'the cover after the canceled worker stores normally')
 
+    # cached removal arriving while the worker is storing must still unlink the committed cached cover
+    jpeg = {'rc': 0, 'code': 200, 'body': b'\xff\xd8\xff\xe0' + b'r' * 96, 'ctype': 'image/jpeg'}
+    m = NE_.api_m([jpeg])
+    m.mutex_reentry = True
+    uc = 'https://p1.music.126.net/lock-cached-remove.jpg'
+    pc = m.alloc(128)
+    hc = m.call(PSYMS['ne_cover_hash'], a0=m.cstr(uc), count=2_000_000)
+    tc = f'/mnt/mmc/.m1plus/ne-cache-art/{hc:08x}.jpg'
+    url_arg = m.cstr(uc)
+    g0 = m.call(PSYMS['ne_cover_gen'], count=1_000_000)
+    expect(NE_.s32(m.call(PSYMS['ne_cached_cover_get'], a0=m.cstr(uc), a1=pc, a2=128, count=2_000_000)) == 0
+           and m.thread is not None, 'a cached cover queues for the removal interleaving test')
+    removed = []
+
+    def remove_after_unlock():
+        if removed or not m.site.reqs or m._mutex_held:
+            return
+        removed.append(m.nested(PSYMS['ne_cover_gen']))
+        m.nested(PSYMS['ne_cached_cover_remove'], url_arg)
+
+    m.on_unlock = remove_after_unlock
+    worker = m.thread
+    done = m.call(worker[0], a0=worker[1], count=1 << 30)
+    m.on_unlock = None
+    g1 = m.call(PSYMS['ne_cover_gen'], count=1_000_000)
+    expect(len(removed) == 1 and done == 0 and tc not in m.fs and len(m.site.reqs) == 1 and not m.mutex_reentries
+           and removed[0] != g0 and g1 != removed[0],
+           f'cached removal racing with store cancels and unlinks the committed cover without deadlock or backoff '
+           f'(removed={removed}, g0={g0}, g1={g1}, file={tc in m.fs}, reentries={m.mutex_reentries})')
+
+    # cached removal releases the queue mutex before the card unlink
+    m.fs[tc] = b'old'
+    m.calls = []
+    m.call(PSYMS['ne_cached_cover_remove'], a0=url_arg, count=2_000_000)
+    seq = [c[0] for c in m.calls if c[0] in ('lock', 'unlock', 'unlink')]
+    expect(seq == ['lock', 'unlock', 'lock', 'unlink', 'unlock'],
+           f'cached removal releases the queue mutex before the card unlink ({seq})')
+
+    # cancellation during a failed store does not leave failure backoff behind
+    m = NE_.api_m([jpeg])
+    uf = 'https://p1.music.126.net/lock-failed-store.jpg'
+    pf = m.alloc(128)
+    hf = m.call(PSYMS['ne_cover_hash'], a0=m.cstr(uf), count=2_000_000)
+    tf = f'/mnt/mmc/.m1plus/ne-art/{hf:08x}-250.jpg'
+    expect(NE_.s32(m.call(PSYMS['ne_cover_get'], a0=m.cstr(uf), a1=0, a2=pf, a3=128, count=2_000_000)) == 0
+           and m.thread is not None, 'a normal cover queues for the failed-store cancellation test')
+    failed = []
+
+    def cancel_failed_fsync(p):
+        if p == tf + '.tmp' and not failed:
+            failed.append(p)
+            m.fail.add(('fsync', p))
+            m.nested(PSYMS['ne_cover_cancel_queued'])
+
+    m.on_fsync = cancel_failed_fsync
+    worker = m.thread
+    done = m.call(worker[0], a0=worker[1], count=1 << 30)
+    m.on_fsync = None
+    expect(failed == [tf + '.tmp'] and done == 0 and tf not in m.fs
+           and NE_.s32(m.call(PSYMS['ne_cover_get'], a0=m.cstr(uf), a1=0, a2=pf, a3=128, count=2_000_000)) == 0,
+           'cancellation during a failed store does not enter failure backoff')
+    m.fail.discard(('fsync', tf + '.tmp'))
+    worker = m.thread
+    m.call(worker[0], a0=worker[1], count=1 << 30)
+    expect(tf in m.fs, 'the canceled failed cover can be fetched again')
+
 
 def cover_poll_tests(ctx):
     """LVGL Now Playing polls a NetEase cover only when missing or its version/token changes."""

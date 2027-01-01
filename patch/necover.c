@@ -270,18 +270,22 @@ static void *cov_worker(void *unused) {
         unsigned n = 0;
         char *buf = cov_fetch(url, big, cached, &n);
         int guard_ok = ne_api_guard() == NE_OK;
+        int off = home_off();
         pthread_mutex_lock(ne_cov_mu);
         int canceled = cov_work_canceled(hash, big, cached);
-        pthread_mutex_unlock(ne_cov_mu);
         int ok = 0;
-        if (!canceled && buf && guard_ok && !home_off()) {
+        if (!canceled && buf && guard_ok && !off) {
+            /* Take card I/O before releasing the queue lock so a cached removal either cancels this work or
+             * waits for the store to finish and unlinks the committed cover. Never take ne_cov_mu under it. */
             pthread_mutex_lock(ne_cov_io_mu);
+            pthread_mutex_unlock(ne_cov_mu);
             ok = cov_store_io(hash, big, cached, buf, n);
             pthread_mutex_unlock(ne_cov_io_mu);
+            off = home_off();
+            pthread_mutex_lock(ne_cov_mu);
+            canceled = cov_work_canceled(hash, big, cached);
         }
-        pthread_mutex_lock(ne_cov_mu);
-        canceled = cov_work_canceled(hash, big, cached);
-        if (!canceled && !ok && guard_ok && !home_off())
+        if (!canceled && !ok && guard_ok && !off)
             cov_mark_bad_locked(hash, big, cached, (unsigned)time_now_ms() + NE_COV_FAIL_MS);
         cs.work = 0;
         cs.work_hash = 0;
@@ -444,6 +448,7 @@ void ne_cached_cover_remove(const char *url) {
     pthread_mutex_lock(ne_cov_mu);
     cov_cancel_cached_locked(hash);
     if (cs.work && cs.work_cached && cs.work_hash == hash) cs.work_cancel = 1;
+    pthread_mutex_unlock(ne_cov_mu);
     pthread_mutex_lock(ne_cov_io_mu);
     if (m1_card_mounted()) {
         char path[96];
@@ -452,7 +457,6 @@ void ne_cached_cover_remove(const char *url) {
     }
     cov_gen_bump();
     pthread_mutex_unlock(ne_cov_io_mu);
-    pthread_mutex_unlock(ne_cov_mu);
 }
 
 static int cov_hex8(const char *s, unsigned *out) {
