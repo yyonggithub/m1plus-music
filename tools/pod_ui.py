@@ -21,7 +21,7 @@ from awtk_ui import Widget
 import pod_i18n, pod_pages
 import pod_keyboard as PK
 import pod_search as PS
-from pod_roles import INK_RGB, SUB_RGB, HINT_RGB, RED_RGB, PLACEHOLDER_RGB, CHEV_RGB, DIM_RGB, RAISED_RGB, SURFACE_RGB, LINE_RGB, SECTION_PX, CAPTION_LABEL_Y, CAPTION_LABEL_H, CAPTION_PX
+from pod_roles import INK_RGB, SUB_RGB, HINT_RGB, RED_RGB, PLACEHOLDER_RGB, CHEV_RGB, DIM_RGB, RAISED_RGB, SURFACE_RGB, LINE_RGB, SECTION_PX, CAPTION_LABEL_Y, CAPTION_LABEL_H
 
 UI = 'release/assets/default/raw/ui'   # relative to a rootfs dir
 SCREEN_W, SCREEN_H = 320, 480
@@ -3180,44 +3180,6 @@ def build_folders_page(page):
     root.children.extend(view_sort_card(sort_keys=pod_pages.FOLDERS_SORT_KEYS, act_keys=(VS_SEARCH_KEY, 'Select', 'Pin Folder'), act_glyphs=('pod_ic_vssearch', 'pod_ic_vsselect', 'pod_ic_vspin')))   # the "..." card: Select, Pin Folder / Unpin Folder (slot 8), then Name, Date Modified, Type (patch/folders.c offers rows 0..2 and 7, 8 where the level's folder can be pinned; Search and the view rows stay hidden)
     root.children.extend(row_menu())   # last: the long press sheets of a file (the track sheet) and of a folder (its five rows through rowmenu_open_rows; patch/folders.c)
     return root
-LP_DIM_RGB = DIM_RGB   # a covered row's name (patch/lvedit.c): the grey of a row that cannot be chosen
-
-
-def build_lupick_page(page):
-    """Update Library > Choose Folders (patch/lvedit.c, docs/modules/libupdate.md "The folder picker"): the Folders page's structure with no large title: the glass navbar (Back, the title, the flat
-    Select All text button of the select mode; Now Playing hidden), a stock list holding one view the payload paints (a card of rows with select circles), the text styles of the rows and the caption, and the bottom bar with the Scan pill."""
-    o = OFFSETS
-    root = Widget('window', 0, 0, 0, 0, [('name', page.name)])
-    styled(root, ('normal', 'disable', 'focused'), 'bg_color', '#000000')
-    nb = navbar(page.title)
-    for c in nb.children:   # Select All takes the right end: Now Playing stays, hidden, as in the select mode
-        if c.name == 'btn_backtoplayer': hidden(c)
-    nb.children[0].w = SG_SELALL_X - NAV_TITLE_X   # the title runs to the Select All button
-    sa = selall_button()
-    sa.set('visible', 'true')
-    sa.set('sensitive', 'true')
-    nb.children.append(sa)
-    root.children.append(nb)
-    lv = stock_list([], True)
-    lv.set('name', 'lupick_listview')
-    sv = lv.children[0]
-    sv.set('name', 'lupick_scrollview')
-    grid = Widget('view', 0, 0, SCREEN_W, GRID_VIEW_H, [('name', 'view_grid')])
-    styled(grid, ('normal',), 'bg_color', '#000000')
-    sv.children.append(grid)
-    root.children.append(lv)
-    root.children.append(nav_fade(shown=False))
-    root.children.append(hidden(label('label_status', 10, room_y(30), SCREEN_W - 20, 30, '', 20, HINT_RGB)))
-    root.children += style_labels((('label_row_title', LIST_TITLE_PX, INK_RGB), ('label_row_dim', LIST_TITLE_PX, LP_DIM_RGB), ('label_cap', CAPTION_PX, SUB_RGB, 'left')))
-    bar = Widget('view', 0, CLIENT_H - o['SG_BAR_H'], SCREEN_W, o['SG_BAR_H'], [('name', 'lp_bar')])
-    for st in STATES: styled(bar, (st,), 'bg_color', '#000000')
-    pill = Widget('button', 16, (o['SG_BAR_H'] - o['SG_PILL_H']) // 2, SCREEN_W - 32, o['SG_PILL_H'], [('name', 'lp_scan'), ('enable', 'true'), pod_i18n.text_prop('Scan Folders')])
-    flat_pill(pill, LP_PILL_RGB, LP_PILL_DOWN_RGB, o['SG_PILL_R'], RAISED_RGB, '#000000', SG_PILL_PX, LP_PILL_DIM_RGB)   # live: a light grey pill with black text (the toggle rule); dimmed: dark grey with grey text
-    bar.children = [pill]
-    root.children.append(bar)
-    return root
-LP_PILL_RGB, LP_PILL_DOWN_RGB, LP_PILL_DIM_RGB = '#E5E5EA', '#C7C7CC', '#98989D'   # pod_search CHIP_ON_RGB: the light grey of the selected chip
-
 RD_FIELD_W = SCREEN_W - 2 * PS.SE_FIELD_X   # the Radio search field's width (patch/radiopage.c RP_TEXT_W is its text's)
 RD_TEXT_W = RD_FIELD_W - PS.SE_TEXT_X - PS.SE_CLEAR_W
 # Add by URL (patch/radiopage.c rp_entry): the Sign In page's card (tools/pod_ndserver.py build_login), two 48 px rows (Stream URL, Station Name) under the navbar. The
@@ -3863,8 +3825,6 @@ def build_page(page):
         return build_lvgl_page(page)
     if page.kind == 'lvgl_fs':
         return build_lvgl_page(page, fullscreen=True)
-    if page.kind == 'lupick':
-        return build_lupick_page(page)
     if page.kind == 'cards':
         return build_cards_page(page)
     if page.kind == 'keyboard':
@@ -3963,11 +3923,7 @@ def build_page(page):
 EMIT_ASSETS = frozenset({
     'm1plus_lvgl',
     'm1plus_lvgl_fs',
-    'm1plus_netquality',
-    'm1plus_necache',
-    'm1plus_neset',
     'm1plus_keyboard',
-    'm1plus_lupick',
 })
 
 

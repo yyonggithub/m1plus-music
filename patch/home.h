@@ -278,7 +278,7 @@ extern int pod_open_psmaxvol(
     void); /* patch/m1plus.c: open_page(POD_PSMAXVOL_PAGE), the Max Volume slider page; 0 once its window is up */
 extern int
 pod_open_psvolume(void); /* patch/m1plus.c: open_page(POD_PSVOLUME_PAGE), Volume & Sound; 0 once its window is up */
-extern int pod_open_neset(void); /* patch/m1plus.c: open_page(POD_NESET_PAGE), the NetEase Settings cards page */
+extern int pod_open_neset(void); /* patch/m1plus.c: lvneset_open(0), the NetEase Settings LVGL cards page */
 extern int pod_open_nemusic(void); /* patch/m1plus.c: nemusic_open, the NetEase Cloud Music page */
 extern int pod_open_volume(void); /* patch/m1plus.c: open_page(POD_VOLUME_PAGE); 0 once its window is up */
 extern void *

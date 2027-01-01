@@ -1,5 +1,5 @@
-/* AWTK compatibility helpers for the NetEase, row-sheet, view-sort and folder-picker windows (patch/lvne.c, nelogin.c,
- * lupick.c, nerowmenu.c, viewsort.c, lift.c): the shared grid/azlist/selmode helpers these AWTK pages need. */
+/* AWTK compatibility helpers for the shared row-sheet, view-sort and cover-flow windows (patch/nerowmenu.c, patch/viewsort.c,
+ * patch/lift.c): the shared grid/azlist/selmode helpers these AWTK pages need. */
 #include "offsets.inc"
 #include "stock.h"
 #include "common.h"
@@ -13,9 +13,6 @@
 #include "utf8.h"
 #include "covercache.h"
 #include "nerowmenu.h"
-#include "nequal.h"
-#include "neaudio.h"
-int ne_cards_open(int kind);
 
 typedef struct {
     short start, len;
@@ -1123,156 +1120,4 @@ void m1_sel_paint(const m1_sel_t *s, void *canvas, int i, int y, int rh, int w, 
     if (!s->on || !s->mark[0] || !sm_can(s, i)) return;
     if (m1_sel_is(s, i)) az_fill_h(canvas, 0, y, y + rh - 1, w, LIST_SEL_FILL, view_h);
     grid_mark_draw(canvas, s->mark[m1_sel_is(s, i)], mark_x, y + (rh - SG_MARK) / 2, view_h);
-}
-
-/* NetEase AWTK cards pages: Settings, Quality picker, Cache picker. */
-static int ne_cards_win_kind __attribute__((section(".scratch")));
-static void *ne_cards_win __attribute__((section(".scratch")));
-
-static void ne_size_text(unsigned long long bytes, char *out, unsigned cap) {
-    if (bytes >= (1ull << 30))
-        snprintf(out, cap, "%u.%u GB", (unsigned)(bytes >> 30), (unsigned)(((bytes & ((1ull << 30) - 1)) * 10) >> 30));
-    else if (bytes >= (1ull << 20))
-        snprintf(out, cap, "%u.%u MB", (unsigned)(bytes >> 20), (unsigned)(((bytes & ((1ull << 20) - 1)) * 10) >> 20));
-    else if (bytes >= 1024)
-        snprintf(out, cap, "%u KB", (unsigned)(bytes >> 10));
-    else
-        snprintf(out, cap, "%u B", (unsigned)bytes);
-}
-
-static void ne_cache_info_refresh(void *win) {
-    if (!win) return;
-    void *w = widget_lookup(win, "pod_note0_t", 1);
-    if (!w) return;
-    label_set_line_wrap(w, 1);
-    unsigned long long used = ne_cache_total();
-    unsigned kb = 0;
-    char u[32], f[32], line[160];
-    unsigned long long mb = (used + 1048575ull) >> 20;
-    snprintf(u, sizeof u, "%u MB", (unsigned)(mb > 0xffffffffull ? 0xffffffffu : mb));
-    if (m1_free_kb("/mnt/mmc", &kb))
-        ne_size_text((unsigned long long)kb << 10, f, sizeof f);
-    else
-        snprintf(f, sizeof f, "%s", TR("Storage unavailable"));
-    snprintf(line, sizeof line, TR("%s of 8 GB · %s free"), u, f);
-    widget_set_text_utf8(w, line);
-}
-
-static void ne_neset_refresh(void *win) {
-    void *w;
-    char buf[64];
-    w = widget_lookup(win, "pod_value0", 1);
-    if (w) {
-        snprintf(buf, sizeof buf, "%s", TR(ne_quality_label(ne_quality_get())));
-        widget_set_text_utf8(w, buf);
-    }
-    w = widget_lookup(win, "pod_value1", 1);
-    if (w) {
-        snprintf(buf, sizeof buf, "%s", TR(ne_cache_mode_key(ne_cache_mode())));
-        widget_set_text_utf8(w, buf);
-    }
-    ne_cache_info_refresh(win);
-}
-
-static int ne_neset_fg(void *ctx, void *e) {
-    (void)e;
-    if (ctx) ne_neset_refresh(ctx);
-    return RET_OK;
-}
-
-static int ne_cache_fg(void *ctx, void *e) {
-    (void)e;
-    ne_cache_info_refresh(ctx);
-    return RET_OK;
-}
-
-static int ne_cards_destroy(void *ctx, void *e) {
-    (void)e;
-    if (ctx == ne_cards_win) {
-        ne_cards_win = (void *)0;
-        ne_cards_win_kind = 0;
-    }
-    return RET_OK;
-}
-
-static int ne_neset_row0(void *ctx, void *e) {
-    (void)ctx;
-    (void)e;
-    ne_cards_open(1);
-    return RET_OK;
-}
-
-static int ne_neset_row1(void *ctx, void *e) {
-    (void)ctx;
-    (void)e;
-    ne_cards_open(2);
-    return RET_OK;
-}
-
-static void ne_pick_refresh(void *win, int kind) {
-    int i, n = kind == 1 ? 6 : 2, sel;
-    char name[16];
-    for (i = 0; i < n; ++i) {
-        if (kind == 1)
-            sel = ne_quality_get() == i;
-        else
-            sel = ne_cache_mode() == (i == 0 ? 1 : 0);
-        snprintf(name, sizeof name, "pod_check%d", i);
-        {
-            void *w = widget_lookup(win, name, 1);
-            if (w) widget_set_visible(w, sel, 0);
-        }
-    }
-}
-
-static int ne_pick_click(void *ctx, void *e) {
-    int i = (int)(long)ctx;
-    (void)e;
-    if (!ne_cards_win) return RET_OK;
-    if (ne_cards_win_kind == 1) {
-        if (ne_quality_set(i) >= 0) ne_pick_refresh(ne_cards_win, 1);
-    } else if (ne_cards_win_kind == 2) {
-        if (ne_cache_set(i == 0 ? 1 : 0) >= 0) ne_pick_refresh(ne_cards_win, 2);
-    }
-    return RET_OK;
-}
-
-int ne_cards_open(int kind) {
-    static const char *const assets[3] = {"m1plus_neset", "m1plus_netquality", "m1plus_necache"};
-    static const char *const roots[3] = {"m1plus_neset_page", "m1plus_netquality_page", "m1plus_necache_page"};
-    if (kind < 0 || kind > 2) return -1;
-    int i, n = kind == 0 ? 2 : kind == 1 ? 6 : 2;
-    void *win = m1_restack_window(roots[kind]);
-    if (!win) {
-        win = pd_window_open(assets[kind]);
-        if (!win) return -1;
-        widget_on(win, EVT_DESTROY, ne_cards_destroy, win);
-        m1_bind(win, "btn_return", m1_on_back, (void *)0);
-        m1_bind(win, "btn_backtoplayer", m1_on_player, (void *)0);
-        if (kind == 0) {
-            void *r0 = widget_lookup(win, "pod_row0", 1), *r1 = widget_lookup(win, "pod_row1", 1);
-            if (r0) widget_on(r0, EVT_CLICK, ne_neset_row0, (void *)0);
-            if (r1) widget_on(r1, EVT_CLICK, ne_neset_row1, (void *)0);
-            widget_on(win, EVT_WINDOW_TO_FG, ne_neset_fg, win);
-        } else {
-            char name[16];
-            for (i = 0; i < n; ++i) {
-                snprintf(name, sizeof name, "pod_row%d", i);
-                void *r = widget_lookup(win, name, 1);
-                if (r) widget_on(r, EVT_CLICK, ne_pick_click, (void *)(long)i);
-            }
-            if (kind == 2) widget_on(win, EVT_WINDOW_TO_FG, ne_cache_fg, win);
-        }
-    }
-    ne_cards_win_kind = kind;
-    ne_cards_win = win;
-    if (kind == 0)
-        ne_neset_refresh(win);
-    else if (kind == 1)
-        ne_pick_refresh(win, kind);
-    else {
-        ne_pick_refresh(win, kind);
-        ne_cache_info_refresh(win);
-    }
-    return 0;
 }

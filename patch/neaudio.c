@@ -4,6 +4,7 @@
 #include "stock.h"
 #include "common.h"
 #include "home.h"
+#include "i18n.h"
 #include "netfile.h"
 #include "neplay.h"
 #include "neaudio.h"
@@ -183,6 +184,33 @@ int ne_cache_mode(void) {
 const char *ne_cache_mode_key(int mode) {
     if (mode == NE_CACHE_OFF) return "Off";
     return "While Playing";
+}
+
+void ne_cache_size_text(unsigned long long bytes, char *out, unsigned cap) {
+    if (!out || !cap) return;
+    if (bytes >= (1ull << 30))
+        snprintf(out, cap, "%u.%u GB", (unsigned)(bytes >> 30), (unsigned)(((bytes & ((1ull << 30) - 1)) * 10) >> 30));
+    else if (bytes >= (1ull << 20))
+        snprintf(out, cap, "%u.%u MB", (unsigned)(bytes >> 20), (unsigned)(((bytes & ((1ull << 20) - 1)) * 10) >> 20));
+    else if (bytes >= 1024)
+        snprintf(out, cap, "%u KB", (unsigned)(bytes >> 10));
+    else
+        snprintf(out, cap, "%u B", (unsigned)bytes);
+}
+
+void ne_cache_usage_line(char *out, unsigned cap) {
+    if (!out || !cap) return;
+    unsigned long long used = ne_cache_total();
+    unsigned kb = 0;
+    char u[32], f[32], line[160];
+    unsigned long long mb = (used + 1048575ull) >> 20;
+    snprintf(u, sizeof u, "%u MB", (unsigned)(mb > 0xffffffffull ? 0xffffffffu : mb));
+    if (m1_free_kb("/mnt/mmc", &kb))
+        ne_cache_size_text((unsigned long long)kb << 10, f, sizeof f);
+    else
+        snprintf(f, sizeof f, "%s", TR("Storage unavailable"));
+    snprintf(line, sizeof line, TR("%s of 8 GB · %s free"), u, f);
+    snprintf(out, cap, "%s", line);
 }
 
 static int cache_save(void);

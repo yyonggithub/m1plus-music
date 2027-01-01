@@ -21,6 +21,7 @@
 #include "lvlists.h"
 #include "lvhome.h"
 #include "lvcc.h"
+#include "neexport.h"
 #include "lvedit.h"
 
 #define LVE_ACT_RESTORE LVL_OWN
@@ -873,7 +874,13 @@ static struct {
     char pill_buf[96];
     int park_off;
     void *pending; /* scan deque kept alive until scanSpecFolder returns (lvlupick_scan_done) */
+    int dest, chosen; /* destination mode (Move Here): current folder path callback and chosen flag */
+    int (*dest_cb)(const char *path);
 } lve_lp __attribute__((section(".scratch")));
+
+static int lve_lp_want_dest __attribute__((section(".scratch")));
+static int (*lve_lp_want_cb)(const char *path) __attribute__((section(".scratch")));
+static char lve_lp_want_start[LVE_LP_PATH] __attribute__((section(".scratch")));
 
 static const char *lve_lp_dir_name(const char *parent, char *ent) {
     const char *name = ent + 11; /* struct dirent: d_type at 10, d_name at 11 */
@@ -1061,21 +1068,31 @@ static int lve_lp_selall_action(void) {
 static void lve_lp_sync_model(void) {
     const char *s = strrchr(lve_lp.path, '/');
     int act = lve_lp_selall_action();
-    if (lve_lp.nsel == 0)
-        snprintf(lve_lp.pill_buf, sizeof lve_lp.pill_buf, "%s", TR("Scan Folders"));
-    else if (lve_lp.nsel == 1)
-        snprintf(lve_lp.pill_buf, sizeof lve_lp.pill_buf, "%s", TR("Scan 1 Folder"));
-    else
-        m1_fmt(lve_lp.pill_buf, sizeof lve_lp.pill_buf, TR("Scan %d Folders"), lve_lp.nsel);
+    if (lve_lp.dest) {
+        snprintf(lve_lp.pill_buf, sizeof lve_lp.pill_buf, "%s", TR("Move Here"));
+        lve_lp.m.pill[0] = lve_lp.pill_buf;
+        lve_lp.m.pill_light = 1;
+        lve_lp.m.selall = (const char *)0;
+        lve_lp.m.title_end = LVU_W - 16;
+        lve_lp.m.notes = "";
+    } else {
+        if (lve_lp.nsel == 0)
+            snprintf(lve_lp.pill_buf, sizeof lve_lp.pill_buf, "%s", TR("Scan Folders"));
+        else if (lve_lp.nsel == 1)
+            snprintf(lve_lp.pill_buf, sizeof lve_lp.pill_buf, "%s", TR("Scan 1 Folder"));
+        else
+            m1_fmt(lve_lp.pill_buf, sizeof lve_lp.pill_buf, TR("Scan %d Folders"), lve_lp.nsel);
+        lve_lp.m.pill[0] = lve_lp.n || lve_lp.nsel ? lve_lp.pill_buf : (const char *)0;
+        lve_lp.m.pill_light = lve_lp.nsel != 0;
+        lve_lp.m.selall = act == LVE_SA_NONE ? (const char *)0 : TR(act == LVE_SA_ADD ? "Select All" : "Deselect All");
+        lve_lp.m.title_end = lve_lp.m.selall ? SG_SELALL_X : LVU_W - 16;
+        lve_lp.m.notes =
+            lve_lp.n ? TR("Choose Folders only adds new music. To remove deleted songs, use Update Now.") : "";
+    }
     lve_lp.m.count = (int)lve_lp.n;
     lve_lp.m.title = lve_lp_root() ? TR("Choose Folders") : s ? s + 1 : lve_lp.path;
-    lve_lp.m.pill[0] = lve_lp.n || lve_lp.nsel ? lve_lp.pill_buf : (const char *)0;
     lve_lp.m.pill_icon = "";
-    lve_lp.m.pill_light = lve_lp.nsel != 0;
-    lve_lp.m.selall = act == LVE_SA_NONE ? (const char *)0 : TR(act == LVE_SA_ADD ? "Select All" : "Deselect All");
-    lve_lp.m.title_end = lve_lp.m.selall ? SG_SELALL_X : LVU_W - 16;
     lve_lp.m.empty = TR("No folders");
-    lve_lp.m.notes = lve_lp.n ? TR("Choose Folders only adds new music. To remove deleted songs, use Update Now.") : "";
 }
 
 static int lve_lp_mark(int item) {
@@ -1084,12 +1101,12 @@ static int lve_lp_mark(int item) {
 }
 
 static void lve_lp_item(int item, lvl_item *out) {
-    int st;
+    int st = 0;
     if (item < 0 || (unsigned)item >= lve_lp.n) return;
-    st = lve_lp_state((unsigned)item);
+    if (!lve_lp.dest) st = lve_lp_state((unsigned)item);
     out->title = lve_lp_name((unsigned)item);
-    out->flags = LVL_ROW_CHECK | LVL_ROW_NOHOLD | (st == 2 ? LVL_ROW_DIM : 0) |
-                 (lve_lp.sub && lve_lp.sub[item] == 1 ? LVL_ROW_CHEVRON : 0);
+    out->flags = LVL_ROW_NOHOLD | (lve_lp.sub && lve_lp.sub[item] == 1 ? LVL_ROW_CHEVRON : 0);
+    if (!lve_lp.dest) out->flags |= LVL_ROW_CHECK | (st == 2 ? LVL_ROW_DIM : 0);
 }
 
 static int lve_lp_probe(unsigned r) {
@@ -1113,7 +1130,7 @@ static void lve_lp_toggle(unsigned r) {
 static void lve_lp_enter(unsigned r) {
     char full[LVE_LP_PATH];
     if (r >= lve_lp.n || !lve_lp.sub || !lve_lp_child(r, full, sizeof full)) return;
-    if (lve_lp_probe(r) != 1) return;
+    if (!lve_lp.dest && lve_lp_probe(r) != 1) return;
     if (lve_lp.depth < LVE_LP_DEPTH) lve_lp.offs[lve_lp.depth] = lvl_off();
     ++lve_lp.depth;
     memcpy(lve_lp.path, full, strlen(full) + 1);
@@ -1153,11 +1170,22 @@ static void lve_lp_selall(void) {
     lvl_redraw();
 }
 
+/* Destination mode: hand the current folder path to the caller; nonzero accepts and closes. */
+static void lve_lp_move_here(void) {
+    if (lve_lp.dest_cb && !lve_lp.dest_cb(lve_lp.path)) return;
+    lve_lp.chosen = 1;
+    lvh_back();
+}
+
 /* Matches stock btn_startscan (0x4ad458). */
 static void lve_lp_scan(void) {
     char buf[0x400];
     int i, ctxw[4];
     void *dq;
+    if (lve_lp.dest) {
+        lve_lp_move_here();
+        return;
+    }
     if (!lve_lp.nsel) return;
     stop_player();
     dq = _create_deque("char*");
@@ -1186,13 +1214,17 @@ void lvlupick_scan_done(void) {
 static void lve_lp_back(void) {
     char *s;
     int at;
-    if (lve_lp.depth == 0 || lve_lp_root()) {
+    if (lve_lp_root()) {
         lvh_back();
         return;
     }
     s = strrchr(lve_lp.path, '/');
-    if (s) *s = 0;
-    --lve_lp.depth;
+    if (!s) {
+        lvh_back();
+        return;
+    }
+    *s = 0;
+    if (lve_lp.depth > 0) --lve_lp.depth;
     at = lve_lp.depth < LVE_LP_DEPTH ? lve_lp.offs[lve_lp.depth] : 0;
     lve_lp_read();
     lve_lp_sync_model();
@@ -1207,7 +1239,9 @@ static void lve_lp_act(int what, int arg) {
         lve_lp_sync_model();
         lvl_redraw();
     } else if (what == LVL_OPEN && arg >= 0 && (unsigned)arg < lve_lp.n) {
-        if (lve_lp_probe((unsigned)arg) == 1) {
+        if (lve_lp.dest) {
+            lve_lp_enter((unsigned)arg);
+        } else if (lve_lp_probe((unsigned)arg) == 1) {
             lve_lp_enter((unsigned)arg);
         } else {
             lve_lp_toggle((unsigned)arg);
@@ -1245,46 +1279,106 @@ static void lve_lp_wake(void) { lvl_give(&lve_lp.m, lve_lp.park_off); }
 static int lve_lp_log(char *line, unsigned size, int part) { return lvu_gestures(line, size, part); }
 
 static void lve_lp_end(void) {
-    int i;
+    int i, disarm = lve_lp.dest && !lve_lp.chosen;
     void *keep = lve_lp.pending;
     for (i = 0; i < lve_lp.nsel; ++i) free(lve_lp.selp[i]);
     lve_lp_free_level();
     memset(&lve_lp, 0, sizeof lve_lp);
     lve_lp.pending = keep; /* scanSpecFolder worker may still read it until lvlupick_scan_done */
+    if (disarm) ne_export_disarm();
+}
+
+static int lve_lp_prefix(const char *s, const char *p, unsigned n) {
+    unsigned i;
+    for (i = 0; i < n; ++i)
+        if (s[i] != p[i]) return 0;
+    return 1;
+}
+
+static int lve_lp_dotdot(const char *s) {
+    for (; s[0] && s[1]; ++s)
+        if (s[0] == '.' && s[1] == '.') return 1;
+    return 0;
+}
+
+static void lve_lp_begin_path(const char *start) {
+    const char *root = LVE_LP_ROOT;
+    unsigned rl = (unsigned)strlen(root), i;
+    lve_lp.path[0] = 0;
+    if (start[0] && strlen(start) < sizeof lve_lp.path && lve_lp_prefix(start, root, rl) &&
+        (start[rl] == 0 || start[rl] == '/') && !lve_lp_dotdot(start)) {
+        snprintf(lve_lp.path, sizeof lve_lp.path, "%s", start);
+        for (i = (unsigned)strlen(lve_lp.path); i > rl && lve_lp.path[i - 1] == '/'; --i) lve_lp.path[i - 1] = 0;
+    }
+    if (!lve_lp.path[0]) snprintf(lve_lp.path, sizeof lve_lp.path, "%s", root);
+    int depth = 0;
+    for (i = rl; lve_lp.path[i]; ++i)
+        if (lve_lp.path[i] == '/') ++depth;
+    if (depth > LVE_LP_DEPTH) depth = LVE_LP_DEPTH;
+    lve_lp.depth = depth;
 }
 
 static int lve_lp_begin(void *win) {
     static const lvu_nav nav[1] = {{7, 44, LVE_LP_BACK, "ah_nav_back", "ah_nav_back_down"}};
+    int dest = lve_lp_want_dest;
+    int (*cb)(const char *path) = lve_lp_want_cb;
+    char start[LVE_LP_PATH];
+    snprintf(start, sizeof start, "%s", lve_lp_want_start);
+    lve_lp_want_dest = 0;
+    lve_lp_want_cb = 0;
+    lve_lp_want_start[0] = 0;
     lve_lp_end();
     lve_lp.win = win;
-    snprintf(lve_lp.path, sizeof lve_lp.path, "%s", LVE_LP_ROOT);
+    lve_lp.dest = dest;
+    lve_lp.dest_cb = cb;
+    lve_lp.chosen = 0;
     lve_lp.m.shape = LVL_NAMES;
     lve_lp.m.head = LVL_COMPACT;
     lve_lp.m.text_x = LVE_TEXT_X;
     lve_lp.m.tail = LVL_BARE;
-    lve_lp.m.mark = lve_lp_mark;
+    lve_lp.m.mark = dest ? (int (*)(int))0 : lve_lp_mark;
     lve_lp.m.item = lve_lp_item;
     lve_lp.m.foot = "";
     lve_lp.m.nav = nav;
     lve_lp.m.nnav = 1;
+    lve_lp_begin_path(start);
     lve_lp_read();
     lve_lp_sync_model();
     lvl_give(&lve_lp.m, 0);
     return 0;
 }
 
-int lvlupick_open(void) {
-    static const lvh_page page = {
-        .name = "LVGL Choose Folders",
-        .view = &lvl_view,
-        .begin = lve_lp_begin,
-        .act = lve_lp_act,
-        .work = lve_lp_work,
-        .log = lve_lp_log,
-        .end = lve_lp_end,
-        .park = lve_lp_park,
-        .suspend = lve_lp_suspend,
-        .wake = lve_lp_wake,
-    };
-    return lvh_open(&page);
+static const lvh_page lve_lp_page = {
+    .name = "LVGL Choose Folders",
+    .view = &lvl_view,
+    .begin = lve_lp_begin,
+    .act = lve_lp_act,
+    .work = lve_lp_work,
+    .log = lve_lp_log,
+    .end = lve_lp_end,
+    .park = lve_lp_park,
+    .suspend = lve_lp_suspend,
+    .wake = lve_lp_wake,
+};
+
+static int lve_lp_open(int dest, int (*chosen)(const char *path), const char *start) {
+    if (lve_lp.win) return -1;
+    lve_lp_want_dest = dest;
+    lve_lp_want_cb = chosen;
+    lve_lp_want_start[0] = 0;
+    if (start && start[0]) snprintf(lve_lp_want_start, sizeof lve_lp_want_start, "%s", start);
+    int r = lvh_open(&lve_lp_page);
+    if (r != 0) {
+        lve_lp_want_dest = 0;
+        lve_lp_want_cb = 0;
+        lve_lp_want_start[0] = 0;
+        return r;
+    }
+    return 0;
+}
+
+int lvlupick_open(void) { return lve_lp_open(0, (int (*)(const char *))0, (const char *)0); }
+
+int lvlupick_open_destination(int (*chosen)(const char *path), const char *start) {
+    return lve_lp_open(1, chosen, start);
 }

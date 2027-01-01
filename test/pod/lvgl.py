@@ -126,7 +126,7 @@ def page_tests(ctx):
     v = by['lv_view']
     expect(tree.name == 'm1plus_lvgl_page' and (v.x, v.y, v.w, v.h) == (0, 0, W, H) and by['label_title'].get('visible') == 'false', 'one view covers the window; the title label is hidden')
     expect(stock_target(Machine(), asset_tree(os.path.join(WORK, UI)), 160, 225)[-1] == 'lv_view', 'a touch reaches lv_view')
-    expect(pod_pages.PAGE_ORDER[-4:] == ['m1plus_lvgl', 'm1plus_netquality', 'm1plus_necache', 'm1plus_neset'] and [p.key for p in pod_pages.EXTRA_PAGES] == ['m1plus_lvgl_fs'], 'm1plus_lvgl precedes the three remaining NetEase AWTK pages in PAGE_ORDER and m1plus_lvgl_fs is in EXTRA_PAGES')
+    expect(pod_pages.PAGE_ORDER[-1] == 'm1plus_lvgl' and all(k not in pod_pages.PAGE_ORDER for k in ('m1plus_netquality', 'm1plus_necache', 'm1plus_neset', 'm1plus_lupick')) and [p.key for p in pod_pages.EXTRA_PAGES] == ['m1plus_lvgl_fs'], 'm1plus_lvgl ends PAGE_ORDER after the removed NetEase AWTK pages and m1plus_lvgl_fs is in EXTRA_PAGES')
     fs_ui = os.path.join('rootfs', 'release/assets/default/raw/ui/m1plus_lvgl_fs.bin')
     fs_tree = awtk_ui.parse(open(os.path.join(WORK, fs_ui), 'rb').read())
     fs_by = {w.name: w for w in fs_tree.walk() if w.name}

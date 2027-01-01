@@ -27,6 +27,9 @@ typedef struct {
 int ne_export_arm(const char *const *ids, int n);
 /* Start the export session into target; 1 when accepted and started, 0 on refusal/failure. */
 int ne_export_begin(const char *target);
+/* Open the shared LVGL destination picker (patch/lvedit.c) starting at start (normally /mnt/mmc), with
+ * ne_export_begin as the path callback. Returns 0 once open, -1 when it could not open. */
+int ne_export_move_open(const char *start);
 /* Cancel an armed session that never began (the move picker was closed without choosing). */
 void ne_export_disarm(void);
 /* 1 while the session is running. */

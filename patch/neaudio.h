@@ -27,6 +27,10 @@ int ne_cache_mode(void);
 int ne_cache_set(int mode);
 /* Translation key of a mode ("Off", "While Playing"). */
 const char *ne_cache_mode_key(int mode);
+/* Format bytes for cache usage/free lines: one decimal GB/MB, whole KB/B. */
+void ne_cache_size_text(unsigned long long bytes, char *out, unsigned cap);
+/* Fill out with the cache usage line ("<used> MB of 8 GB · <free> free", or Storage unavailable). */
+void ne_cache_usage_line(char *out, unsigned cap);
 /* 1 when path is a file directly in NE_AUDIO_DIR (a cache-owned path). */
 int ne_cache_path_ours(const char *path);
 /* Cache file path for a song id/type; 1 when valid and written. */

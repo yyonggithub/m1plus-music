@@ -12,5 +12,7 @@ int ne_quality_set(int v);
 const char *ne_quality_level(int v);
 /* The English display / i18n key for a saved index ("Standard".."Master"). */
 const char *ne_quality_label(int v);
+/* The translation key for a saved index: our key, or stock's "hr" for Hi-Res. */
+const char *ne_quality_key(int v);
 /* The display key for the level string a url response actually returned (also jyeffect etc.). */
 const char *ne_level_label(const char *level);

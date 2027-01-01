@@ -24,6 +24,8 @@ const char *ne_quality_level(int v) { return v >= 0 && v < NE_QUALITY_N ? levels
 
 const char *ne_quality_label(int v) { return v >= 0 && v < NE_QUALITY_N ? labels[v] : labels[3]; }
 
+const char *ne_quality_key(int v) { return v == 4 ? "hr" : ne_quality_label(v); }
+
 const char *ne_level_label(const char *level) {
     unsigned i;
     if (!level || !level[0]) return labels[3];

@@ -831,7 +831,7 @@ def browse_tests(ctx):
     hits = []
     m.stub('nelogin_open', lambda *a: hits.append('open') or 0)
     m.stub('nelogin_open_import', lambda *a: hits.append('import') or 0)
-    m.stub('pod_open_neset', lambda *a: hits.append('set') or 0)
+    m.stub('lvneset_open', lambda *a: hits.append('set') or 0)
     words = open_menu(m)
     expect(words == ['Scan with NetEase Cloud Music', 'Settings'],
            f'signed-out root "..." popup offers Scan and Settings ({words})')
@@ -847,7 +847,7 @@ def browse_tests(ctx):
     m = LVNeMachine(answers=route(st), logged=True); assert m.open() == 0; m.settle(); m.pump(8)
     hits = []
     m.stub('nelogin_open', lambda *a: hits.append('open') or 0)
-    m.stub('pod_open_neset', lambda *a: hits.append('set') or 0)
+    m.stub('lvneset_open', lambda *a: hits.append('set') or 0)
     words = open_menu(m)
     expect(words == ['Account', 'Refresh Data', 'Settings'], f'logged root popup has account/refresh/settings ({words})')
     pick_word(m, 'Settings'); expect(hits == ['set'], f'Settings row opens the NetEase settings page ({hits})')
@@ -1163,6 +1163,8 @@ def browse_tests(ctx):
         NE._cache_index(mm, entries, next_seq=100)
         for art in sorted({e['art'] for e in entries}):
             NE._add_cache_cover(mm, art)
+        mm.settings = []
+        mm.stub('lvneset_open', lambda *a: mm.settings.append(a) or 0)
         mm.open(); mm.settle()
         mm.tap_text('Cached Songs'); mm.settle()
         return mm
@@ -1212,6 +1214,7 @@ def browse_tests(ctx):
     expect(words == ['Select', 'Refresh Data', 'Settings', 'Recent', 'Most Played', 'A–Z'],
            f'cached album popup keeps Settings and sorts ({words})')
     pick_word(m, 'Settings'); m.settle()
+    expect(m.settings and m.settings[-1][0] == 0, f'cached album popup Settings opens the LVGL NetEase Settings page ({m.settings})')
     m.tap_text('Zeta Album'); m.settle()
     mo = m.model()
     expect(mo['title'] == 'Zeta Album' and mo['count'] == 2 and 'Zeta' in [t[0] for t in m.paint()]
@@ -1235,7 +1238,7 @@ def browse_tests(ctx):
     # Mark just Zeta and trigger Move to Folder; arm + picker, selection stays active.
     m.tap_at(140, m.painted('Zeta')[2] + 10); m.settle()
     picks = []
-    m.stub('lupick_open_move', lambda *a: picks.append('picker') or 0)
+    m.stub('lvlupick_open_destination', lambda *a: picks.append('picker') or 0)
     m.tap_at(160, 418); m.settle()
     expect(picks == ['picker'] and m.call(PSYMS['ne_export_count'], count=1_000_000) == 1
            and m.model()['seltitle'] == '1 Selected' and m.model()['select'] == 1,
@@ -1254,7 +1257,7 @@ def browse_tests(ctx):
     expect(m.model()['seltitle'] == '4 Selected' and m.model()['selall'] == 'Deselect All',
            f'cached root Select All marks every group ({m.model()})')
     picks = []
-    m.stub('lupick_open_move', lambda *a: picks.append('picker') or 0)
+    m.stub('lvlupick_open_destination', lambda *a: picks.append('picker') or 0)
     m.tap_at(160, 418); m.settle()
     expect(picks == ['picker'] and m.call(PSYMS['ne_export_count'], count=1_000_000) == 6,
            f'cached root Move to Folder expands groups into all six unique song ids ({m.call(PSYMS["ne_export_count"], count=1_000_000)})')
@@ -1480,7 +1483,7 @@ def browse_tests(ctx):
         mm.tap_at(280, 25); mm.settle()
         expect(mm.model()['seltitle'].endswith('Selected'), f'cached album selection marks its songs ({mm.model()["seltitle"]})')
         picks = []
-        mm.stub('lupick_open_move', lambda *a: picks.append('picker') or 0)
+        mm.stub('lvlupick_open_destination', lambda *a: picks.append('picker') or 0)
         mm.tap_at(160, 418); mm.settle()
         expect(picks == ['picker'] and mm.call(PSYMS['ne_export_count'], count=1_000_000) == 3,
                f'Move to Folder arms the three cached songs ({picks}, {mm.call(PSYMS["ne_export_count"], count=1_000_000)})')
@@ -1567,7 +1570,7 @@ def browse_tests(ctx):
     open_menu(m); pick_word(m, 'Select'); m.settle()
     m.tap_at(280, 25); m.settle()
     picks = []
-    m.stub('lupick_open_move', lambda *a: picks.append('picker') or 0)
+    m.stub('lvlupick_open_destination', lambda *a: picks.append('picker') or 0)
     m.tap_at(160, 418); m.settle()
     before = len(m.timers)
     r = NE.s32(m.call(PSYMS['ne_export_begin'], a0=m.cstr('/mnt/mmc/Music'), count=20_000_000))
@@ -2436,4 +2439,287 @@ def login_tests(ctx):
            f'destroy clears the login state and frees bitmaps ({m.bitmaps})')
 
 
-SECTIONS = [browse_tests, login_tests]
+
+# --------------------------------------------------------------------------- Task 5: NetEase settings/quality/cache LVGL cards
+class LVSettingsMachine(LVNeMachine):
+    """The LVGL NetEase Settings / Audio Quality / Cache cards page."""
+
+    def __init__(self, **kw):
+        super().__init__(answers=route({}), **kw)
+
+    def open_settings(self, page=0):
+        self.calls = []
+        r = NE.s32(self.call(PSYMS['lvneset_open'], a0=page, count=BIG))
+        opened = list(self.calls)
+        self.settle()
+        return r, opened
+
+
+LVC_COUNT, LVC_ITEM, LVC_TITLE = 16, 20, 0
+LCI_TAIL, LCI_TITLE, LCI_VALUE, LCI_VAL = 1, 4, 12, 24
+
+
+def settings_model(m):
+    """The cards model (patch/lvpage.h lvc_model) of patch/lvneset.c (static state lvns)."""
+    p = PSYMS['lvns']
+    return {'title': u8read(m, m.word(p + LVC_TITLE)), 'count': m.word(p + LVC_COUNT),
+            'item': m.word(p + LVC_ITEM), 'rev': m.word(p + 32)}
+
+
+def settings_items(m):
+    p = PSYMS['lvns']
+    n, fn = m.word(p + LVC_COUNT), m.word(p + LVC_ITEM)
+    buf = m.alloc(64)
+    out = []
+    for i in range(n):
+        m.u.mem_write(buf, bytes(64))
+        m.call(fn, a0=i, a1=buf, count=2_000_000)
+        raw = bytes(m.u.mem_read(buf, 64))
+        s = lambda off: u8read(m, struct.unpack_from('<I', raw, off)[0]) if struct.unpack_from('<I', raw, off)[0] else ''
+        out.append({'kind': raw[0], 'tail': raw[LCI_TAIL], 'flags': struct.unpack_from('<H', raw, 2)[0],
+                    'title': s(LCI_TITLE), 'sub': s(8), 'value': s(LCI_VALUE), 'glyph': s(16),
+                    'val': NE.s32(struct.unpack_from('<I', raw, LCI_VAL)[0])})
+    return out
+
+
+def settings_text(m, label):
+    got = next((t for t in login_texts(m) if t['text'] == label), None)
+    assert got is not None, f'no painted text {label!r} in {[t["text"] for t in login_texts(m)]}'
+    return got
+
+
+def settings_note_lines(m):
+    return sorted([t for t in login_texts(m) if t['x'] == 24 and t['w'] == 272 and t['px'] == 15], key=lambda t: t['y'])
+
+
+def settings_note_text(m):
+    return ''.join(t['text'] for t in settings_note_lines(m))
+
+
+def settings_tap_text(m, label):
+    t = settings_text(m, label)
+    return m.tap_at(t['x'] + t['w'] // 2, t['y'] + t['h'] // 2)
+
+
+def settings_tap_row(m, i):
+    # lvc rows start below the 50 px navbar + 10 px top pad; row height 52.
+    return m.tap_at(160, 50 + 10 + i * 52 + 26)
+
+
+def settings_steps(m):
+    out = {}
+    for i, it in enumerate(settings_items(m)):
+        if it['tail'] == 4:
+            out[i] = it['val']
+    return out
+
+
+def settings_tests(ctx):
+    """LVGL NetEase Settings / Audio Quality / Cache cards (patch/lvneset.c, patch/lvne.c): rows, navigation,
+    values, checks, notes, cache usage/free refresh, Dark/Light/Tinted/Accent and long translations."""
+    expect = ctx.expect
+    import pod_i18n
+    P = pod_pages
+    norm = lambda s: ''.join(ch for ch in s if not ch.isspace())
+    raw_ui = os.path.join(WORK, 'rootfs/release/assets/default/raw/ui')
+    for a in ('m1plus_neset', 'm1plus_netquality', 'm1plus_necache', 'm1plus_lupick'):
+        expect(not os.path.exists(os.path.join(raw_ui, a + '.bin')), f'the legacy {a} AWTK asset is not built')
+    expect(all(k not in P.PAGE_ORDER for k in ('m1plus_neset', 'm1plus_netquality', 'm1plus_necache'))
+           and not any(hasattr(P, x) for x in ('NESET_PAGE', 'NEQUAL_PAGE', 'NECACHE_PAGE', 'NESET_PAGE_INDEX',
+                                               'NEQUAL_PAGE_INDEX', 'NECACHE_PAGE_INDEX'))
+           and not any(hasattr(P, x) for x in ('ACT_NEQUAL', 'ACT_NEQUALSET', 'ACT_NECACHE', 'ACT_NECACHESET')),
+           'the NetEase AWTK settings/quality/cache pages and their card-row actions are removed')
+
+    # No AWTK fallback when the LVGL window cannot open.
+    m = LVSettingsMachine()
+    m.windows['m1plus_lvgl'] = 0
+    r, opened = m.open_settings(0)
+    expect(r == -1 and not any(c[:2] in (('window_open', 'm1plus_neset'), ('window_open', 'm1plus_netquality'),
+                                         ('window_open', 'm1plus_necache')) for c in opened),
+           f'a failed LVGL open returns failure with no AWTK fallback ({opened[:4]})')
+
+    # Settings page: title, two value rows and the cache note.
+    m = LVSettingsMachine()
+    r, opened = m.open_settings(0)
+    expect(r == 0 and ('window_open', 'm1plus_lvgl') in opened
+           and not any(c[:2] in (('window_open', 'm1plus_neset'), ('window_open', 'm1plus_netquality'),
+                                 ('window_open', 'm1plus_necache')) for c in opened),
+           f'lvneset_open opens the LVGL cards page ({opened[:4]})')
+    mo = settings_model(m)
+    items = settings_items(m)
+    expect(mo['title'] == 'NetEase Settings' and mo['count'] == 3
+           and [it['title'] for it in items[:2]] == ['Audio Quality', 'Cache']
+           and [it['sub'] for it in items[:2]] == ['Lossless', 'While Playing']
+           and [it['value'] for it in items[:2]] == ['Lossless', 'While Playing']
+           and all(it['tail'] == 1 for it in items[:2])
+           and items[0]['glyph'] == 'pod_ci_sliders_vertical' and items[1]['glyph'] == 'pod_ci_hard_drive'
+           and items[2]['kind'] == 2 and items[2]['title'] == 'Caches played songs on the card, up to 8 GB.',
+           f'the NetEase Settings page has the two value rows and cache note ({items}, {mo})')
+    texts = [t['text'] for t in login_texts(m)]
+    expect(all(x in texts for x in ('NetEase Settings', 'Audio Quality', 'Lossless', 'Cache', 'While Playing')),
+           f'the settings page paints its title, labels and values ({texts})')
+    expect(any(f['radius'] == 12 and f['w'] == 300 for f in login_fills(m)),
+           'the rows use the shared grouped card surface')
+
+    # Audio Quality: six check rows, current check, tapping moves the check and saves the digit; Back pops.
+    settings_tap_text(m, 'Audio Quality'); m.settle()
+    expect(settings_model(m)['title'] == 'Audio Quality', f'tapping Audio Quality pushes its picker ({settings_model(m)})')
+    items = settings_items(m)
+    expect([it['title'] for it in items] == ['Standard', 'Higher', 'Very High', 'Lossless', 'Hi-Res', 'Master']
+           and all(it['tail'] == 4 for it in items)
+           and [it['val'] for it in items] == [0, 0, 0, 1, 0, 0],
+           f'the Audio Quality picker has six check rows with Lossless checked ({items})')
+    expect(all(x in [t['text'] for t in login_texts(m)] for x in ('Higher', 'Very High', 'Hi-Res', 'Master')),
+           'every quality label is painted')
+    settings_tap_row(m, 5); m.settle()
+    expect([it['val'] for it in settings_items(m)] == [0, 0, 0, 0, 0, 1]
+           and m.fs.get('/mnt/data/m1plus/netease-quality') == b'5\n'
+           and NE.s32(m.call(PSYMS['ne_quality_get'], count=1_000_000)) == 5,
+           f'tapping Master saves quality 5 and moves the check ({settings_items(m)}, {m.fs.get("/mnt/data/m1plus/netease-quality")})')
+    calls = m.tap_at(25, 25); m.settle()
+    expect('navigator_back' not in [c[0] for c in calls] and settings_model(m)['title'] == 'NetEase Settings'
+           and settings_items(m)[0]['value'] == 'Master',
+           f'Back from Audio Quality returns to Settings and refreshes its value ({settings_model(m)}, {settings_items(m)})')
+
+    # Direct quality page open (page 1) with a saved quality, Back closes the page.
+    mq = LVSettingsMachine(); mq.fs['/mnt/data/m1plus/netease-quality'] = b'2\n'
+    r, _ = mq.open_settings(1)
+    expect(r == 0 and settings_model(mq)['title'] == 'Audio Quality'
+           and [it['val'] for it in settings_items(mq)] == [0, 0, 1, 0, 0, 0],
+           f'lvneset_open(1) opens Audio Quality on the saved level ({settings_items(mq)})')
+    calls = mq.tap_at(25, 25); mq.settle()
+    expect('navigator_back' in [c[0] for c in calls], 'Back at the root of a direct quality page closes it')
+    mq.destroy()
+
+    # Cache page: two check rows, usage/free note, saving mode and checking the chosen row.
+    m.free_mb = 1536
+    NE._cache_file(m, '5001', 'flac', b'x')
+    NE._cache_index(m, [{'id': '5001', 'title': 'Song', 'size': 2 * 1024 * 1024, 'type': 'flac',
+                         'last': 1, 'saved': 1}], next_seq=2)
+    m.fs[NE.NE_CACHE_SET] = b'1\n'
+    settings_tap_text(m, 'Cache'); m.settle()
+    expect(settings_model(m)['title'] == 'NetEase Cache', f'tapping Cache pushes its picker ({settings_model(m)})')
+    items = settings_items(m)
+    expect([it['title'] for it in items[:2]] == ['While Playing', 'Off']
+           and [it['tail'] for it in items[:2]] == [4, 4]
+           and [it['val'] for it in items[:2]] == [1, 0]
+           and items[2]['title'] == '2 MB of 8 GB · 1.5 GB free',
+           f'the Cache picker checks While Playing and shows usage and free space ({items})')
+    expect(any('1.5 GB free' in t['text'] for t in login_texts(m)), 'the cache note paints usage and free space')
+    settings_tap_row(m, 1); m.settle()
+    expect(m.fs.get(NE.NE_CACHE_SET) == b'0\n'
+           and [it['val'] for it in settings_items(m)[:2]] == [0, 1]
+           and NE.s32(m.call(PSYMS['ne_cache_mode'], count=1_000_000)) == 0,
+           f'tapping Off saves cache mode 0 and moves the check ({settings_items(m)}, {m.fs.get(NE.NE_CACHE_SET)})')
+    settings_tap_row(m, 0); m.settle()
+    expect(m.fs.get(NE.NE_CACHE_SET) == b'1\n' and [it['val'] for it in settings_items(m)[:2]] == [1, 0]
+           and NE.s32(m.call(PSYMS['ne_cache_mode'], count=1_000_000)) == 1,
+           'tapping While Playing saves cache mode 1 and moves the check')
+
+    # Usage/free refresh: free space changes, storage failure, then recovery.
+    m.free_mb = 256
+    m.us += 600_000; m.tick(1); m.settle()
+    expect('256.0 MB free' in settings_note_text(m),
+           f'the Cache note refreshes free space and usage ({settings_note_text(m)!r})')
+    m.fail.add(('statfs', '/mnt/mmc'))
+    m.us += 600_000; m.tick(1); m.settle()
+    expect(norm('Storage unavailable') in norm(settings_note_text(m)),
+           f'the Cache note shows Storage unavailable when free space cannot be read ({settings_note_text(m)!r})')
+    m.fail.discard(('statfs', '/mnt/mmc'))
+    m.free_mb = 1024
+    m.us += 600_000; m.tick(1); m.settle()
+    expect('1.0 GB free' in settings_note_text(m),
+           f'the Cache note recovers when free space reads again ({settings_note_text(m)!r})')
+
+    calls = m.tap_at(25, 25); m.settle()
+    expect('navigator_back' not in [c[0] for c in calls] and settings_model(m)['title'] == 'NetEase Settings'
+           and settings_items(m)[1]['value'] == 'While Playing',
+           f'Back from Cache returns to Settings and refreshes its mode value ({settings_items(m)})')
+    calls = m.tap_at(25, 25); m.settle()
+    expect('navigator_back' in [c[0] for c in calls], f'Back at the Settings root closes the page ({calls[:4]})')
+
+    # Saved cache modes and the failed-save check (direct page 2 too).
+    for data, want, label in ((b'2\n', [1, 0], 'legacy Before Play'),
+                              (b'0\n', [0, 1], 'Off'),
+                              (b'1\n', [1, 0], 'While Playing'),
+                              (b'', [1, 0], 'missing'),
+                              (b'x', [1, 0], 'invalid')):
+        mm = LVSettingsMachine()
+        if data: mm.fs[NE.NE_CACHE_SET] = data
+        r, _ = mm.open_settings(2)
+        expect(r == 0 and settings_model(mm)['title'] == 'NetEase Cache'
+               and [it['val'] for it in settings_items(mm)[:2]] == want,
+               f'NetEase Cache saved {label!r} shows checks {want} ({settings_items(mm)[:2]})')
+        if not data:
+            expect(NE.NE_CACHE_SET not in mm.fs, 'opening the Cache picker does not create the setting file')
+        mm.destroy()
+    mm = LVSettingsMachine(); mm.fs[NE.NE_CACHE_SET] = b'1\n'
+    assert mm.open_settings(2)[0] == 0
+    mm.fail.add(('write', NE.NE_CACHE_SET + '.tmp'))
+    settings_tap_row(mm, 1); mm.settle()
+    expect(mm.fs.get(NE.NE_CACHE_SET) == b'1\n' and NE.NE_CACHE_SET + '.tmp' not in mm.fs
+           and [it['val'] for it in settings_items(mm)[:2]] == [1, 0]
+           and NE.s32(mm.call(PSYMS['ne_cache_mode'], count=1_000_000)) == 1,
+           'a failed cache-mode save keeps the old file and check')
+    mm.destroy()
+
+    # Shared palette in Dark, Light, Tinted and Accent; no NetEase-local colours.
+    def themed(**kw):
+        mm = LVSettingsMachine(**kw)
+        assert mm.open_settings(0)[0] == 0
+        return mm
+
+    md, ml, mt, ma = themed(), themed(light=True), themed(tinted=True), themed(accent=4)
+    for mm, light, label in ((md, False, 'Dark'), (ml, True, 'Light'), (mt, False, 'Tinted'), (ma, False, 'Accent')):
+        pal, fills, texts = login_pal(mm), login_fills(mm), login_texts(mm)
+        canvas = next((f for f in fills if f['x'] == 0 and f['y'] == 0 and f['w'] == 320 and f['h'] == 450), None)
+        notes = [t for t in texts if t['x'] == 24 and t['w'] == 272 and t['px'] == 15]
+        title = next((t for t in texts if t['text'] == 'Audio Quality'), None)
+        value = next((t for t in texts if t['text'] in ('Lossless', 'While Playing')), None)
+        card = next((f for f in fills if f['radius'] == 12 and f['w'] == 300 and f['h'] >= 52), None)
+        expect(canvas is not None and canvas['colour'] == (pal['surface'] if light else pal['bg'])
+               and notes and all(n['colour'] == pal['text2'] for n in notes)
+               and title is not None and title['colour'] == pal['text']
+               and value is not None and value['colour'] == pal['text2']
+               and card is not None and card['colour'] == (pal['bg'] if light else pal['surface']),
+               f'{label}: canvas, card, row title/value and note use the shared lvu_pal ({canvas}, {card}, {title}, {value}, {notes}, {pal})')
+    p_dark, p_light, p_tint, p_acc = (login_pal(x) for x in (md, ml, mt, ma))
+    expect(p_dark != p_light and p_dark['text'] != p_light['text'] and p_dark['surface'] != p_light['surface']
+           and p_tint != p_dark and p_acc != p_dark,
+           f'Dark, Light, Tinted and Accent use the shared palettes ({p_dark}, {p_light}, {p_tint}, {p_acc})')
+    for mm in (md, ml, mt, ma):
+        mm.destroy()
+
+    # Long translations: settings rows/notes wrap/fit in every language; quality/cache row labels fit.
+    for loc in pod_i18n.LOCALES:
+        mm = LVSettingsMachine(); mm.set_language(loc)
+        expect(mm.open_settings(0)[0] == 0, f'{loc}: settings page opens')
+        tr = lambda key: pod_i18n.TEXT[key][loc]
+        texts = login_texts(mm)
+        lines = settings_note_lines(mm)
+        joined = ''.join(t['text'] for t in lines)
+        expect(tr('NetEase Settings') in [t['text'] for t in texts]
+               and tr('Audio Quality') in [t['text'] for t in texts] and tr('Cache') in [t['text'] for t in texts]
+               and tr('Lossless') in [t['text'] for t in texts] and tr('While Playing') in [t['text'] for t in texts],
+               f'{loc}: the settings title, row labels and values are painted ({[t["text"] for t in texts]})')
+        expect(lines and norm(joined) == norm(tr('Caches played songs on the card, up to 8 GB.'))
+               and all(mm.call(PSYMS['lvu_text_w'], a0=mm.cstr(t['text']), a1=15, count=2_000_000) <= 272 for t in lines),
+               f'{loc}: the cache note wraps completely without clipping ({lines})')
+        mm.destroy()
+    for loc in ('ru_RU', 'ge_DE', 'fr_FR'):
+        mm = LVSettingsMachine(); mm.set_language(loc)
+        assert mm.open_settings(1)[0] == 0
+        tr = lambda key: pod_i18n.TEXT[key][loc]
+        for label in ('Standard', 'Higher', 'Very High', 'Lossless', 'Hi-Res', 'Master'):
+            want = 'Hi-Res' if label == 'Hi-Res' else tr(label)
+            rec = next((t for t in login_texts(mm) if t['text'] == want), None)
+            expect(rec is not None and rec['text'] == want
+                   and mm.call(PSYMS['lvu_text_w'], a0=mm.cstr(want), a1=21, count=2_000_000) <= rec['w'],
+                   f'{loc}: quality label {want!r} fits its row ({rec})')
+        mm.destroy()
+
+    m.destroy()
+    expect(not m.bitmaps, f'destroy frees the page bitmaps ({m.bitmaps})')
+
+
+SECTIONS = [browse_tests, login_tests, settings_tests]

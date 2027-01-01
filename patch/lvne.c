@@ -26,7 +26,7 @@
 #include "rowmenu.h"
 #include "selmode.h"
 #include "keyboard.h"
-#include "lupick.h"
+#include "lvneset.h"
 #include "lvlists.h"
 #include "lvne.h"
 
@@ -1015,7 +1015,7 @@ static int np_on_sel_move(void *ctx, void *e) {
         pod_toast(TR("Try Again"));
         return RET_OK;
     }
-    if (lupick_open_move() != 0) {
+    if (ne_export_move_open("/mnt/mmc") != 0) {
         ne_export_disarm();
         pod_toast(TR("Try Again"));
     }
@@ -1308,14 +1308,7 @@ static void np_cache_stats_refresh(void) {
     unsigned kb = 0;
     np.cache_stats_ok = m1_free_kb("/mnt/mmc", &kb);
     np.cache_free_kb = np.cache_stats_ok ? (int)(kb > 0x7fffffffu ? 0x7fffffffu : kb) : 0;
-    char used[32], freeb[32];
-    unsigned long long mb = (np.cache_used + 1048575ull) >> 20;
-    snprintf(used, sizeof used, "%u MB", (unsigned)(mb > 0xffffffffull ? 0xffffffffu : mb));
-    if (np.cache_stats_ok)
-        np_bytes_text((unsigned long long)kb << 10, freeb, sizeof freeb);
-    else
-        snprintf(freeb, sizeof freeb, "%s", TR("Storage unavailable"));
-    snprintf(np.cache_line, sizeof np.cache_line, TR("%s of 8 GB · %s free"), used, freeb);
+    ne_cache_usage_line(np.cache_line, sizeof np.cache_line);
 }
 
 static void np_cache_count_sub(char *out, unsigned cap, int albums, int songs, int with_albums) {
@@ -3325,7 +3318,7 @@ static void np_on_popup(int row, int act) {
     else if (act == 1)
         np_explicit_refresh();
     else if (act == 2)
-        pod_open_neset();
+        lvneset_open(0);
     else if (act == 3)
         np_clear_cached();
     else if (act == 4)

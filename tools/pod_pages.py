@@ -229,10 +229,6 @@ ACT_LUAUTO = 195      # switch row (Update Library): Auto Update, stock's switch
 ACT_PDLABELS = 209    # switch row (Settings > Appearance): Control Labels, on by default; off hides the Control Center tile captions (patch/pulldown.c pd_labels_toggle, /mnt/data/m1plus/pulldown-labels)
 ACT_TINT = 232        # switch row (Settings > Appearance): Tinted, off by default; washes Dark and Light surfaces with the chosen Accent (patch/palette.c pal_tint_toggle, /mnt/data/m1plus/appearance-tinted)
 ACT_NEMUSIC = 235      # link row (main menu / Extras): opens the LVGL NetEase Cloud Music page (patch/lvne.c)
-ACT_NEQUAL = 236       # value row (NetEase Settings): audio quality level name; opens its picker page (patch/nequal.c ne_quality_get)
-ACT_NEQUALSET = 237    # picker row (Audio Quality): choose one of the six NetEase levels (arg 0..5; patch/nequal.c ne_quality_set)
-ACT_NECACHE = 238      # value row (NetEase Settings): cache mode (While Playing, Off); opens its picker page (patch/neaudio.c ne_cache_mode)
-ACT_NECACHESET = 239   # picker row (NetEase Cache): choose Off (0) or While Playing (1) (patch/neaudio.c ne_cache_set)
 _ACTS = [v for k, v in globals().items() if k.startswith('ACT_')]
 assert len(set(_ACTS)) == len(_ACTS), 'two ACT_* share an id (patch/m1plus.c mirrors them)'
 SWITCH_ACTIONS = (ACT_ASPLIT, ACT_GSPLIT) + ASSEP_ACTIONS + GSSEP_ACTIONS + (ACT_STANDBY, ACT_STARTUP, ACT_LANDSCAPE, ACT_KB_EN, ACT_KB_FR, ACT_KB_ZH, ACT_PCSEARCH, ACT_PCDEL, ACT_BATTPCT, ACT_PEQ_SWITCH, ACT_AZRAIL, ACT_AZHEAD, ACT_LOCKON, ACT_LOCKTIME, ACT_VOLKEYS, ACT_LEDFOLLOW, ACT_SCROBBLE, ACT_LBAUTO, ACT_GAPLESS, ACT_FOLDERSKIP, ACT_DIGITAL, ACT_FOLDERCOVER, ACT_BOOTMEM, ACT_MONO, ACT_BATTHIST, ACT_NPSHRINK, ACT_NPBAR, ACT_NPAWAKE)
@@ -251,12 +247,6 @@ CHECK_ACTIONS += (ACT_DTZONESET, ACT_DTSET)
 ACTION_ACTIONS += (ACT_DTAPPLY,)
 ACTION_ACTIONS += (ACT_CRRUN,)
 VALUE_INIT.update({ACT_DTZONE: 'GMT+8 Shanghai', ACT_DTDATE: '', ACT_DTTIME: '', ACT_DTFIELD: '2026'})   # (the payload writes the date and the time)
-VALUE_ACTIONS += (ACT_NEQUAL,)
-CHECK_ACTIONS += (ACT_NEQUALSET,)
-VALUE_INIT[ACT_NEQUAL] = 'Lossless'
-VALUE_ACTIONS += (ACT_NECACHE,)
-CHECK_ACTIONS += (ACT_NECACHESET,)
-VALUE_INIT[ACT_NECACHE] = 'While Playing'
 # The stock pages ACT_STOCK opens: (the name navigator_to takes = ui/<name>.bin, the value the row shows at the right: the payload reads the stock state, patch/m1plus.c VK_*, or None).
 # Each is a plain navigator_to(name) with no context in stock (docs/modules/settings.md "Stock pages"): the Settings list's rows, the Wi-Fi hub's two; Back returns to our page.
 # (The EQ row is ACT_PEQ: our Equalizer page, docs/modules/peq.md; stock's playset/equalizer_page is retired: its one caller opens the 10-Band editor, tools/pod.py EQ_ROW.)
@@ -555,7 +545,6 @@ PAGE_ORDER = [   # every page, in the order of its number: this table alone deci
     'm1plus_psoutput',
     'm1plus_volume',
     'm1plus_libupdate',
-    'm1plus_lupick',
     'm1plus_genresplit',
     'm1plus_cardrun',
     'm1plus_cardlog',
@@ -570,9 +559,6 @@ PAGE_ORDER = [   # every page, in the order of its number: this table alone deci
     'm1plus_lsrank',
     'm1plus_sections',
     'm1plus_lvgl',
-    'm1plus_netquality',
-    'm1plus_necache',
-    'm1plus_neset',
 ]
 _PAGE_NUMBER = {k: i for i, k in enumerate(PAGE_ORDER)}
 assert len(_PAGE_NUMBER) == len(PAGE_ORDER), 'PAGE_ORDER lists a page key twice: ' + ', '.join(sorted({k for k in PAGE_ORDER if PAGE_ORDER.count(k) > 1}))
@@ -676,7 +662,6 @@ LF_PAGE_INDEX = page_index('m1plus_lastfm')   # Settings > Library > Scrobbling 
 SCROBBLING_PAGE_INDEX = page_index('m1plus_scrobbling')   # Settings > Library > Scrobbling
 ASPLIT_PAGE_INDEX = page_index('m1plus_artistsplit')   # Settings > Library > Split Artists
 GSPLIT_PAGE_INDEX = page_index('m1plus_genresplit')   # Settings > Library > Split Genres (the last in PAGE_ORDER: no other page's number moved)
-NECACHE_PAGE_INDEX = page_index('m1plus_necache')   # Settings > Library > NetEase Cache mode picker
 PLAYSET_PAGE_INDEX = page_index('m1plus_playset')   # Settings > Playback Settings (the hub), then its Play Mode, Resume and Continue Playing pickers and the two sub-pages below
 PSVOLUME_PAGE_INDEX = page_index('m1plus_psvolume')   # Playback Settings > Volume & Sound (the last two in PAGE_ORDER: no other page's number moved), with the Gain, ReplayGain and Crossfeed pickers and the three loudness pages
 VOLUME_PAGE_INDEX = page_index('m1plus_volume')   # the status bar's Volume page (patch/volume.c, docs/modules/volume.md; last in PAGE_ORDER: no other page's number moved)
@@ -1748,8 +1733,6 @@ LIBUPDATE_PAGE = Page('m1plus_libupdate', 'm1plus_libupdate_page', 'Update Libra
     Row('Update Now', ACT_LUNOW), Row('Choose Folders', ACT_LUFOLDERS), Note(LU_NOTE1, lines=2),
     Row('Auto Update', ACT_LUAUTO), Note(LU_NOTE2, lines=2),
 ])
-# Update Library > Choose Folders (patch/lvedit.c, docs/modules/libupdate.md "The folder picker"): our picker in place of stock's systemset/specfolder_page; no rows (the payload paints them)
-LUPICK_PAGE = Page('m1plus_lupick', 'm1plus_lupick_page', 'Choose Folders', kind='lupick')
 # Settings > Developer > Tools > Card Script (patch/cardrun.c, docs/modules/cardrun.md "Developer page"): the card script runner by hand, and its log (a Release Notes page, patch/relnotes.c cardlog_open). The rows have no glyphs.
 CR_NOTE = "Put m1plus-run.sh in the card's root folder. It runs as root; View Log shows its output."
 CARDRUN_PAGE = Page('m1plus_cardrun', 'm1plus_cardrun_page', 'Card Script', layout=[
@@ -1760,20 +1743,6 @@ CARDRUN_PAGE = Page('m1plus_cardrun', 'm1plus_cardrun_page', 'Card Script', layo
 CARDLOG_PAGE = Page('m1plus_cardlog', 'm1plus_cardlog_page', 'Card Script Log', kind='relnotes')
 CARDSRC_PAGE = Page('m1plus_cardsrc', 'm1plus_cardsrc_page', 'm1plus-run.sh', kind='relnotes')
 NOGLYPH_ACTIONS = (ACT_LUNOW, ACT_LUFOLDERS, ACT_LUAUTO, ACT_CRRUN, ACT_CRLOG, ACT_CRSRC, ACT_XFADEAUTO, ACT_XFADESET, ACT_COVNAME, ACT_KB_EN, ACT_KB_FR, ACT_KB_ZH)   # rows with no glyph: Update Library, Card Script, Crossfade's switches, Keyboards (tools/pod_ui.py cards_row)
-
-# NetEase Cloud Music (docs/modules/netease.md): the LVGL Sign In page and the standard cards quality picker.
-NETEASE_QUALITY_LEVELS = ('standard', 'higher', 'exhigh', 'lossless', 'hires', 'jymaster')
-NETEASE_QUALITY_LABELS = ('Standard', 'Higher', 'Very High', 'Lossless', 'Hi-Res', 'Master')
-NEQUAL_PAGE = Page('m1plus_netquality', 'm1plus_netquality_page', 'Audio Quality', layout=[Row(n, ACT_NEQUALSET, i) for i, n in enumerate(NETEASE_QUALITY_LABELS)])
-NETEASE_CACHE_MODE_LABELS = ('While Playing', 'Off')
-NECACHE_PAGE = Page('m1plus_necache', 'm1plus_necache_page', 'NetEase Cache',
-                    layout=[Row('While Playing', ACT_NECACHESET, 1), Row('Off', ACT_NECACHESET, 0),
-                            Note('Cache usage', lines=2)])
-NEQUAL_PAGE_INDEX = page_index('m1plus_netquality')
-NESET_PAGE = Page('m1plus_neset', 'm1plus_neset_page', 'NetEase Settings',
-                  layout=[Row('Audio Quality', ACT_NEQUAL, NEQUAL_PAGE_INDEX), Row('Cache', ACT_NECACHE, NECACHE_PAGE_INDEX),
-                          Note('Caches played songs on the card, up to 8 GB.', lines=2)])
-NESET_PAGE_INDEX = page_index('m1plus_neset')
 
 # PAGES[0] is the entry page. The order is PAGE_ORDER's; a key with no page, or a page missing from PAGE_ORDER, stops the import.
 _missing = [k for k in PAGE_ORDER if k not in _REGISTRY]

@@ -248,7 +248,6 @@ int tidal_genres_parse(const char *path); /* payload hook 50: the Tidal Genres t
 int ne_start_playqueue(
     int idx); /* payload hook 51: stock start_playqueue (patch/neplay.c): a stale NetEase row defers its jump, else stock's trampoline */
 int nemusic_open(void); /* patch/lvne.c: the LVGL NetEase Cloud Music browse page */
-int ne_cards_open(int kind); /* patch/necompat.c: AWTK NetEase Settings (0), Quality (1) / Cache (2) pickers */
 int nemusic_active(void);
 
 /* patch/qsave.c */

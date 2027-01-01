@@ -5,19 +5,16 @@ import re
 import struct
 import urllib.parse
 from harness import *   # noqa: F401,F403  (test/patch.py initialises the harness before loading a module)
-import awtk_ui
 import pod
 
 
 def registry_tests(ctx):
-    """Pages, actions, menu item, quality picker and persistence."""
+    """Pages, menu item, quality and persistence."""
     expect = ctx.expect
     P = pod_pages
-    expect((getattr(P, 'ACT_NEMUSIC', None), getattr(P, 'ACT_NEQUAL', None), getattr(P, 'ACT_NEQUALSET', None)) == (235, 236, 237)
-           and (P.ACT_NECACHE, P.ACT_NECACHESET) == (238, 239),
-           'NetEase actions are the next five free ids')
-    expect(P.ACT_NEQUAL in P.VALUE_ACTIONS and P.ACT_NEQUALSET in P.CHECK_ACTIONS and P.VALUE_INIT.get(P.ACT_NEQUAL) == 'Lossless',
-           'quality row is a value row and its picker rows are checks')
+    expect(getattr(P, 'ACT_NEMUSIC', None) == 235
+           and not any(hasattr(P, x) for x in ('ACT_NEQUAL', 'ACT_NEQUALSET', 'ACT_NECACHE', 'ACT_NECACHESET')),
+           'NetEase keeps its menu action; the removed AWTK settings card actions are gone')
     expect(P.ITEMS[-1].label == 'NetEase Cloud Music' and P.ITEMS[-1].action == P.ACT_NEMUSIC and len(P.ITEMS) == 26,
            'the 26th menu item is NetEase Cloud Music')
     expect(P.ITEM_IDS[-1] == 'NetEase Cloud Music' and P.ID_CHARS == '012345678abcdefghijklmnopq' and len(P.ID_CHARS) == len(P.ITEMS)
@@ -28,30 +25,13 @@ def registry_tests(ctx):
            'the menu model reads and writes the 26th item and still rejects unknown characters')
     expect(('Streaming', ('Subsonic', 'Tidal', 'NetEase Cloud Music')) in P.EXTRAS_GROUPS,
            'NetEase Cloud Music is listed in the Streaming group of Extras')
-    expect(P.PAGE_ORDER[-4:] == ['m1plus_lvgl', 'm1plus_netquality', 'm1plus_necache', 'm1plus_neset']
-           and P.PAGES[P.NEQUAL_PAGE_INDEX] is P.NEQUAL_PAGE and P.PAGES[P.NECACHE_PAGE_INDEX] is P.NECACHE_PAGE
-           and P.PAGES[P.NESET_PAGE_INDEX] is P.NESET_PAGE and not hasattr(P, 'NEMUSIC_PAGE')
-           and not hasattr(P, 'NELOGIN_PAGE') and 'm1plus_nelogin' not in P.PAGE_ORDER,
-           'the LVGL page precedes the three remaining NetEase AWTK/cards pages; browse and Sign In are LVGL')
-    expect((P.NEQUAL_PAGE.kind, P.NECACHE_PAGE.kind, P.NESET_PAGE.kind) == ('cards', 'cards', 'cards')
-           and P.NESET_PAGE.title == 'NetEase Settings'
-           and [r.label for r in P.NESET_PAGE.rows] == ['Audio Quality', 'Cache']
-           and [(r.action, r.arg) for r in P.NESET_PAGE.rows] == [(P.ACT_NEQUAL, P.NEQUAL_PAGE_INDEX), (P.ACT_NECACHE, P.NECACHE_PAGE_INDEX)]
-           and [P.row_kind(r) for r in P.NESET_PAGE.rows] == ['value', 'value']
-           and [n.text for n in P.NESET_PAGE.layout if isinstance(n, P.Note)] == ['Caches played songs on the card, up to 8 GB.']
-           and [r.label for r in P.NEQUAL_PAGE.rows] == ['Standard', 'Higher', 'Very High', 'Lossless', 'Hi-Res', 'Master']
-           and [P.row_kind(r) for r in P.NEQUAL_PAGE.rows] == ['check'] * 6
-           and [r.label for r in P.NECACHE_PAGE.rows] == ['While Playing', 'Off']
-           and [P.row_kind(r) for r in P.NECACHE_PAGE.rows] == ['check'] * 2,
-           'NetEase Settings is a cards page with Audio Quality and Cache value rows; the two pickers are standard cards checks')
+    expect(all(k not in P.PAGE_ORDER for k in ('m1plus_nemusic', 'm1plus_nelogin', 'm1plus_netquality', 'm1plus_necache',
+                                               'm1plus_neset', 'm1plus_lupick'))
+           and not any(hasattr(P, x) for x in ('NEMUSIC_PAGE', 'NELOGIN_PAGE', 'NEQUAL_PAGE', 'NECACHE_PAGE', 'NESET_PAGE', 'LUPICK_PAGE')),
+           'browse, Sign In, NetEase Settings/pickers and the AWTK folder picker are LVGL, not AWTK pages')
     raw = os.path.join(WORK, 'rootfs/release/assets/default/raw/ui')
-    for page in (P.NEQUAL_PAGE, P.NESET_PAGE):
-        path = os.path.join(raw, page.key + '.bin')
-        expect(os.path.exists(path), f'{page.key} asset is built')
-        if os.path.exists(path):
-            tree = awtk_ui.parse(open(path, 'rb').read())
-            expect(tree.name == page.name and tree.find('label_title') is not None, f'{page.key}: window name and navbar title')
-    expect(not os.path.exists(os.path.join(raw, 'm1plus_nelogin.bin')), 'the legacy m1plus_nelogin AWTK asset is not built')
+    for name in ('m1plus_nemusic', 'm1plus_nelogin', 'm1plus_neset', 'm1plus_netquality', 'm1plus_necache', 'm1plus_lupick'):
+        expect(not os.path.exists(os.path.join(raw, name + '.bin')), f'the legacy {name} AWTK asset is not built')
     expect('netease-quality' in P.SETTING_FILES and 'netease-cache' in P.SETTING_FILES and P.INFO_SFOLD == P.INFO_SF + 85 and P.INFO_DUR == P.INFO_SFOLD + 1,
            'the quality and cache setting files are listed and the Settings Files rows still fit')
 
@@ -4632,7 +4612,6 @@ def _call5(m, fn, a0, a1, a2, a3, a4):
 def cache_tests(ctx):
     """NetEase offline audio cache: mode setting, paths, index, rows, eviction, adoption and Cached Songs page."""
     expect = ctx.expect
-    P = pod_pages
 
     # saved mode and labels
     m = _ne_cache_m()
@@ -5110,66 +5089,17 @@ def cache_tests(ctx):
                and NE_AUDIO_INDEX not in mm.fs,
                f'Background {label}: the unfinished stream cancels, clears its files and is not indexed ({[k for k in mm.fs if "1110" in k]}, cdn {state})')
 
-    # settings picker asset, two-way picker behaviour and setting file
-    raw_ui = os.path.join(WORK, 'rootfs/release/assets/default/raw/ui')
-    tree = awtk_ui.parse(open(os.path.join(raw_ui, 'm1plus_necache.bin'), 'rb').read())
-    expect(tree.name == 'm1plus_necache_page' and tree.find('pod_row0') is not None and tree.find('pod_row1') is not None
-           and tree.find('pod_check0') is not None and tree.find('pod_check1') is not None and tree.find('pod_check2') is None,
-           'the NetEase Cache picker asset has two check rows')
-    def open_pick(saved=None):
-        mm = Machine()
-        mm.widgets = {n: 0x30000000 + 0x100 * i for i, n in enumerate(
-            ['btn_return', 'btn_backtoplayer'] + [f'pod_row{i}' for i in range(2)] + [f'pod_check{i}' for i in range(2)])}
-        if saved is not None: mm.fs[NE_CACHE_SET] = saved
-        row = mm.alloc(12)
-        mm.setword(row, mm.cstr('pod_row16')); mm.setword(row + 4, P.ACT_NECACHE); mm.setword(row + 8, P.NECACHE_PAGE_INDEX)
-        mm.call(PSYMS['on_row'], a0=row, count=6_000_000)
-        return mm
-    def checks(mm):
-        out = []
-        for i in range(2):
-            v = [c[2] for c in mm.calls if c[0] == 'widget_set_visible' and c[1] == mm.widgets[f'pod_check{i}']]
-            out.append(v[-1] if v else None)
-        return out
-    def open_neset_row(action, arg, label):
-        mm = Machine()
-        mm.widgets = {n: 0x30000000 + 0x100 * i for i, n in enumerate(
-            ['btn_return', 'btn_backtoplayer', 'pod_row0', 'pod_row1', 'pod_label0', 'pod_label1', 'pod_value0', 'pod_value1'])}
-        row = mm.alloc(12)
-        mm.setword(row, mm.cstr(label)); mm.setword(row + 4, action); mm.setword(row + 8, arg)
-        mm.call(PSYMS['on_row'], a0=row, count=6_000_000)
-        return mm
-    def shown_value(mm, i):
-        v = [c[2] for c in mm.calls if c[0] == 'widget_set_text_utf8' and c[1] == mm.widgets[f'pod_value{i}']]
-        return v[-1] if v else None
-    msq, msc = open_neset_row(P.ACT_NEQUAL, P.NEQUAL_PAGE_INDEX, 'pod_row0'), open_neset_row(P.ACT_NECACHE, P.NECACHE_PAGE_INDEX, 'pod_row1')
-    expect(('window_open', P.NEQUAL_PAGE.key) in msq.calls and ('window_open', P.NECACHE_PAGE.key) in msc.calls,
-           'the NetEase Settings Audio Quality and Cache rows open their pickers')
-    mns = Machine()
-    mns.widgets = {n: 0x30000000 + 0x100 * i for i, n in enumerate(
-        ['btn_return', 'btn_backtoplayer', 'pod_row0', 'pod_row1', 'pod_label0', 'pod_label1', 'pod_value0', 'pod_value1'])}
-    mns.call(PSYMS['pod_open_neset'], count=6_000_000)
-    expect(('window_open', P.NESET_PAGE.key) in mns.calls and shown_value(mns, 0) == 'Lossless' and shown_value(mns, 1) == 'While Playing',
-           'the NetEase Settings page shows the saved Audio Quality and Cache values')
-    mp = open_pick()
-    expect(('window_open', P.NECACHE_PAGE.key) in mp.calls and checks(mp) == [1, 0] and NE_CACHE_SET not in mp.fs,
-           'the NetEase Cache picker opens on While Playing without saving')
-    for data, want in ((b'2\n', [1, 0]), (b'0\n', [0, 1]), (b'1\n', [1, 0]), (b'', [1, 0]), (b'x', [1, 0])):
-        expect(checks(open_pick(data)) == want, f'NetEase Cache saved {data!r}: checks {want}')
-    mp = open_pick()
-    mp.click('pod_row1')
-    expect(mp.fs.get(NE_CACHE_SET) == b'0\n' and ('rename', NE_CACHE_SET + '.tmp', NE_CACHE_SET) in mp.calls
-           and ('fsync', '/mnt/data/m1plus') in mp.calls and checks(mp) == [0, 1]
-           and s32(mp.call(PSYMS['ne_cache_mode'], count=1_000_000)) == 0,
-           'tapping Off saves "0" atomically and moves the check')
-    mp.click('pod_row0')
-    expect(mp.fs.get(NE_CACHE_SET) == b'1\n' and checks(mp) == [1, 0] and s32(mp.call(PSYMS['ne_cache_mode'], count=1_000_000)) == 1,
-           'tapping While Playing saves "1" and moves the check')
-    mp = open_pick(b'1\n'); mp.fail.add(('write', NE_CACHE_SET + '.tmp')); mp.calls = []
-    mp.click('pod_row1')
-    expect(mp.fs.get(NE_CACHE_SET) == b'1\n' and NE_CACHE_SET + '.tmp' not in mp.fs
-           and not [c for c in mp.calls if c[0] == 'widget_set_visible' and c[1] in {mp.widgets[f'pod_check{i}'] for i in range(2)}],
-           'a failed mode save keeps the old file and check')
+    # cache usage/free helper and its formatting
+    m = _ne_cache_m(); m.free_mb = 1536
+    _cache_file(m, '5101', 'flac', b'x')
+    _cache_index(m, [{'id': '5101', 'title': 'Usage', 'size': 2 * 1024 * 1024, 'type': 'flac', 'last': 1, 'saved': 1}], next_seq=2)
+    buf = m.alloc(160)
+    m.call(PSYMS['ne_cache_usage_line'], a0=buf, a1=160, count=10_000_000)
+    expect(undo(m.read_cstr(buf)) == '2 MB of 8 GB · 1.5 GB free',
+           f'the cache usage line shows rounded MB used and free space ({m.read_cstr(buf)!r})')
+    m.fail.add(('statfs', '/mnt/mmc'))
+    m.call(PSYMS['ne_cache_usage_line'], a0=buf, a1=160, count=10_000_000)
+    expect('Storage unavailable' in m.read_cstr(buf), f'unreadable storage shows Storage unavailable ({m.read_cstr(buf)!r})')
 
     # Task 2: a successful audio save requests one 500 px cover in ne-cache-art
     m = _ne_cache_m([{'rc': 0, 'code': 200, 'body': b'\xff\xd8\xff\xe0' + b'j' * 40, 'ctype': 'image/jpeg'}])

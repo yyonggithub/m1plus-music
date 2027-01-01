@@ -15,6 +15,7 @@
 #include "netag.h"
 #include "netfile.h"
 #include "neexport.h"
+#include "lvedit.h"
 
 #define XE_MAX 2048
 #define XE_TICK_MS 50u
@@ -449,6 +450,8 @@ int ne_export_begin(const char *target) {
     }
     return 1;
 }
+
+int ne_export_move_open(const char *start) { return lvlupick_open_destination(ne_export_begin, start); }
 
 int ne_export_active(void) { return xe.active; }
 
