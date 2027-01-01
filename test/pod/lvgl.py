@@ -4772,6 +4772,11 @@ def shared_model_tests(ctx):
             x = 16 + 36 + 72 * i
             info = [a for a in tap_ask(m, recs, x, 120, SEG_ACT)]
             expect(info == [(SEG_ACT, i)], f'light={light}: tapping segment {i} asks LVL_SEG {i} ({info})')
+        sx = 16 + 36 + 144   # slot 2
+        expect(tap_ask(m, recs, sx, 99, SEG_ACT) == [(SEG_ACT, 2)] and tap_ask(m, recs, sx, 141, SEG_ACT) == [(SEG_ACT, 2)],
+               f'light={light}: the segmented rail takes a 44 px tall hit band (99..141)')
+        expect(not tap_ask(m, recs, sx, 97, SEG_ACT) and not tap_ask(m, recs, sx, 143, SEG_ACT),
+               f'light={light}: taps just outside the 44 px segmented hit band do nothing')
         m.destroy()
     expect(glass_lum[True] > 600 and glass_lum[False] < 300,
            f'the rail glass follows Light and Dark roles ({glass_lum})')
@@ -4802,29 +4807,31 @@ def shared_model_tests(ctx):
         rows = [
             [('All', 1, 0), ('Chinese', 2, 0), ('Western', 3, 1), ('Japanese', 4, 0), ('Korean', 5, 0), ('Other', 6, 0)],
             [('All', 7, 0), ('Male', 8, 0), ('Female', 9, 0), ('Group', 10, 1)],
+            [('A', 11, 0), ('B', 12, 1)],
         ]
         m.setword(cp + M_FILTERS, filter_rows(m, rows))
         m.setword(cp + M_FILTER_COUNT, len(rows))
         m.setword(cp + M_ITEM, mips_item_stub(m, 'Row', 'Sub'))
         m.call(PSYMS['lvl_changed'], a0=0, count=BIG)
         recs.clear(); m.tick(2)
-        expect(rails(recs) == {(16, 109, 241), (16, 153, 259), (16, 197, 278)},
-               f'light={light}: wrapped filter rows draw three hugging glass rails ({rails(recs)})')
-        expect(pills(recs) == {(166, 109, 87), (221, 197, 69)},
+        expect(rails(recs) == {(16, 109, 241), (16, 153, 259), (16, 197, 278), (16, 241, 100)},
+               f'light={light}: wrapped filter rows draw four hugging glass rails ({rails(recs)})')
+        expect(pills(recs) == {(166, 109, 87), (221, 197, 69), (68, 241, 44)},
                f'light={light}: selected filter chips get the raised pill ({pills(recs)})')
         expect(words(recs) == {
             ('All', 20, 109, 51, False), ('Chinese', 75, 109, 87, False), ('Western', 166, 109, 87, True),
             ('Japanese', 20, 153, 96, False), ('Korean', 120, 153, 78, False), ('Other', 202, 153, 69, False),
             ('All', 20, 197, 51, False), ('Male', 75, 197, 60, False), ('Female', 139, 197, 78, False), ('Group', 221, 197, 69, True),
+            ('A', 20, 241, 44, False), ('B', 68, 241, 44, True),
         }, f'light={light}: every wrapped chip sits in its rail line ({words(recs)})')
         drawn = {(r[6], r[5][2]) for r in text_recs(recs)}
         expect(all((t, 16) in drawn for row in rows for t, _, _ in row),
                f'light={light}: every filter label is drawn at 16 px ({drawn})')
         want_pill = px_rgb(0xE5, 0xE5, 0xEA) if light else px_rgb(0x3C, 0x3C, 0x40)
-        expect(m.px(169, 124) == want_pill and m.px(224, 212) == want_pill,
-               f'light={light}: filter pills follow the shared palette ({m.px(169, 124):#x}, {m.px(224, 212):#x})')
+        expect(m.px(169, 124) == want_pill and m.px(224, 212) == want_pill and m.px(71, 256) == want_pill,
+               f'light={light}: filter pills follow the shared palette ({m.px(169, 124):#x}, {m.px(224, 212):#x}, {m.px(71, 256):#x})')
         row_title = [r for r in text_recs(recs) if r[6] == 'Row' and r[5][2] == 20 and r[3] == 74]
-        expect(row_title and row_title[0][4] == 243,
+        expect(row_title and row_title[0][4] == 287,
                f'light={light}: filter rows push the list down ({row_title[:1] and row_title[0][4]})')
         expect(tap_ask(m, recs, 209, 124, FILTER_ACT) == [(FILTER_ACT, 3)], f'light={light}: Western asks its chip id 3')
         expect(tap_ask(m, recs, 209, 103, FILTER_ACT) == [(FILTER_ACT, 3)], f'light={light}: the 44 px row works above the 30 px rail')
@@ -4832,6 +4839,14 @@ def shared_model_tests(ctx):
         expect(tap_ask(m, recs, 159, 168, FILTER_ACT) == [(FILTER_ACT, 5)], f'light={light}: Korean asks its chip id 5')
         expect(tap_ask(m, recs, 255, 231, FILTER_ACT) == [(FILTER_ACT, 10)], f'light={light}: Group asks its chip id 10 near its row foot')
         expect(tap_ask(m, recs, 209, 147, FILTER_ACT) == [(FILTER_ACT, 6)], f'light={light}: the next wrapped line maps Other')
+        expect(tap_ask(m, recs, 21, 256, FILTER_ACT) == [(FILTER_ACT, 11)] and tap_ask(m, recs, 63, 256, FILTER_ACT) == [(FILTER_ACT, 11)],
+               f'light={light}: a narrow chip has a 44 px hit width (20..63)')
+        expect(tap_ask(m, recs, 42, 234, FILTER_ACT) == [(FILTER_ACT, 11)] and tap_ask(m, recs, 42, 277, FILTER_ACT) == [(FILTER_ACT, 11)],
+               f'light={light}: a narrow chip keeps the 44 px hit row (234..277)')
+        expect(tap_ask(m, recs, 42, 233, FILTER_ACT) == [(FILTER_ACT, 7)],
+               f'light={light}: one pixel above the narrow row routes the previous line')
+        recs.clear(); m.tap_at(19, 256); m.tap_at(64, 256)
+        expect(not asks(recs), f'light={light}: taps beside a narrow chip ask nothing ({asks(recs)})')
         recs.clear(); m.tap_at(73, 124)
         expect(not asks(recs), f'light={light}: the gap between chips asks nothing ({asks(recs)})')
         m.destroy()

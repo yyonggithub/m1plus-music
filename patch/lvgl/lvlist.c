@@ -12,11 +12,13 @@
 #define FORM_BAR_H 108 /* pinned 2-row form card below navbar */
 #define SEG_H 44 /* 2-tab segmented control block height under LVL_TITLE */
 #define SEG_PILL_H 32
+#define SEG_HIT_H 44 /* touch band height of the segmented rail */
 #define SEG_X 16
 #define SEG_W 288
 #define FLT_X 16 /* filter rails share the segmented control's margins */
 #define FLT_W (LVU_W - 2 * FLT_X)
 #define FLT_ROW_H 44 /* touch height of one wrapped filter line; the rail is LVU_RAIL_H */
+#define FLT_MIN_W 44 /* minimum touch width of a filter chip */
 #define FLT_PAD 12
 #define FLT_GAP 4
 #define FLT_INSET 4
@@ -213,25 +215,47 @@ static int seg_y(void) { return (lst.m->head == LVL_COMPACT ? 6 : SG_TITLE_H) + 
 static int filter_rows(void) { return lst.m->filters && lst.m->filter_count > 0 ? lst.m->filter_count : 0; }
 static int filter_chip_w(const lvl_chip *c) {
     const char *t = c && c->text ? c->text : "";
+    int w;
     if (!*t) return 0;
-    return LV_MIN(lvu_text_w(t, FLT_PX) + 2 * FLT_PAD, FLT_W - 2 * FLT_INSET);
+    w = lvu_text_w(t, FLT_PX) + 2 * FLT_PAD;
+    return LV_MIN(LV_MAX(w, FLT_MIN_W), FLT_W - 2 * FLT_INSET);
 }
 static int head_end(void);
+/* One wrapped line of a filter row: chip indices [start, end), packed width used; used 0: none left. */
+typedef struct {
+    int start, end, used;
+} filter_line_t;
+
+static filter_line_t next_filter_line(const lvl_filter_row *fr, int from, int avail) {
+    filter_line_t ln = {from, from, 0};
+    int j = from, w;
+    while (j < fr->count) {
+        w = filter_chip_w(&fr->chips[j]);
+        if (!w) {
+            j++;
+            continue;
+        }
+        if (ln.used && ln.used + FLT_GAP + w > avail) break;
+        ln.used += (ln.used ? FLT_GAP : 0) + w;
+        j++;
+    }
+    ln.end = j;
+    return ln;
+}
+
 /* The wrapped lines of the filter rows, and their height (0 outside the two heads that hold them). */
 static int filters_height(void) {
     int r, i, lines = 0, avail = FLT_W - 2 * FLT_INSET;
     if (lst.m->head != LVL_TITLE && lst.m->head != LVL_COMPACT) return 0;
     for (r = 0; r < filter_rows(); ++r) {
         const lvl_filter_row *fr = &lst.m->filters[r];
-        int used = 0;
         if (!fr->chips) continue;
-        for (i = 0; i < fr->count; ++i) {
-            int w = filter_chip_w(&fr->chips[i]);
-            if (!w) continue;
-            if (used && used + FLT_GAP + w > avail) lines++, used = 0;
-            used += (used ? FLT_GAP : 0) + w;
+        for (i = 0; i < fr->count;) {
+            filter_line_t ln = next_filter_line(fr, i, avail);
+            if (!ln.used) break;
+            lines++;
+            i = ln.end;
         }
-        if (used) lines++;
     }
     return lines * FLT_ROW_H;
 }
@@ -731,27 +755,13 @@ static int filter_hit_index(int x, int y) {
         int base = prefix;
         prefix += fr->count;
         if (!fr->chips) continue;
-        i = 0;
-        while (i < fr->count) {
-            int used = 0, j = i, start = i, w, k, cx;
-            while (j < fr->count) {
-                w = filter_chip_w(&fr->chips[j]);
-                if (!w) {
-                    j++;
-                    continue;
-                }
-                if (used && used + FLT_GAP + w > avail) break;
-                used += (used ? FLT_GAP : 0) + w;
-                j++;
-            }
-            if (!used) {
-                i = j;
-                continue;
-            }
+        for (i = 0; i < fr->count;) {
+            filter_line_t ln = next_filter_line(fr, i, avail);
+            if (!ln.used) break;
             if (line == y / FLT_ROW_H) {
-                cx = FLT_X + FLT_INSET;
-                for (k = start; k < j; ++k) {
-                    w = filter_chip_w(&fr->chips[k]);
+                int k, cx = FLT_X + FLT_INSET;
+                for (k = ln.start; k < ln.end; ++k) {
+                    int w = filter_chip_w(&fr->chips[k]);
                     if (!w) continue;
                     if (x >= cx && x < cx + w) return base + k;
                     cx += w + FLT_GAP;
@@ -759,7 +769,7 @@ static int filter_hit_index(int x, int y) {
                 return -1;
             }
             line++;
-            i = j;
+            i = ln.end;
         }
     }
     return -1;
@@ -770,7 +780,8 @@ static int pill_hit(int x, int y) {
     if (lst.m->select) return head_hit(x, y); /* (the pills are dead) */
     if (has_seg()) {
         int sy = y + lst.s.off - seg_y();
-        if (sy >= -4 && sy < SEG_PILL_H + 4 && x >= SEG_X && x < SEG_X + SEG_W) {
+        if (sy >= -(SEG_HIT_H - SEG_PILL_H) / 2 && sy < SEG_PILL_H + (SEG_HIT_H - SEG_PILL_H) / 2 && x >= SEG_X &&
+            x < SEG_X + SEG_W) {
             n = seg_count();
             i = (x - SEG_X) * n / SEG_W;
             return HIT_SEG - LV_CLAMP(0, i, n - 1);
@@ -1540,34 +1551,21 @@ static void put_filters(lv_layer_t *l, int oy) {
     for (r = 0; r < filter_rows(); ++r) {
         const lvl_filter_row *fr = &lst.m->filters[r];
         if (!fr->chips) continue;
-        i = 0;
-        while (i < fr->count) {
-            int used = 0, j = i, start = i, w, k, x, rail_y;
-            while (j < fr->count) {
-                w = filter_chip_w(&fr->chips[j]);
-                if (!w) {
-                    j++;
-                    continue;
-                }
-                if (used && used + FLT_GAP + w > avail) break;
-                used += (used ? FLT_GAP : 0) + w;
-                j++;
-            }
-            if (!used) {
-                i = j;
-                continue;
-            }
+        for (i = 0; i < fr->count;) {
+            filter_line_t ln = next_filter_line(fr, i, avail);
+            int k, x, rail_y;
+            if (!ln.used) break;
             rail_y = y + (FLT_ROW_H - LVU_RAIL_H) / 2;
-            lvu_put_rail(l, FLT_X, rail_y, used + 2 * FLT_INSET);
+            lvu_put_rail(l, FLT_X, rail_y, ln.used + 2 * FLT_INSET);
             x = FLT_X + FLT_INSET;
-            for (k = start; k < j; ++k) {
-                w = filter_chip_w(&fr->chips[k]);
+            for (k = ln.start; k < ln.end; ++k) {
+                int w = filter_chip_w(&fr->chips[k]);
                 if (!w) continue;
                 lvu_put_rail_chip(l, fr->chips[k].text, x, rail_y, w, fr->chips[k].selected != 0);
                 x += w + FLT_GAP;
             }
             y += FLT_ROW_H;
-            i = j;
+            i = ln.end;
         }
     }
 }
