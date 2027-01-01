@@ -768,6 +768,7 @@ class Machine:
         self.free_mb = 1024
         self.thread_ok = True
         self.thread = None          # (start routine, argument) of the last pthread_create
+        self.thread_id = 1          # pthread_self(): the calling thread's identity; tests change it to model owners
         self.mutex_reentry = False  # a test can enable nested re-lock detection for payload mutexes
         self.mutex_reentries = []   # addresses locked again while already held (a non-recursive pthread mutex would deadlock)
         self._mutex_held = {}       # mutex address -> held depth in the current synchronous call chain
@@ -1965,6 +1966,8 @@ class Machine:
             if self.thread_ok: self.setword(a0, 0x1234); self.thread = (a2, a3)
         elif name == 'pthread_join':
             self.calls.append(('pthread_join',))
+        elif name == 'pthread_self':
+            ret = self.thread_id
         elif name == '_create_deque':
             ret = 0 if self.deque_fail else self.new_deque(); self.calls.append(('_create_deque', self.read_cstr(a0)))
         elif name == 'deque_init':

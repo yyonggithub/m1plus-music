@@ -116,6 +116,50 @@ def curl_tests(ctx):
     expect(res is not None and res['code'] == NE_.NE_OK, 'the retry succeeds')
 
 
+def curl_owner_tests(ctx):
+    """Pooled curl handles are dropped only by their owner; borrowing a handle transfers ownership on return."""
+    expect = ctx.expect
+    m = Machine()
+    m.curl_site = lambda url, o: {'rc': 0, 'code': 200, 'body': b''}
+    req = m.alloc(128)
+    url = m.cstr('https://interface.music.163.com/api/nuser/account/get')
+
+    def perform(owner):
+        m.thread_id = owner
+        m.u.mem_write(req, bytes(128))
+        m.setword(req + 0, url)
+        m.setword(req + 4, 0)
+        m.setword(req + 80, 256)   # NET_KEEP
+        m.calls = []
+        rc = m.call(PSYMS['net_perform'], a0=req, count=20_000_000)
+        return rc, list(m.calls)
+
+    def drop(owner):
+        m.thread_id = owner
+        m.calls = []
+        m.call(PSYMS['net_keep_drop'], count=2_000_000)
+        return [c for c in m.calls if c[0] == 'curl_easy_cleanup']
+
+    rc, calls = perform(10)
+    handle = next(iter(m.curl), None)
+    expect(rc == 0 and handle is not None and any(c[0] == 'curl_easy_init' for c in calls) and len(m.curl) == 1,
+           f'owner 10 leaves a successful NET_KEEP handle pooled ({calls[:6]})')
+    expect(not drop(20) and handle in m.curl,
+           'owner 20 net_keep_drop leaves owner 10\'s idle handle pooled')
+    rc, calls = perform(30)
+    expect(rc == 0 and not any(c[0] == 'curl_easy_init' for c in calls) and any(c[0] == 'curl_perform' for c in calls) and handle in m.curl,
+           f'owner 30 reuses the pooled handle without curl_easy_init ({calls[:6]})')
+    expect(not drop(10) and handle in m.curl,
+           'owner 10 net_keep_drop does not clean the handle returned to owner 30')
+    rc, calls = perform(10)
+    expect(rc == 0 and not any(c[0] == 'curl_easy_init' for c in calls) and handle in m.curl,
+           'owner 10 borrows the returned handle without curl_easy_init')
+    expect(not drop(30) and handle in m.curl,
+           'owner 30 net_keep_drop does not clean the handle returned to owner 10')
+    expect(drop(10) == [('curl_easy_cleanup', handle)] and not m.curl,
+           'owner 10 exit finally drops the handle it owns')
+
+
 def cover_gen_tests(ctx):
     """necover exposes a change version bumped by stored/removed covers for poll avoidance."""
     expect = ctx.expect
@@ -551,6 +595,7 @@ def io_tests(ctx):
 
 def run(ctx):
     curl_tests(ctx)
+    curl_owner_tests(ctx)
     cover_gen_tests(ctx)
     cover_lock_tests(ctx)
     cover_poll_tests(ctx)
@@ -560,4 +605,4 @@ def run(ctx):
     io_tests(ctx)
 
 
-SECTIONS = [curl_tests, cover_gen_tests, cover_lock_tests, cover_poll_tests, timer_tests, cache_mode_tests, queue_likes_tests, io_tests]
+SECTIONS = [curl_tests, curl_owner_tests, cover_gen_tests, cover_lock_tests, cover_poll_tests, timer_tests, cache_mode_tests, queue_likes_tests, io_tests]

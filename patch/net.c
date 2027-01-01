@@ -56,6 +56,7 @@ static int net_is_https(const char *url) {
 #define NET_KEEP_MAX 4
 static struct {
     void *h[NET_KEEP_MAX];
+    unsigned long owner[NET_KEEP_MAX];
     int lock;
 } nk __attribute__((section(".scratch")));
 
@@ -65,9 +66,9 @@ static void nk_lock(void) {
 }
 static void nk_unlock(void) { __sync_lock_release(&nk.lock); }
 
-/* A NetEase worker runs one request at a time: keep its handle in a small process-wide pool. A
- * bail-out on failure or at worker exit cleans up every idle handle; an in-flight one stays owned
- * by its caller and is never touched here. */
+/* A small shared pool of idle handles: any worker may borrow one, and the thread that returns it
+ * becomes its owner. A failed request cleans its handle at once, a worker exit drops only the
+ * handles it owns, and an in-flight handle is never in the pool. */
 static void *net_keep_take(int *reused) {
     void *h = (void *)0;
     *reused = 0;
@@ -76,6 +77,7 @@ static void *net_keep_take(int *reused) {
         if (nk.h[i]) {
             h = nk.h[i];
             nk.h[i] = (void *)0;
+            nk.owner[i] = 0;
             *reused = 1;
             break;
         }
@@ -85,10 +87,12 @@ static void *net_keep_take(int *reused) {
 }
 
 static void net_keep_give(void *h) {
+    unsigned long owner = pthread_self();
     nk_lock();
     for (int i = 0; i < NET_KEEP_MAX; ++i)
         if (!nk.h[i]) {
             nk.h[i] = h;
+            nk.owner[i] = owner;
             nk_unlock();
             return;
         }
@@ -97,15 +101,18 @@ static void net_keep_give(void *h) {
 }
 
 void net_keep_drop(void) {
+    unsigned long owner = pthread_self();
     void *gone[NET_KEEP_MAX];
+    int n = 0;
     nk_lock();
-    for (int i = 0; i < NET_KEEP_MAX; ++i) {
-        gone[i] = nk.h[i];
-        nk.h[i] = (void *)0;
-    }
-    nk_unlock();
     for (int i = 0; i < NET_KEEP_MAX; ++i)
-        if (gone[i]) curl_easy_cleanup(gone[i]);
+        if (nk.h[i] && nk.owner[i] == owner) {
+            gone[n++] = nk.h[i];
+            nk.h[i] = (void *)0;
+            nk.owner[i] = 0;
+        }
+    nk_unlock();
+    for (int i = 0; i < n; ++i) curl_easy_cleanup(gone[i]);
 }
 
 /* Explicitly clear every option net_perform ever sets; demo does not import curl_easy_reset. */

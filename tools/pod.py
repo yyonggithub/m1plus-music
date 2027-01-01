@@ -733,6 +733,7 @@ LIBC = {
     'mkdir': ('int', 'const char *, unsigned'), 'statfs': ('int', 'const char *, void *'),
     'pthread_create': ('int', 'unsigned long *, const void *, void *(*)(void *), void *'),
     'pthread_join': ('int', 'unsigned long, void **'),
+    'pthread_self': ('unsigned long', 'void'),
     'pthread_mutex_lock': ('int', 'void *'), 'pthread_mutex_unlock': ('int', 'void *'),
     '_create_deque': ('void *', 'const char *'), 'deque_init': ('void', 'void *'),
     'deque_assign': ('void', 'void *, const void *'), 'deque_size': ('unsigned', 'const void *'),
