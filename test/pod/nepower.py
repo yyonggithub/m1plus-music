@@ -143,6 +143,48 @@ def cover_gen_tests(ctx):
     expect(g3 != g2 and g4 != g3, f'cached cover store and removal bump the cover version ({g2}, {g3}, {g4})')
 
 
+def cover_lock_tests(ctx):
+    """The cover worker releases ne_cov_mu before card I/O: cancellation during temp fsync takes the queue lock without re-entry and the worker settles."""
+    expect = ctx.expect
+    NE_ = NE()
+    jpeg = {'rc': 0, 'code': 200, 'body': b'\xff\xd8\xff\xe0' + b'l' * 96, 'ctype': 'image/jpeg'}
+    m = NE_.api_m([jpeg])
+    m.mutex_reentry = True
+    ua, ub, uc = ('https://p1.music.126.net/lock-a.jpg', 'https://p1.music.126.net/lock-b.jpg',
+                  'https://p1.music.126.net/lock-c.jpg')
+    pa, pb, pc = m.alloc(128), m.alloc(128), m.alloc(128)
+    ha = m.call(PSYMS['ne_cover_hash'], a0=m.cstr(ua), count=2_000_000)
+    hb = m.call(PSYMS['ne_cover_hash'], a0=m.cstr(ub), count=2_000_000)
+    ta = f'/mnt/mmc/.m1plus/ne-art/{ha:08x}-250.jpg'
+    tb = f'/mnt/mmc/.m1plus/ne-art/{hb:08x}-250.jpg'
+    expect(NE_.s32(m.call(PSYMS['ne_cover_get'], a0=m.cstr(ua), a1=0, a2=pa, a3=128, count=2_000_000)) == 0
+           and NE_.s32(m.call(PSYMS['ne_cover_get'], a0=m.cstr(ub), a1=0, a2=pb, a3=128, count=2_000_000)) == 0
+           and m.thread is not None, 'a normal cover and the one behind it queue for the card I/O lock test')
+    fired = []
+
+    def cancel_during_fsync(p):
+        if p == ta + '.tmp' and not fired:
+            fired.append(p)
+            m.nested(PSYMS['ne_cover_cancel_queued'])
+
+    m.on_fsync = cancel_during_fsync
+    worker = m.thread
+    done = m.call(worker[0], a0=worker[1], count=1 << 30)
+    m.on_fsync = None
+    hits = list(m.mutex_reentries)
+    expect(fired == [ta + '.tmp'], f'ne_cover_cancel_queued runs during the cover temp fsync ({fired})')
+    expect(not hits, f'cancel during temp fsync does not re-enter the held queue mutex ({[hex(a) for a in hits]})')
+    expect(done == 0 and m.fs.get(ta) == jpeg['body'] and tb not in m.fs and len(m.site.reqs) == 1,
+           f'the in-flight cover commits atomically, queued work is canceled, and the worker returns ({done}, {len(m.site.reqs)})')
+    m.calls = []
+    expect(NE_.s32(m.call(PSYMS['ne_cover_get'], a0=m.cstr(uc), a1=0, a2=pc, a3=128, count=2_000_000)) == 0
+           and ('pthread_create',) in m.calls and m.thread is not None,
+           'the canceled worker settles and the next cover starts a fresh worker')
+    worker = m.thread
+    m.call(worker[0], a0=worker[1], count=1 << 30)
+    expect(m.read_cstr(pc) in m.fs and len(m.site.reqs) == 2, 'the cover after the canceled worker stores normally')
+
+
 def cover_poll_tests(ctx):
     """LVGL Now Playing polls a NetEase cover only when missing or its version/token changes."""
     expect = ctx.expect
@@ -444,6 +486,7 @@ def io_tests(ctx):
 def run(ctx):
     curl_tests(ctx)
     cover_gen_tests(ctx)
+    cover_lock_tests(ctx)
     cover_poll_tests(ctx)
     timer_tests(ctx)
     cache_mode_tests(ctx)
@@ -451,4 +494,4 @@ def run(ctx):
     io_tests(ctx)
 
 
-SECTIONS = [curl_tests, cover_gen_tests, cover_poll_tests, timer_tests, cache_mode_tests, queue_likes_tests, io_tests]
+SECTIONS = [curl_tests, cover_gen_tests, cover_lock_tests, cover_poll_tests, timer_tests, cache_mode_tests, queue_likes_tests, io_tests]

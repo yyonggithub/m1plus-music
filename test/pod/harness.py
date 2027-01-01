@@ -768,6 +768,9 @@ class Machine:
         self.free_mb = 1024
         self.thread_ok = True
         self.thread = None          # (start routine, argument) of the last pthread_create
+        self.mutex_reentry = False  # a test can enable nested re-lock detection for payload mutexes
+        self.mutex_reentries = []   # addresses locked again while already held (a non-recursive pthread mutex would deadlock)
+        self._mutex_held = {}       # mutex address -> held depth in the current synchronous call chain
         self.curl, self.curl_site, self.curl_last = {}, None, {}   # libcurl (patch/pcnet.c): handle -> options set; the scripted server; handle -> what the last request returned
         self.confirm_yes = False    # the answer of the stock confirm dialog (dialog/confirminfo_dialog)
         self.album_cover = 0        # toolsGetAlbumCover's result
@@ -1058,6 +1061,9 @@ class Machine:
             else:
                 self.calls.append(('lock', a0))
                 if getattr(self, 'on_lock', None): self.on_lock()   # a test's way to act while the lock is "waited for"
+            if self.mutex_reentry:
+                if self._mutex_held.get(a0): self.mutex_reentries.append(a0)
+                self._mutex_held[a0] = self._mutex_held.get(a0, 0) + 1
         elif name == 'pthread_mutex_unlock':
             if a0 == PSYMS.get('cb_mutex'):
                 self.calls.append(('cb_unlock',))
@@ -1065,6 +1071,10 @@ class Machine:
             else:
                 self.calls.append(('unlock', a0))
                 if getattr(self, 'on_unlock', None): self.on_unlock()
+            if self.mutex_reentry:
+                n = self._mutex_held.get(a0, 0)
+                if n > 1: self._mutex_held[a0] = n - 1
+                else: self._mutex_held.pop(a0, None)
         elif name == 'calloc':
             n = a0 * a1
             if self.heap + n >= HEAP + HEAP_SIZE or self.calloc_fail or (self.calloc_fail_size and n == self.calloc_fail_size): ret = 0

@@ -35,6 +35,8 @@ static struct {
     } bad[NE_COV_BAD];
     int bnext, bcount;
 } cs __attribute__((section(".scratch")));
+/* Lock order: ne_cov_mu before ne_cov_io_mu; never take ne_cov_mu while holding ne_cov_io_mu.
+ * ne_cov_mu guards queue/work transitions only, so card I/O and its accounting (under ne_cov_io_mu) never block them. */
 static unsigned ne_cov_mu[8] __attribute__((section(".scratch"), aligned(8)));
 static unsigned ne_cov_io_mu[8] __attribute__((section(".scratch"), aligned(8)));
 
@@ -205,6 +207,11 @@ static void cov_store_account(const char *path, int cached, unsigned len) {
     cov_gen_bump();
 }
 
+static int cov_work_canceled(unsigned hash, int big, int cached) {
+    return cs.work && cs.work_hash == hash && cs.work_cached == (cached ? 1 : 0) && cs.work_big == (big ? 1 : 0) &&
+           cs.work_cancel;
+}
+
 static int cov_store_io(unsigned hash, int big, int cached, const char *data, unsigned len) {
     char path[96], base[64];
     cov_path(hash, big || cached, cached, path, sizeof path);
@@ -264,13 +271,16 @@ static void *cov_worker(void *unused) {
         char *buf = cov_fetch(url, big, cached, &n);
         int guard_ok = ne_api_guard() == NE_OK;
         pthread_mutex_lock(ne_cov_mu);
-        int canceled = cs.work && cs.work_hash == hash && cs.work_cached == (cached ? 1 : 0) && cs.work_cancel;
+        int canceled = cov_work_canceled(hash, big, cached);
+        pthread_mutex_unlock(ne_cov_mu);
         int ok = 0;
         if (!canceled && buf && guard_ok && !home_off()) {
             pthread_mutex_lock(ne_cov_io_mu);
             ok = cov_store_io(hash, big, cached, buf, n);
             pthread_mutex_unlock(ne_cov_io_mu);
         }
+        pthread_mutex_lock(ne_cov_mu);
+        canceled = cov_work_canceled(hash, big, cached);
         if (!canceled && !ok && guard_ok && !home_off())
             cov_mark_bad_locked(hash, big, cached, (unsigned)time_now_ms() + NE_COV_FAIL_MS);
         cs.work = 0;
