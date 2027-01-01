@@ -1184,6 +1184,20 @@ def flow_tests(ctx):
             drain(m)
         raise AssertionError(f'export did not finish in {limit} ticks (active {active(m)}, row {row(m, 0)})')
 
+    def run_log(m, cb, limit=250):
+        calls = []
+        for _ in range(limit):
+            if not active(m):
+                return calls
+            m.call(cb, a0=0, count=80_000_000)
+            calls += list(m.calls)
+            while m.thread is not None:
+                fn, arg = m.thread
+                m.thread = None
+                m.call(fn, a0=arg, count=1 << 30)
+                calls += list(m.calls)
+        raise AssertionError(f'export did not finish in {limit} ticks (active {active(m)}, row {row(m, 0)})')
+
     def err_key(m, err):
         return m.read_cstr(m.call(PSYMS['ne_export_err_key'], a0=err, count=500_000))
 
@@ -1816,6 +1830,92 @@ def flow_tests(ctx):
            and s32(m.call(PSYMS['ne_export_fail_count'], count=1_000_000)) == 0
            and s32(m.call(PSYMS['ne_export_warn_count'], count=1_000_000)) == 1 and no_tmp(m),
            f'an unmounted card at removal keeps the cache as a warning, not a failure ({r99})')
+
+    # 17. Durable commit: temp fsync, rename and destination-directory fsync precede cache removal; sync failures
+    # roll back output and retain the cached source as a failed Try Again row.
+    art101 = 'https://p1.music.126.net/export-101.jpg'
+    m = make_m([{'id': '101', 'type': 'mp3', 'data': MP3_SRC, 'title': 'Durable Song',
+                 'artist': 'Durable Artist', 'album': 'Durable Album', 'art': art101}],
+               details={'101': {'rc': 0, 'code': 500, 'body': b''}},
+               cached_covers={art101: COVER}, cached_lyrics={'101': '[00:01.00]Durable'})
+    p101 = f'{root}/Durable Artist/Durable Album/Durable Song.mp3'
+    l101 = lrc_of(p101)
+    c101 = p101.rsplit('/', 1)[0] + '/cover.jpg'
+    out101 = p101.rsplit('/', 1)[0]
+    arm(m, ['101']); ok, cb = begin(m); expect(ok == 1 and cb is not None, 'durable commit session starts')
+    calls = run_log(m, cb)
+    r101 = row(m, 0)
+    renames = {path: [i for i, c in enumerate(calls) if c == ('rename', tmp, path)]
+               for path, tmp in ((p101, p101 + '.m1tmp'), (l101, l101 + '.m1tmp'), (c101, c101 + '.m1tmp'))}
+    synced_temp = {tmp: [i for i in range(len(calls) - 2)
+                         if calls[i] == ('open', tmp, 0) and calls[i + 1] == ('fsync', tmp)
+                         and calls[i + 2] == ('close', tmp)]
+                   for tmp in (p101 + '.m1tmp', l101 + '.m1tmp', c101 + '.m1tmp')}
+    dir_syncs = [i for i, c in enumerate(calls) if c == ('fsync', out101)]
+    cache_unlink = [i for i, c in enumerate(calls) if c == ('unlink', cache_path('101', 'mp3'))]
+    exp101 = (r101['state'] == 2 and r101['err'] == 0 and p101 in m.fs and l101 in m.fs and c101 in m.fs
+              and cache_path('101', 'mp3') not in m.fs and no_tmp(m)
+              and all(len(v) == 1 for v in renames.values()) and all(synced_temp.values())
+              and len(dir_syncs) >= 3 and len(cache_unlink) == 1
+              and all(any(renames[path][0] < i < cache_unlink[0] for i in dir_syncs)
+                      for path in (p101, l101, c101))
+              and any(renames[l101][0] < i < renames[c101][0] for i in dir_syncs)
+              and any(renames[c101][0] < i < renames[p101][0] for i in dir_syncs)
+              and any(renames[p101][0] < i < cache_unlink[0] for i in dir_syncs))
+    expect(exp101,
+           f'a successful commit syncs each temp and its destination folder after rename before cache removal '
+           f'({r101}, renames={renames}, synced_temp={synced_temp}, dir_syncs={dir_syncs}, cache_unlink={cache_unlink})')
+
+    art102 = 'https://p1.music.126.net/export-102.jpg'
+    m = make_m([{'id': '102', 'type': 'mp3', 'data': MP3_SRC, 'title': 'Unsynced Dir',
+                 'artist': 'Unsynced Artist', 'album': 'Unsynced Album', 'art': art102}],
+               details={'102': {'rc': 0, 'code': 500, 'body': b''}},
+               cached_covers={art102: COVER}, cached_lyrics={'102': '[00:01.00]Unsynced'})
+    p102 = f'{root}/Unsynced Artist/Unsynced Album/Unsynced Dir.mp3'
+    l102 = lrc_of(p102)
+    c102 = p102.rsplit('/', 1)[0] + '/cover.jpg'
+    out102 = p102.rsplit('/', 1)[0]
+    m.fail.add(('fsync', out102))
+    arm(m, ['102']); ok, cb = begin(m); expect(ok == 1 and cb is not None, 'unsynced-dir session starts')
+    run(m, cb)
+    r102 = row(m, 0)
+    expect(r102['state'] == 3 and r102['err'] == XE_IO and err_key(m, r102['err']) == 'Try Again'
+           and s32(m.call(PSYMS['ne_export_fail_count'], count=1_000_000)) == 1
+           and p102 not in m.fs and l102 not in m.fs and c102 not in m.fs and no_tmp(m)
+           and cache_path('102', 'mp3') in m.fs
+           and m.call(PSYMS['ne_cache_lookup'], a0=m.cstr('102'), a1=0, count=2_000_000) == 1,
+           f'a destination folder fsync failure rolls back output and keeps the cached source ({r102})')
+
+    art103 = 'https://p1.music.126.net/export-103.jpg'
+    m = make_m([{'id': '103', 'type': 'mp3', 'data': MP3_SRC, 'title': 'Unsynced Temp',
+                 'artist': 'Unsynced Artist', 'album': 'Unsynced Album 2', 'art': art103}],
+               details={'103': {'rc': 0, 'code': 500, 'body': b''}},
+               cached_covers={art103: COVER}, cached_lyrics={'103': '[00:01.00]Unsynced Temp'})
+    p103 = f'{root}/Unsynced Artist/Unsynced Album 2/Unsynced Temp.mp3'
+    l103 = lrc_of(p103)
+    c103 = p103.rsplit('/', 1)[0] + '/cover.jpg'
+    audio_tmp103 = p103 + '.m1tmp'
+    temp_hits = []
+
+    def fail_commit_temp_sync(p):
+        if p == audio_tmp103:
+            temp_hits.append(p)
+            if len(temp_hits) == 2:
+                m.fail.add(('fsync', p))
+
+    m.on_fsync = fail_commit_temp_sync
+    arm(m, ['103']); ok, cb = begin(m); expect(ok == 1 and cb is not None, 'unsynced-temp session starts')
+    run(m, cb)
+    m.on_fsync = None
+    m.fail.discard(('fsync', audio_tmp103))
+    r103 = row(m, 0)
+    expect(len(temp_hits) == 2 and r103['state'] == 3 and r103['err'] == XE_IO
+           and err_key(m, r103['err']) == 'Try Again'
+           and s32(m.call(PSYMS['ne_export_fail_count'], count=1_000_000)) == 1
+           and p103 not in m.fs and l103 not in m.fs and c103 not in m.fs and no_tmp(m)
+           and cache_path('103', 'mp3') in m.fs
+           and m.call(PSYMS['ne_cache_lookup'], a0=m.cstr('103'), a1=0, count=2_000_000) == 1,
+           f'a commit temp fsync failure rolls back committed sidecars and keeps the cached source ({r103}, hits={len(temp_hits)})')
 
 
 def cached_select_tests(ctx):

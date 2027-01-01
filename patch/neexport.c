@@ -13,6 +13,7 @@
 #include "nelyric.h"
 #include "neapi.h"
 #include "netag.h"
+#include "netfile.h"
 #include "neexport.h"
 
 #define XE_MAX 2048
@@ -980,8 +981,26 @@ static int xe_reserve(const char *dst) {
     return NE_XE_OK;
 }
 
-/* Reserve dst (never replacing an existing file), then rename tmp over our own reservation. */
-static int xe_commit(const char *tmp, const char *dst, int *committed) {
+/* Destination folder of an export file (same folder for audio, .lrc and cover). */
+static void xe_out_dir(const char *file, char *dir, unsigned cap) {
+    unsigned slash = 0, i;
+    for (i = 0; file[i]; ++i)
+        if (file[i] == '/') slash = i;
+    if (slash >= cap) slash = cap - 1;
+    for (i = 0; i < slash; ++i) dir[i] = file[i];
+    dir[slash] = 0;
+}
+
+/* Sync tmp, reserve dst (never replacing an existing file), then rename tmp over our own reservation and sync its
+ * folder. A failure after the rename leaves committed=1 so the worker unlinks the output and keeps the cache. */
+static int xe_commit(const char *tmp, const char *dst, const char *dir, int *committed) {
+    int fd = open(tmp, O_RDONLY, 0);
+    int synced = fd >= 0 && fsync(fd) == 0;
+    if (fd >= 0 && close(fd) != 0) synced = 0;
+    if (!synced) {
+        unlink(tmp);
+        return NE_XE_IO;
+    }
     int rc = xe_reserve(dst);
     if (rc != NE_XE_OK) return rc;
     if (rename(tmp, dst) != 0) {
@@ -990,7 +1009,7 @@ static int xe_commit(const char *tmp, const char *dst, int *committed) {
         return rc;
     }
     *committed = 1;
-    return NE_XE_OK;
+    return net_sync_dir(dir) ? NE_XE_OK : NE_XE_IO;
 }
 
 /* Copy one small sidecar (cover or cached LRC) through a temp file, checking cancel on 64 KiB boundaries. */
@@ -1063,6 +1082,7 @@ static void *xe_worker(void *arg) {
     int cover_written = 0, lrc_written = 0;
     char *lyrics = (char *)0;
     unsigned char *buf = (unsigned char *)0;
+    char out_dir[NE_EXPORT_PATH];
     int typ = nt_type_of(j->type);
 
     if (j->cancel) {
@@ -1090,6 +1110,7 @@ static void *xe_worker(void *arg) {
         goto done;
     }
     j->pct = 5;
+    xe_out_dir(j->audio, out_dir, sizeof out_dir);
 
     int have_cover = j->cover_src[0] && access(j->cover_src, F_OK) == 0;
     int have_lrc = j->lrc_src[0] && access(j->lrc_src, F_OK) == 0;
@@ -1159,7 +1180,7 @@ static void *xe_worker(void *arg) {
         goto done;
     }
     if (lrc_written) {
-        rc = xe_commit(j->lrc_tmp, j->lrc, &lrc_committed);
+        rc = xe_commit(j->lrc_tmp, j->lrc, out_dir, &lrc_committed);
         if (rc != NE_XE_OK) goto done;
     }
     if (cover_written) {
@@ -1167,7 +1188,7 @@ static void *xe_worker(void *arg) {
             rc = NE_XE_CANCEL;
             goto done;
         }
-        rc = xe_commit(j->cover_tmp, j->cover, &cover_committed);
+        rc = xe_commit(j->cover_tmp, j->cover, out_dir, &cover_committed);
         if (rc == NE_XE_EXISTS) {
             unlink(j->cover_tmp); /* another writer created cover.jpg meanwhile: keep it */
             rc = NE_XE_OK;
@@ -1180,7 +1201,7 @@ static void *xe_worker(void *arg) {
         goto done;
     }
     j->pct = 90;
-    rc = xe_commit(j->audio_tmp, j->audio, &audio_committed);
+    rc = xe_commit(j->audio_tmp, j->audio, out_dir, &audio_committed);
     if (rc != NE_XE_OK) goto done;
     rc = NE_XE_OK;
 done:
