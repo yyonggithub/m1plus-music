@@ -54,6 +54,7 @@
 #define NP_ROW_LIKED 0x40
 #define NP_PAGE_NEAR 240
 #define NP_FOOTER_H 24
+#define NP_FOOTER_ERR_H 44 /* reason and Tap to Retry on two lines, inside the footer's own box */
 #define NP_GRID_TILES 12
 #define NP_ART_BAR_Y 54
 #define NP_ART_CHIP_H 26
@@ -1123,7 +1124,9 @@ static void np_title_update(void) {
 static int np_footer_y(int kind) { return np_rows_end(kind) + (np.rows.truncated ? 24 : 0); }
 
 static int np_footer_h(int kind) {
-    return np_paged_kind(kind) && (np.page_loading_more || np.page_error) ? NP_FOOTER_H : 0;
+    if (!np_paged_kind(kind)) return 0;
+    if (np.page_error) return NP_FOOTER_ERR_H;
+    return np.page_loading_more ? NP_FOOTER_H : 0;
 }
 
 static int np_content_h(void) {
@@ -4542,8 +4545,10 @@ static void np_paint(void *canvas, int off) {
     }
     if (np_paged_kind(kind) && (np.page_loading_more || np.page_error)) {
         widget_prepare_text_style(np.st_sub, canvas);
-        np_wide_text(canvas, np.st_sub, TR(np.page_loading_more ? "Loading…" : np_err_key(np.page_error)), x,
-                     end_y + 4 + (np.rows.truncated ? 24 : 0) - off, 260, 20);
+        int fy = end_y + 4 + (np.rows.truncated ? 24 : 0) - off;
+        np_wide_text(canvas, np.st_sub, TR(np.page_loading_more ? "Loading…" : np_err_key(np.page_error)), x, fy, 260,
+                     20);
+        if (np.page_error) np_wide_text(canvas, np.st_sub, TR("Tap to Retry"), x, fy + 20, 260, 20);
     }
     if (kind == NP_SEARCH_RESULTS && np.depth >= 0 && np.depth < NP_FRAMES)
         np_paint_search_header(canvas, np.stack[np.depth].search_cat);
@@ -4632,7 +4637,7 @@ static int np_in_footer(void *e) {
     int pt[2];
     grid_ev_local(np.view, e, pt);
     int y = np_footer_y(kind);
-    return pt[1] >= y && pt[1] < y + NP_FOOTER_H;
+    return pt[1] >= y && pt[1] < y + np_footer_h(kind);
 }
 
 static void np_search_chip_reveal(int cat) {

@@ -95,18 +95,22 @@ lyrics carry no leading BOM (an input BOM is stripped only when the string is at
 
 **Commit order:** validate type/source/existence; create destination folders (0755, stopping at
 `/mnt/mmc`); write tagged audio temp, cover temp if needed, `.lrc` temp; then commit `.lrc`, cover
-(if written) and audio last. Each commit reserves the final name with
-`open(final, O_WRONLY|O_CREAT|O_EXCL, 0644)`, renames its temp over that reservation, and unlinks
-the reservation on rename failure, so a destination that appeared after validation is not
-overwritten. `.lrc`/audio reservation collision fails the song with **File exists**; a cover
-collision leaves the existing cover, drops the temp and continues. Committed flags are set only
-after rename succeeds. Before starting the worker the job clears its own stale `.m1tmp` paths; any
-later failure/cancel unlinks temps and every sidecar this worker already committed; pre-existing
-files and a kept cover remain. The cache entry is removed only after the UI sees worker success; the
-row becomes `Done` if removal succeeds or the card is mounted and the entry is already absent,
-otherwise it stays a successful row marked **Cache kept** with a warning (not a failure or failed
-count; it counts in the toast warning count and is not retried). A finished session with failed
-rows can restart them with **Retry** (`ne_export_retry`), which leaves **Cache kept** rows alone.
+(if written) and audio last. Each commit opens and `fsync`s its temp (then closes it), reserves the
+final name with `open(final, O_WRONLY|O_CREAT|O_EXCL, 0644)`, renames its temp over that
+reservation, and `net_sync_dir()`s the destination folder; a temp sync failure unlinks the temp
+before reserving, and a folder sync failure returns `NE_XE_IO` after marking the output committed so
+cleanup unlinks it. Rename failure unlinks the reservation, so a destination that appeared after
+validation is not overwritten. `.lrc`/audio reservation collision fails the song with **File
+exists**; a cover collision leaves the existing cover, drops the temp and continues. Committed
+flags are set only after rename succeeds. Before starting the worker the job clears its own stale
+`.m1tmp` paths; any later failure/cancel unlinks temps and every sidecar this worker already
+committed; pre-existing files and a kept cover remain. The cache entry is removed only after the UI
+sees worker success, itself only after the temp and destination folder syncs succeeded; a sync
+failure reports the failed row, rolls back output and retains the cached source. The row becomes
+`Done` if cache removal succeeds or the card is mounted and the entry is already absent, otherwise
+it stays a successful row marked **Cache kept** with a warning (not a failure or failed count; it
+counts in the toast warning count and is not retried). A finished session with failed rows can
+restart them with **Retry** (`ne_export_retry`), which leaves **Cache kept** rows alone.
 
 ## API jobs used by export
 

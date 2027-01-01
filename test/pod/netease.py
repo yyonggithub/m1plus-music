@@ -5904,23 +5904,43 @@ def paging_tests(ctx):
     off = scroll_bottom(m); page_tick(m)
     expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the failing next-page job runs')
     page_tick(m)
+    failed_text = paint_text(m, off)
     expect('PL 1' in paint_text(m) and m.props.get((m.sv, 'yoffset')) == off, 'a failed next page keeps loaded rows and scroll offset')
-    err_y = text_y(m, "Can't connect", off=off)
+    expect("Can't connect" in failed_text and 'Tap to Retry' in failed_text,
+           f'a failed next-page footer shows the reason and Tap to Retry ({failed_text})')
+    cue_y = text_y(m, 'Tap to Retry', off=off)
     page_tick(m)
     expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 0 and len(calls) == 2, 'a failed next page is not retried every tick')
     page_touch(m, [('EVT_POINTER_DOWN', 20), ('EVT_POINTER_UP', 20)], off=0)
     expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 0 and len(calls) == 2,
            'a tap outside the error footer does not retry the failed page')
-    page_touch(m, [('EVT_POINTER_DOWN', err_y), ('EVT_POINTER_ABORT', err_y), ('EVT_POINTER_UP', err_y)], off=off)
+    page_touch(m, [('EVT_POINTER_DOWN', cue_y), ('EVT_POINTER_ABORT', cue_y), ('EVT_POINTER_UP', cue_y)], off=off)
     expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 0 and len(calls) == 2,
-           'a scroll-drag release over the error footer does not retry the failed page')
-    page_tap(m, err_y, off=off)
+           'a scroll-drag release over the retry cue does not retry the failed page')
+    page_tap(m, cue_y, off=off)
     expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1 and len(calls) == 3 and calls[2][1] == 50,
-           'tapping the error footer retries the same offset')
+           'tapping the retry cue retries the same offset')
     page_tick(m)
     h = m.props.get((m.sv, 'virtual_h'), 0)
     expect('PL 52' in paint_text(m, max(0, h - O['GRID_VIEW_H'])) and "Can't connect" not in paint_text(m, off),
            'the retried page appends and clears the error footer')
+
+    # Light theme paints the footer reason and retry cue with the themed row-subtitle style
+    route_light, _ = make_route({('playlists', 0): pl_body([pl(i) for i in range(1, 51)], True),
+                                 ('playlists', 50): {'rc': 0, 'code': 500, 'body': b''}})
+    mlight = page_m(route_light, logged=True)
+    mlight.fs['/mnt/data/m1plus/appearance-background'] = b'2\n'
+    expect(page_open(mlight) == 0 and mlight.call(PSYMS['ne_api_step'], count=200_000_000) == 1,
+           'the Light-theme list opens and requests its account and first page')
+    page_tick(mlight); _drain_likes(mlight)
+    enter(mlight, 'My Music', 'Created Playlists'); first_page(mlight)
+    off_light = scroll_bottom(mlight); page_tick(mlight)
+    expect(mlight.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the Light-theme failing page request runs')
+    page_tick(mlight)
+    ltexts, lstyles, _, _ = page_paint(mlight, off_light)
+    lcursor = [(text, style) for (text, _), style in zip(ltexts, lstyles)]
+    expect(("Can't connect", 'label_row_sub') in lcursor and ('Tap to Retry', 'label_row_sub') in lcursor,
+           f'Light theme paints the retry footer reason and cue with the themed style ({lcursor})')
 
     # a failed next page reports certificate and missing-CA errors distinctly
     for rc, label in ((60, 'Certificate problem'), (77, 'Certificates missing')):

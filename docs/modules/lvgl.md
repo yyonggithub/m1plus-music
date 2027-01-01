@@ -73,7 +73,8 @@ Lists, touch, scrolling, select mode, menus and the server lists: [LVGL lists](l
 - One 8 ms timer drives input, animation and drawing: the main loop sleeps in steps of up to 8 ms, and a
   longer period often misses its step. LVGL draws at every tick (`LV_DEF_REFR_PERIOD` 1): with a longer
   period a tick could move the list and leave it to the next to draw. It slows to 20 ms at rest and to
-  1 s, drawing nothing, with the screen off or another window on top.
+  1 s, drawing nothing, with the screen off or another window on top. `lvh_retime` caches a new timer
+  period only when `timer_modify` returns `RET_OK`, so a failed change is retried on a later tick.
 - **Wake & unlock snap:** `bp_light_off`/`bp_light_on` call `lvh_on_dark`/`lvh_on_wake`, and non-fullscreen
   windows bind `EVT_WINDOW_TO_FG` (`lvh_on_fg`). Returning from another window (e.g. lock screen) runs `front()`,
   `lvu_refr_now()`, and syncs the status bar before paint; direct wake snaps only active Now Playing (`lvp_front`).
