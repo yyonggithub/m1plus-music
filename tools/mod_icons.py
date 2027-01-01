@@ -729,7 +729,7 @@ def card_icon(g):
 POD_CHEV_W, POD_CHEV_H = 10, 16
 
 def pod_chevron(rgb, canvas=None):
-    """patch/common.c m1_make_chevron, pixel for pixel: a two segment stroke 2 px wide, 4 x 4 samples per pixel (integer eighths of
+    """The shared list chevron, pixel for pixel: a two segment stroke 2 px wide, 4 x 4 samples per pixel (integer eighths of
     a pixel), POD_CHEV_W x POD_CHEV_H. `canvas` (w, h) puts it right aligned and vertically centred on a larger transparent canvas."""
     from PIL import Image
     def seg2(px, py, ax, ay, bx, by):
@@ -975,7 +975,7 @@ SONGS_IMAGES = {'sg_play': ('play:filled', WHITE, 14, 16), 'sg_shuffle': ('shuff
                 'pod_ic_vslist': ('list', WHITE, None, 20), 'pod_ic_vsgrid': ('layout-grid', WHITE, None, 20), 'pod_ic_vssearch': ('search', WHITE, None, 20), 'pod_ic_vsselect': ('T:circle-check', WHITE, None, 20),
                 'pod_ic_vsartist': ('mic-vocal', WHITE, None, 20), 'pod_ic_vsalbumartist': ('user-star', WHITE, None, 20),
                 'pod_ic_vsrefresh': ('refresh-cw', WHITE, None, 20), 'pod_ic_vsserver': ('server', WHITE, None, 20),   # the Subsonic root's "..." card (patch/ndroot.c): Sync Now, Server Settings
-                'pod_ic_vssettings': ('sliders-horizontal', WHITE, None, 20),   # the NetEase root "..." popup's Settings row (patch/nepage.c)
+                'pod_ic_vssettings': ('sliders-horizontal', WHITE, None, 20),   # the NetEase root "..." popup's Settings row (patch/lvne.c)
                 'pod_ic_vsdownload': ('download', WHITE, None, 20),   # the Subsonic album page's "..." card (patch/lvalbum.c): Download Album
                 'pod_ic_vsadd': ('list-plus', WHITE, None, 20), 'pod_ic_vsnext': ('list-start', WHITE, None, 20), 'pod_ic_vsafter': ('list-end', WHITE, None, 20),   # the library album page's "..." popup (patch/lvalbum.c): Add to Playlist, Play Next, Play After
                 'pod_ic_vspin': ('pin', WHITE, None, 20), 'pod_ic_vsunpin': ('pin-off', WHITE, None, 20),   # a playlist's "..." card (patch/songs.c): Pin Playlist / Unpin Playlist
@@ -2017,7 +2017,6 @@ def replaced_names():
         list(SPEEDS) + list(PLAYALL) + list(WIFI_LOCK) + R3_NAMES))
 
 # Drawn by the preview builders of tools/pod_ui.py only (LVGL paints these on the device): committed, not in the package.
-# CARD_PIECE_IMAGES stay packaged because the NetEase AWTK cards pages still name them.
 PREVIEW_ONLY = frozenset(CARD_TALL_IMAGES + SWATCHES + [XF_DOTS[0]] + BT_VOL_IMAGES + COVER_IMAGES + ['pod_vol_track', 'pod_vol_fill'])
 
 def pod_row_names(): return sorted({n for n, _ in POD_ROWS.values()})

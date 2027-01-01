@@ -38,7 +38,7 @@ ICON = {T_SD: 'fo_ic_sd', T_OTG: 'pod_ic_usbmode', T_DIR: 'pod_ic_folders', T_LI
 
 
 def chevron(im, x, y):
-    """m1_make_chevron: a two segment stroke, 10 x 16, grey."""
+    """The shared list chevron: a two segment stroke, 10 x 16, grey."""
     d = ImageDraw.Draw(im)
     pts = [(x + 14 / 8, y + 14 / 8), (x + 68 / 8, y + 64 / 8), (x + 14 / 8, y + 114 / 8)]
     d.line(pts, fill=(0x8A,) * 3, width=2, joint='curve')

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Mock-up of a two-line album title on the album page (docs/modules/album-page.md): the 22 px title wraps at a space (a character only without a usable space) into at most two
-lines (m1_wrap2), the second cut with an ellipsis; a two-line title moves the artist, the year line, Shuffle + Play and the rows down by one O['AH_TITLE_LH'] line. A PIL approximation laid out
+lines, the second cut with an ellipsis; a two-line title moves the artist, the year line, Shuffle + Play and the rows down by one O['AH_TITLE_LH'] line. A PIL approximation laid out
 from the AH_* numbers (patch/offsets.inc). Sample data.
 
   preview_abtitle.py WORKDIR OUTDIR

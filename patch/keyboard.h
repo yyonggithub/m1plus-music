@@ -16,10 +16,6 @@ typedef void (*kb_cancel_fn)(void);
                        * up to KB_PASS_MAX bytes */
 typedef void (*kb_change_fn)(const char *text);
 typedef void (*kb_go_fn)(void);
-typedef void (*kb_cat_fn)(int cat);
-/* Show the four NetEase search category chips under the field on the keyboard page (selected 0 Artists, 1 Albums, 2 Songs,
- * 3 Playlists); a chip tap updates the selection and calls on_cat. -1 when no keyboard page is up or its asset has no chips. */
-int keyboard_set_categories(int selected, kb_cat_fn on_cat);
 /* Open the keyboard page over whatever is in front: a navbar (Back = cancel), a search field with the placeholder, and the pad.
  * flags: KB_DONE (the action key reads "Done"), KB_LONG (KB_MAX_LONG bytes), KB_PASSWORD. Returns 0 once up, -1 when another keyboard is there or the asset is not ours. */
 int keyboard_open(const char *title, const char *placeholder, const char *initial, kb_done_fn on_done,
@@ -87,28 +83,6 @@ int lvkb_prompt_open(const char *title, const char *hint, const char *initial, c
 #define KB_FLOAT_UP 3 /* the trackpad's floating caret is this much higher and lower */
 #define KB_FIELD_H 36
 #define KB_CLEAR_W 36 /* the clear button's touch area at the field's right end */
-/* NetEase search mode (keyboard_set_categories): the m1plus Search field between Back and Now Playing in the navbar, and one scrolling chip row below it */
-#define KB_SFIELD_X 59
-#define KB_SFIELD_Y 7
-#define KB_SFIELD_W 201
-#define KB_SFIELD_H 36
-#define KB_SFIELD_R 18
-#define KB_SFIELD_MAG_X 12
-#define KB_SFIELD_MAG_Y 10
-#define KB_SFIELD_TEXT_X 36
-#define KB_SFIELD_TEXT_W 129
-#define KB_SFIELD_CLEAR_X 165
-#define KB_SFIELD_CLEAR_W 36
-#define KB_CAT_Y 50 /* the NetEase category chips view under the navbar; pills at 50, separator at 82 */
-#define KB_CAT_H 34
-#define KB_CAT_CHIP_Y 0
-#define KB_CAT_CHIP_H 26
-#define KB_CAT_SEP_Y 32
-#define KB_CAT_LEFT 12
-#define KB_CAT_RIGHT 320
-#define KB_CAT_PAD 12
-#define KB_CAT_GAP 6
-#define KB_CAT_N 4
 /* A name entry (KB_DONE) has no search field: the field sits on the one row of a card, the Sign In page's row (tools/pod_keyboard.py NAME_*; the card is kb_card, the search fill kb_capsule) */
 #define KB_NAME_Y 56 /* the card's top (the row is 48 px) */
 #define KB_NAME_ROW 48

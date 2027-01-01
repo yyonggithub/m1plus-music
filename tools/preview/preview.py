@@ -345,7 +345,6 @@ def main():
     PI.lineout_bars(s).save(os.path.join(outdir, 'lineout.png'))   # the Line Out pill: bar off / on, then the pull-down's bar copies on
     if has_ui('m1plus_albums.bin'): run('preview_recent_albums.py', work, outdir)
     if has_ui('m1plus_settings.bin') and has_ui('m1plus_menu.bin'): run('preview_accent.py', work, outdir)
-    if has_ui('m1plus_nemusic.bin'): run('preview_netease.py', work, outdir)   # netease-*.png: the NetEase Cloud Music pages, Cached Songs, pickers and Sign In window (docs/modules/netease.md)
     with tempfile.TemporaryDirectory() as t:
         p = lambda n: os.path.join(t, n)
         run('preview_lockscreen.py', raw, p('lock.png'), f'release={raw}/ui/screensaver_page.bin',

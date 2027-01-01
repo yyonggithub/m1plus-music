@@ -2722,4 +2722,22 @@ def settings_tests(ctx):
     expect(not m.bitmaps, f'destroy frees the page bitmaps ({m.bitmaps})')
 
 
-SECTIONS = [browse_tests, login_tests, settings_tests]
+def preview_tests(ctx):
+    """NetEase Dark/Light manual frames and the retired AWTK preview mockup."""
+    expect = ctx.expect
+    from preview_manual import Ctx
+    import manual_shots_system as S
+    preview = open(os.path.join(ROOT, 'tools/preview/preview.py')).read()
+    expect(not os.path.exists(os.path.join(ROOT, 'tools/preview/preview_netease.py'))
+           and 'preview_netease' not in preview and 'm1plus_nemusic.bin' not in preview,
+           'the AWTK NetEase preview mockup is retired and preview.py has no old asset guard')
+    expect('netease' in S.SHOTS and 'netease-light' in S.SHOTS,
+           'the NetEase LVGL manual shots are registered in Dark and Light')
+    if 'netease' in S.SHOTS and 'netease-light' in S.SHOTS:
+        c = Ctx(WORK)
+        dark, light = S.SHOTS['netease'](c), S.SHOTS['netease-light'](c)
+        expect(dark.size == light.size == (320, 480), f'NetEase manual frames are full 320 x 480 screens ({dark.size}, {light.size})')
+        expect(dark.tobytes() != light.tobytes(), 'NetEase Dark and Light manual frames render different shared palette looks')
+
+
+SECTIONS = [browse_tests, login_tests, settings_tests, preview_tests]

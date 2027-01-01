@@ -92,27 +92,11 @@ void m1_show(void *w, int on);
 void m1_timer_stop(unsigned *t);
 /* The width of the text t in widget w's own font, rounded up to whole px (0 or less: it cannot be measured). */
 int m1_text_w(void *w, const unsigned *t);
-int m1_text_wn(void *w, int dots, const char *s, unsigned n);
-unsigned m1_utf8_mid(const char *v, unsigned lo, unsigned hi);
-void m1_fit(void *w, const char *v, int room);
-int m1_wrap2(void *w1, void *w2, const char *v, int room);
-typedef struct {
-    int x, y;
-} m1_tap_t;
-void m1_tap_at(m1_tap_t *t, void *e);
-int m1_tap_near(const m1_tap_t *t, void *e);
-int m1_title_gone(int off, int head);
-void m1_title_set(void *w, int *cur, int on);
-void m1_centre_pill(void *btn, int pw);
-void m1_pill_styles(void *btn, int pw, int ph, int glyph, int gap, int tw);
-int m1_make_marks(void *win, void *mark[2]);
-void *m1_make_chevron(void);
-/* The chevron bmp made for *light: rebuilt when pal_light() changed, updating *light. */
-void *m1_sync_chevron(void *bmp, int *light);
-void m1_capsule(void *canvas, int view_h, int x, int y, int w, int h, int r, unsigned c);
-void m1_scrim(void *scrim, int on);
 /* 1 when byte i of v continues a UTF-8 character. */
 static inline int m1_utf8_cont(const char *v, unsigned i) { return ((unsigned char)v[i] & 0xc0) == 0x80; }
+/* Bind fn to EVT_CLICK of the widget called name in win (ctx passed through); returns the widget, NULL if
+ * the page has none (or fn is NULL). */
+void *m1_bind(void *win, const char *name, int (*fn)(void *, void *), const void *ctx);
 /* Select All on a page's mark bits (count rows, nsel marked) over the rows can(ctx, i) accepts (NULL: all): nmark of them; all marked when nsel >= nmark, then none. Returns the new number marked. */
 unsigned m1_sel_all_can(unsigned char *sel, unsigned count, unsigned nsel, unsigned nmark, int (*can)(void *ctx, int i),
                         void *ctx);
@@ -121,9 +105,6 @@ static inline int m1_min(int a, int b) { return a < b ? a : b; }
 static inline int m1_max(int a, int b) { return a > b ? a : b; }
 /* The translated text f ("%d tracks") with n where it has its %d, into out (size bytes). */
 void m1_fmt(char *out, unsigned size, const char *f, int n);
-/* Bind fn to EVT_CLICK of the widget called name in win (ctx passed through); returns the widget, NULL if
- * the page has none (or fn is NULL). */
-void *m1_bind(void *win, const char *name, int (*fn)(void *, void *), const void *ctx);
 
 /* Cover tint, shared by Now Playing and the album page (patch/common.c). */
 /* A dark, slightly desaturated tone of a cover's average colour (r, g, b bytes), a color_t word (0xAABBGGRR, alpha ff). */

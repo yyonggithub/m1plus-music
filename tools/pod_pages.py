@@ -349,7 +349,7 @@ class HistSummary:
 
 class BigTitle:
     """A cards page's large title (tools/pod_settings.py TITLE_ITEM_H; the first layout item, in place of the top spacer): the page's title as the Songs page's large heading (tools/pod_ui.py large_title, pod_title_t in the
-    view pod_title), scrolling with the cards; the navbar's small title is hidden in the asset and the page's payload shows it once the large one has scrolled away (m1_title_gone)."""
+    view pod_title), scrolling with the cards; the navbar's small title is hidden in the asset and the page's payload shows it once the large one has scrolled away."""
 
 
 class LsHead:
@@ -953,7 +953,7 @@ LVGL_FS_PAGE = Page('m1plus_lvgl_fs', 'm1plus_lvgl_fs_page', 'Albums', kind='lvg
 EXTRA_PAGES = [LVGL_FS_PAGE]
 
 # Main Menu: the customise page (patch/menu.c builds its behaviour at run time), in the look of an Edit mode (docs/modules/menu.md): a row per item with the select mark at the left
-# (shown on Home or not; a tap on the row toggles it) and, on the shown rows, the reorder handle at the right (a press on it lifts the row, patch/lift.c). Two captions: the shown
+# (shown on Home or not; a tap on the row toggles it) and, on the shown rows, the reorder handle at the right (a press on it lifts the row). Two captions: the shown
 # rows under MENUCFG_TITLES[0], the hidden ones (the Extras page lists them) under MENUCFG_TITLES[1].
 MENUCFG_TITLES = ['On Home', 'In Extras']
 MENUCFG_PAGE = Page('m1plus_mainmenu', 'm1plus_mainmenu_page', 'Main Menu', kind='menucfg')

@@ -8,13 +8,8 @@
 static int sm_can(const m1_sel_t *s, int i) { return !s->can || s->can(s->ctx, i); }
 
 void m1_sel_free(m1_sel_t *s) {
-    int i;
-    if (s->own) free(s->bits);
-    s->bits = (unsigned char *)0, s->count = s->nsel = s->nmark = 0, s->own = 0;
-    for (i = 0; i < 2; ++i) {
-        if (s->mark[i]) bitmap_destroy(s->mark[i]);
-        s->mark[i] = (void *)0;
-    }
+    free(s->bits);
+    s->bits = (unsigned char *)0, s->count = s->nsel = s->nmark = 0;
 }
 
 static void sm_count(m1_sel_t *s) {
@@ -25,12 +20,11 @@ static void sm_count(m1_sel_t *s) {
 }
 
 int m1_sel_reset(m1_sel_t *s, unsigned count) {
-    if (s->own) free(s->bits);
-    s->bits = (unsigned char *)0, s->own = 0, s->count = s->nsel = s->nmark = 0;
+    m1_sel_free(s);
     if (!count) return 1;
     s->bits = calloc((count + 7) / 8, 1);
     if (!s->bits) return 0;
-    s->own = 1, s->count = count;
+    s->count = count;
     sm_count(s);
     return 1;
 }

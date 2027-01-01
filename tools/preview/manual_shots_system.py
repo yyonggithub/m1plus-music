@@ -37,6 +37,22 @@ def radio_np(h):
     m = station(h, 'SomaFM Groove Salad'); F.answers(m, rd_meta_head=M.NOW.title, rd_meta_sub=M.NOW.artist, rd_meta_serial=7); return F.rest(m)
 
 
+# ---- NetEase Cloud Music
+def netease_root(h):
+    """Signed in on the NetEase Cloud Music root page."""
+    N = h.sibling('lvne')
+    m = F.machine(N.LVNeMachine, answers=N.route({'account_answer': N.profile(nick='Miles Davis', vip=11)}), logged=True)
+    assert m.open() == 0
+    m.settle()
+    N.wait_for(m, lambda: m.model()['line'].startswith('Miles Davis'))
+    m.pump(2)
+    return F.rest(m)
+
+
+@live
+def netease(h): return netease_root(h)
+
+
 # ---- Subsonic
 @live
 def subsonic_root(h):
@@ -189,6 +205,7 @@ def sections_settings(h): return editor(h, 'lvedit_sections_open')[0]
 
 
 SHOTS = {'stats-week': stats_week, 'stats-top': stats_top, 'stats-home': stats_home, 'sections-settings': sections_settings, 'mainmenu-drag': mainmenu_drag, 'radio': radio, 'radio-np': radio_np,
+         'netease': netease, 'netease-light': F.lit(netease),
          'subsonic-root': subsonic_root, 'subsonic-folders': subsonic_folders, 'subsonic-signin': subsonic_signin, 'scrobble-settings': scrobble_settings, 'wifi-transfer': wifi_transfer,
          'wifi-settings': wifi_settings, 'bluetooth-settings': bluetooth_settings, 'appearance': appearance, 'accent-picker': accent_picker, 'led-settings': led_settings,
          'battery-history': battery_history, 'battery-activity': battery_activity, 'settings': settings, 'settings-library': settings_library}

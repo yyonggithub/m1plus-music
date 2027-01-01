@@ -30,16 +30,6 @@ typedef struct {
     unsigned ckey; /* the cover key (cc_album_key of the album row: the cache file's name) */
     void *bmp; /* the cover, side x side RGBA, once decoded */
     int art; /* 0 not tried, 1 bmp is the cover, 2 no cache file / no picture: the placeholder */
-    int fit; /* GRID_FIT_*: which texts have been cut to their width */
-    int tw, aw; /* title / artist length, in wide chars */
-    unsigned title[GRID_TEXT], artist[GRID_TEXT];
-    int mid; /* list mode: the title alone in the row, centred vertically */
-    int xw; /* a source's row: the width its marks / state value take from the text */
-    int favw; /* a favourite's row: FS_STAR_ROOM, the width its star takes from the title */
-    int load; /* a source's cover on its way */
-    int subx; /* list mode: the grey line starts this far right of the text */
-    int nochev; /* list mode with chevrons: this row opens nothing */
-    int markw; /* list mode without chevrons: > 0, the texts end this far after LIST_TEXT_X */
     unsigned qkey
         [4]; /* a mosaic tile (grid_mosaic): the distinct cover keys, nq of them (0..4), qi of them already placed in bmp */
     int nq, qi, qok; /* qok: how many of the qi placed decoded */
@@ -50,7 +40,6 @@ typedef struct {
 
 typedef struct {
     void *win; /* the page's window (the image loader wants one) */
-    void *st_title, *st_sub; /* the hidden labels whose styles are the album and artist text styles */
     int side; /* the cover size (GRID_COVER, or the Albums list mode's) */
     int round; /* corner radius in px, 0: square */
     int blend; /* 1: the corners are cut in the bitmap's alpha (drawn over a background that changes, the Albums list's
@@ -59,13 +48,7 @@ typedef struct {
     grid_tile_t *tiles; /* n tiles, heap */
     int n;
     void *placeholder; /* bitmap of the disc */
-    void *chev; /* the list rows' chevron (m1_make_chevron), made on first use; freed by grid_free */
-    const void *az; /* the Albums list's az_t (patch/azlist.h) */
     unsigned clock;
-    void *spin[8]; /* the cover spinner's frames */
-    int spin_px, spin_n;
-    int person; /* 1: the pictures are artists' */
-    int cols, colp, margin, rgap, cell_h, pitch, text;
     /* the file of a cover key as "file://<path>" into out (80 bytes), NULL when there is none; NULL here: the Cover Flow cache file (cc_url). A source's page sets it. */
     const char *(*url)(char *out, unsigned key);
 } grid_t;
@@ -110,55 +93,3 @@ int grid_mosaic_keys(void *songs, void *albums, unsigned *key, int *miss);
 static inline int grid_list_same(void *cur, void *list, unsigned count, void *first) {
     return list && cur == list && deque_size(cur) == count && (!count || deque_at(cur, 0) == first);
 }
-
-/* ---- NetEase compatibility: old AWTK painting helpers ---- */
-#define GRID_NAV_TITLE_H 22 /* the navbar's small title's height */
-static inline int grid_sv_off(void *sv) { return sv ? I(sv, SC_YOFF) : 0; }
-static inline void grid_sv_redraw(void *sv) { widget_invalidate_force(sv, (void *)0); }
-static inline void grid_set_press(int *press, int p, void *sv) {
-    if (*press == p) return;
-    *press = p;
-    grid_sv_redraw(sv);
-}
-static inline void grid_press_end(int *down, int *press, void *sv) {
-    *down = 0;
-    grid_set_press(press, 0, sv);
-}
-static inline void grid_ev_local(void *view, void *e, int *pt) {
-    pt[0] = I(e, PE_X), pt[1] = I(e, PE_Y);
-    widget_to_local(view, pt);
-}
-static inline int grid_scroll_bind(void *sv, int (*h)(void *, void *), void *title, int *title_on) {
-    int noscroll = !widget_on(sv, EVT_SCROLL, h, (void *)0) || !widget_on(sv, EVT_SCROLL_END, h, (void *)0);
-    if (noscroll && title) widget_set_visible(title, 1, 0);
-    if (title_on) *title_on = noscroll;
-    return noscroll;
-}
-static inline void grid_fade(void *fade, int on) {
-    widget_set_visible(fade, on, 0);
-    widget_set_sensitive(fade, 0);
-}
-static inline void grid_icons(void *w, const char *normal, const char *pressed) {
-    widget_set_prop_str(w, "style:normal:icon", normal);
-    widget_set_prop_str(w, "style:over:icon", normal);
-    widget_set_prop_str(w, "style:pressed:icon", pressed);
-}
-static inline void grid_title_end(void *title, int end) { widget_resize(title, end - NAV_TITLE_X, GRID_NAV_TITLE_H); }
-void grid_set(grid_tile_t *t, const char *album, const char *artist, unsigned ckey);
-int grid_cell_x(int i);
-int grid_cell_y(int i, int origin_y);
-int grid_cell_at(int x, int y, int origin_y, int count);
-int grid_x(const grid_t *g, int i);
-int grid_y(const grid_t *g, int i, int origin_y);
-int grid_hit(const grid_t *g, int x, int y, int origin_y, int count);
-int grid_moving(void *sv);
-void grid_blit(void *canvas, grid_t *g, grid_tile_t *t, int x, int y, int view_h);
-void grid_blit_from(void *canvas, void *bmp, int sx, int sy, int w, int h, int x, int y, int view_h);
-void grid_mark_draw(void *canvas, void *bmp, int x, int top, int view_h);
-void grid_text(void *canvas, grid_tile_t *t, int pass, int x, int y, int w, int h, int view_h);
-void grid_paint(void *canvas, grid_t *g, int first, int last, int origin_y, int view_h,
-                grid_tile_t *(*tile_of)(void *, int), void *ctx);
-void grid_paint_base(void *canvas, grid_t *g, int first, int last, int base, int origin_y, int view_h,
-                     grid_tile_t *(*tile_of)(void *, int), void *ctx);
-void grid_wall_name(void *canvas, grid_t *g, const grid_tile_t *t, int x, int y);
-void grid_plc_name(void *canvas, grid_t *g, const grid_tile_t *t, const char *name, int x, int y, int view_h);

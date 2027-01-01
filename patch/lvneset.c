@@ -79,8 +79,7 @@ static void lvn_rebuild(void) {
     lvns.quality = ne_quality_get();
     lvns.cmode = ne_cache_mode();
     if (lvns.page == LVS_PAGE_SET) {
-        lvn_add(LN_ROW_QUALITY, 0, TR("Audio Quality"), lvn_quality_text(lvns.quality),
-                "pod_ci_sliders_vertical");
+        lvn_add(LN_ROW_QUALITY, 0, TR("Audio Quality"), lvn_quality_text(lvns.quality), "pod_ci_sliders_vertical");
         lvn_add(LN_ROW_CACHE, 0, TR("Cache"), TR(ne_cache_mode_key(lvns.cmode)), "pod_ci_hard_drive");
         lvn_add(LN_NOTE, 0, TR("Caches played songs on the card, up to 8 GB."), (const char *)0, (const char *)0);
     } else if (lvns.page == LVS_PAGE_QUALITY) {
@@ -183,8 +182,10 @@ static void lvn_act(int what, int arg) {
     if (idx < 0 || idx >= lvns.nrows) return;
     const lvns_row *r = &lvns.rows[idx];
     if (lvns.page == LVS_PAGE_SET) {
-        if (r->kind == LN_ROW_QUALITY) lvn_push(LVS_PAGE_QUALITY);
-        else if (r->kind == LN_ROW_CACHE) lvn_push(LVS_PAGE_CACHE);
+        if (r->kind == LN_ROW_QUALITY)
+            lvn_push(LVS_PAGE_QUALITY);
+        else if (r->kind == LN_ROW_CACHE)
+            lvn_push(LVS_PAGE_CACHE);
     } else if (lvns.page == LVS_PAGE_QUALITY) {
         if (r->kind == LN_CHECK_QUALITY) {
             ne_quality_set(r->arg);

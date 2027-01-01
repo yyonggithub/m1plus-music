@@ -32,6 +32,14 @@ def registry_tests(ctx):
     raw = os.path.join(WORK, 'rootfs/release/assets/default/raw/ui')
     for name in ('m1plus_nemusic', 'm1plus_nelogin', 'm1plus_neset', 'm1plus_netquality', 'm1plus_necache', 'm1plus_lupick'):
         expect(not os.path.exists(os.path.join(raw, name + '.bin')), f'the legacy {name} AWTK asset is not built')
+    for f in ('necompat.c', 'nerowmenu.c', 'nerowmenu.h', 'viewsort.c', 'viewsort.h', 'lift.c'):
+        expect(not os.path.exists(os.path.join(ROOT, 'patch', f)), f'the legacy AWTK compatibility source {f} is removed')
+    src = '\n'.join(open(os.path.join(ROOT, 'patch', f), encoding='utf-8').read()
+                     for f in sorted(os.listdir(os.path.join(ROOT, 'patch'))) if f.endswith(('.c', '.h')))
+    for tok in ('keyboard_set_categories', 'kb_cats', 'KB_CAT_', 'KB_SFIELD_', 'fs_star_after', 'nerowmenu', 'necompat'):
+        expect(tok not in src, f'the removed NetEase/AWTK symbol {tok} is gone from patch sources')
+    expect(all(sym not in PSYMS for sym in ('keyboard_set_categories', 'nerowmenu_zone_x', 'm1_sync_chevron', 'vs_bind')),
+           'the removed NetEase/AWTK helper symbols are not in the payload')
     expect('netease-quality' in P.SETTING_FILES and 'netease-cache' in P.SETTING_FILES and P.INFO_SFOLD == P.INFO_SF + 85 and P.INFO_DUR == P.INFO_SFOLD + 1,
            'the quality and cache setting files are listed and the Settings Files rows still fit')
 
@@ -2329,15 +2337,6 @@ def page_m(answers=None, logged=False):
     m.wtext[m.widgets['ne_sfield_text']] = ''
     m.wtext[m.widgets['ne_sfield_hint']] = ''
     return m
-
-
-def page_open(m):
-    m.calls = []
-    return _s32(m.call(PSYMS['nemusic_open'], count=120_000_000))
-
-
-def page_tick(m):
-    return m.call(m.timers[-1][0], a0=0, count=120_000_000)
 
 
 def _body(x):

@@ -4,7 +4,6 @@
  * (the music favourites only: the Library filter drops the Podcasts and Audiobooks rows) and kept as hashes. Nothing here runs SQL per row or per paint.
  */
 #pragma once
-#include "grid.h"
 
 /* 1 when (name, path, cue_start, cue_end) is a favourite: the fields of a stock song record (REC_NAME, REC_PATH, REC_CUE_START, REC_CUE_END). Reads the set first when it is dirty; 0 when
  * the query failed, there is no memory, or the set was full when the song's row came (FS_MAX). */
@@ -13,4 +12,3 @@ int fs_has(const char *name, const char *path, int cue_start, int cue_end);
 int fs_has_rec(void *rec);
 /* A favourite was added or removed (or may have been: stock's own star changes the table without calling us): the next lookup reads the set again. */
 void fs_dirty(void);
-void fs_star_after(void *canvas, void *win, const grid_tile_t *t, int x, int y, int h, int view_h);

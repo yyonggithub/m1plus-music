@@ -73,8 +73,6 @@ STATE = {
     'm1plus_podcastregion': {'shown': {'pod_check0'}},
     'm1plus_podcastsettings': {'values': {'pod_value1': 'Apple Podcasts', 'pod_value2': 'Automatic'}, 'switches': {'pod_switch0': True}},
     'm1plus_podcastdirectory': {'shown': {'pod_check0'}},
-    'm1plus_necache': {'shown': {'pod_check0'}},
-    'm1plus_neset': {'values': {'pod_value0': 'Lossless', 'pod_value1': 'While Playing'}},
     'm1plus_psmem': {'shown': {'pod_check2'}},
     'm1plus_psrg': {'shown': {'pod_check1'}},
     'm1plus_psdsd': {'shown': {'pod_check0'}},
@@ -863,8 +861,6 @@ def main():
            ('Library > Podcasts', draw_page(s, 'm1plus_podcastsettings')),
            ('Podcasts > Directory', draw_page(s, 'm1plus_podcastdirectory')),
            ('Podcasts > Region', draw_page(s, 'm1plus_podcastregion')),
-           ('NetEase Settings', draw_page(s, 'm1plus_neset')),
-           ('NetEase Settings > Cache', draw_page(s, 'm1plus_necache')),
            ], out)
     # Buttons & Power (docs/modules/keyspower.md): the Settings list with the System row, the page and its two pickers, in English and in two long languages (out/preview/keyspower/)
     for loc, tag in (('en_US', 'en'), ('ge_DE', 'de'), ('ru_RU', 'ru')):

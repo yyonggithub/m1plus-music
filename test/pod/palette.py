@@ -1301,7 +1301,7 @@ def press_tests(ctx):
             for k, v in w.props:
                 if isinstance(v, str) and v.upper().startswith(('#333335', '#3A3A3D')) and 'color' in k: hits.setdefault(v[:7].upper(), set()).add((f, w.name))
     plays = {w for _, w in hits.get('#333335', ())}
-    expect(plays <= {'btn_play', 'btn_shuffle', 'ne_play', 'ne_shuffle'} and {w for _, w in hits.get('#3A3A3D', ())} <= {'btn_shuffle', 'btn_repeat'}, f'#333335 only on the Play / Shuffle pills, #3A3A3D only on the Queue buttons ({hits})')
+    expect(plays <= {'btn_play', 'btn_shuffle'} and {w for _, w in hits.get('#3A3A3D', ())} <= {'btn_shuffle', 'btn_repeat'}, f'#333335 only on the Play / Shuffle pills, #3A3A3D only on the Queue buttons ({hits})')
 
 
 def own_roles_tests(ctx):
@@ -1338,7 +1338,7 @@ def own_roles_tests(ctx):
 
 
 def shared_light_roles_tests(ctx):
-    """The shared Light theme roles: destructive red, row-sheet glyph bitmap and the shared chevron."""
+    """The shared Light theme roles: destructive red and row-sheet glyph bitmap."""
     expect = ctx.expect
     import pod_roles
 
@@ -1376,38 +1376,6 @@ def shared_light_roles_tests(ctx):
     _, _, got = bits(m, b)
     expect(got == tuple((c << 24) | (O['RM_DOTS_RGB'] & 0xffffff) for c in cov), 'rowmenu_make_bmp Dark stays the source coverage and #8C8C8C rgb')
 
-    # Chevron: the generated list glyph follows the palette (#8A8A8A Dark, flipped in Light, like the pod_chev asset).
-    def chev(mode):
-        m = LM(mode)
-        b = m.call(PSYMS['m1_make_chevron'], count=20_000_000)
-        return bits(m, b)
-    w, h, light_px = chev(b'2\n')
-    _, _, dark_px = chev(None)
-    light_rgb = word(L.map_colour((0x8a, 0x8a, 0x8a, 0), 'light', 'neutral')) & 0xffffff
-    dark_rgb = 0x8a8a8a
-    expect((w, h) == (10, 16) and all((p & 0xffffff) == light_rgb for p in light_px)
-           and all((p & 0xffffff) == dark_rgb for p in dark_px)
-           and [p >> 24 for p in light_px] == [p >> 24 for p in dark_px] and any(p >> 24 for p in dark_px),
-           f'the shared chevron maps #8A8A8A through the palette in Light and keeps its coverage ({sorted({p & 0xffffff for p in light_px})}, {sorted({p & 0xffffff for p in dark_px})})')
-
-    # Live look changes: the shared chevron rebuilds on a look change instead of keeping the old look.
-    expect('m1_sync_chevron' in PSYMS, 'the shared chevron has a look-aware paint refresh')
-    if 'm1_sync_chevron' in PSYMS:
-        m = LM(b'2\n', hook=True); look = m.alloc(4); m.setword(look, 0)
-        c1 = m.call(PSYMS['m1_sync_chevron'], a0=0, a1=look, count=20_000_000)
-        _, _, p1 = bits(m, c1)
-        m.fs[BG_FILE] = b'0\n'; m.call(PSYMS['pal_bg_set'], a0=0, count=2_000_000)
-        c2 = m.call(PSYMS['m1_sync_chevron'], a0=c1, a1=look, count=20_000_000)
-        _, _, p2 = bits(m, c2) if c2 in m.bitmaps else (0, 0, ())
-        expect(c2 != c1 and c1 not in m.bitmaps and m.word(look) == 0
-               and all((p & 0xffffff) == dark_rgb for p in p2),
-               f'm1_sync_chevron rebuilds the chevron on a Light -> Dark look change ({c1:#x} -> {c2:#x})')
-        m.fs[BG_FILE] = b'2\n'; m.call(PSYMS['pal_bg_set'], a0=2, count=2_000_000)
-        c3 = m.call(PSYMS['m1_sync_chevron'], a0=c2, a1=look, count=20_000_000)
-        _, _, p3 = bits(m, c3) if c3 in m.bitmaps else (0, 0, ())
-        expect(c3 != c2 and c2 not in m.bitmaps and m.word(look) == 1
-               and all((p & 0xffffff) == light_rgb for p in p3),
-               f'm1_sync_chevron rebuilds the chevron on a Dark -> Light look change ({c2:#x} -> {c3:#x})')
 
 
 SECTIONS = [hooks_tests, flip_tests, style_tests, image_tests, model_tests, setting_tests, settings_tests, accent_map_tests, accent_image_tests, accent_setting_tests, accent_picker_tests, roles_tests, press_tests, own_roles_tests, tinted_tests, bar_follow_tests, findings_tests, rest_glyph_tests, shared_light_roles_tests]

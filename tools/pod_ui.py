@@ -969,7 +969,7 @@ RM_ICON_X, RM_TEXT_X, RM_TEXT_R = 14, 48, 22                  # Now Playing's Mo
 RM_LABEL_PX = 18
 
 
-def row_menu(queue=False, pins=False, album=False, net=False):
+def row_menu(queue=False, pins=False, album=False):
     """(scrim, card): the track rows' "..." menu, shared by the album page and the Songs page (patch/rowmenu.c, docs/modules/rowmenu.md): a bottom sheet as Now Playing's More sheet
     (tools/mod_lists.py edit_playmore): the window's dim scrim, a full-width card at the window's foot in that sheet's glass, five PM_ROW_H rows filling it, each a transparent button
     (6 % white pressed) with a bare 24 px glyph and the 18 px white label, the sheet's 13 % white hairline above every row but the first. Rows: Play Next, Play After, Add to Playlist, Favorite (the payload swaps its label and star), Get Info, Pin Song (the payload swaps its label and glyph to Unpin Song, and hides it for a row that is not a song of the card), Remove from Playlist (shown on a stock playlist's songs page only, moved up when Pin Song is hidden; the glass as high as the rows shown).
@@ -977,14 +977,9 @@ def row_menu(queue=False, pins=False, album=False, net=False):
     queue: the Queue page's sheet, three rows (Play Next, Play After, Remove from Queue) on the three-row glass.
     pins: the Artists page's long press sheet, three rows: Play, Shuffle, Unpin Album (the payload sets Pin Artist / Unpin Artist).
     album: the album long press sheet (Home pins, Recently Played, Albums page, Playlists page), six rows in three groups on pc_sheet6: Play, Shuffle | Pin / Unpin, Add to Playlist | Play Next, Play After (Home shrinks it to three rows for a pinned artist, and two for a pinned song)."""
-    from mod_icons import RM_MENU_ICONS, RM_REMOVE, RM_PIN_ICONS, RM_DL_ICONS, BARE_PX
+    from mod_icons import RM_MENU_ICONS, RM_REMOVE, RM_PIN_ICONS, BARE_PX
     hairs = OFFSETS['RM_HAIRS']
-    if net:
-        # The eight fixed slots stay (RM_NEMUSIC_ROWS); the payload words only the rows it shows, so slots 6 and 7 ("Cancel", "Play Now") are placeholders never shown.
-        keys = ('Play Now', 'Play Next', 'Play After', 'Download', 'Cancel Download', 'Remove', 'Cancel', 'Play Now')
-        icons = (RM_PIN_ICONS[0], RM_MENU_ICONS[0], RM_MENU_ICONS[1]) + RM_DL_ICONS + (RM_REMOVE, RM_DL_ICONS[1], RM_PIN_ICONS[0])
-        glass, rows, hairs = 'pc_sheet8', OFFSETS['RM_NEMUSIC_ROWS'], OFFSETS['RM_MAX_HAIRS']
-    elif album:
+    if album:
         keys, icons, glass, rows = ALBUM_SHEET_KEYS, RM_PIN_ICONS + (RM_MENU_ICONS[2],) + RM_MENU_ICONS[:2], ALBUM_SHEET_GLASS, OFFSETS['RM_ALBUM_ROWS']
     elif pins:
         keys, icons, glass, rows = PIN_KEYS, RM_PIN_ICONS, RM_QUEUE_GLASS, OFFSETS['RM_QUEUE_ROWS']
@@ -1152,7 +1147,7 @@ def view_sort_card(sort_keys=VS_SORT_KEYS, view_keys=VS_VIEW_KEYS, search_key=VS
     the vs_hair widget, which the payload hides with the row), pressed 6 % white. Widget slots: the sorts are vs_item0..3, Grid vs_item4, List vs_item5, Search vs_item6 (laid out Search,
     Grid, List, then the sorts; Search has a glyph and no tick). The card is at its widest (PL_CARD_MAX); the payload narrows it to the language. The Albums page's texts are the defaults; the Artists page
     (patch/artists.c) gives its own: Name for the sort (a card offers the first sort rows it needs and hides the rest), Artists / Album Artists as the two view rows (the Show group) and Search Artists.
-    The Playlists page (patch/playlists.c) gives four action rows instead of Search and Select (act_keys, with the glyph image names act_glyphs): slots 6..9; the NetEase page (patch/nepage.c) gives Select in slot 6 (slot 7 holds a second Select label because vs_bind requires both rows, but the page never offers it).
+    The Playlists page (patch/playlists.c) gives four action rows instead of Search and Select (act_keys, with the glyph image names act_glyphs): slots 6..9.
     grid_sub (the Albums page): the Grid row also has the grey second line vs_sub4 ("2 Columns" .. "4 Columns" while the grid is shown); no other card has it.
     red_keys: the action rows whose label is RED_RGB (a destructive row: Radio's Clear Recently Played)."""
     from mod_icons import GLASS_VIEWSORT
@@ -1450,8 +1445,8 @@ def build_songs_page(page):
     # a playlist's header (patch/songs.c, class 0xff13): the name and the count, centred under the mosaic the payload paints; the payload moves the pills down and
     # shows these two (hidden and insensitive here, like every decoration it shows later)
     hname = hidden(label('sg_hname', o['PH_NAME_X'], o['PH_NAME_Y'], o['PH_NAME_W'], o['PH_NAME_H'], '', 22, INK_RGB, 'center'))
-    hname2 = hidden(label('sg_hname2', o['PH_NAME_X'], o['PH_NAME_Y'] + o['AH_TITLE_LH'], o['PH_NAME_W'], o['PH_NAME_H'], '', 22, INK_RGB, 'center'))   # the name's second line (m1_wrap2)
-    for lab in (hname, hname2):   # vertically middle, no side margins: m1_wrap2 fits each line to the full PH_NAME_W
+    hname2 = hidden(label('sg_hname2', o['PH_NAME_X'], o['PH_NAME_Y'] + o['AH_TITLE_LH'], o['PH_NAME_W'], o['PH_NAME_H'], '', 22, INK_RGB, 'center'))   # the name's second line
+    for lab in (hname, hname2):   # vertically middle, no side margins: each line fits the full PH_NAME_W
         for k, v in (('text_align_v', 'middle'), ('margin_left', '0'), ('margin_right', '0')): styled(lab, ('normal',), k, v)
     # the library's flat pills, and a playlist's header disc and pill (the album page's; hidden, patch/songs.c sg_pills shows one set)
     pills, ptext = play_header(o['PH_BTN_Y'])
@@ -1535,7 +1530,7 @@ def build_album_page(page):
             styled(lab, (st,), 'font_size', str(px))
             styled(lab, (st,), 'text_color', colour)
             styled(lab, (st,), 'text_align_h', 'center')
-            if name == 'ab_title':   # no side margins: m1_wrap2 fits each line to the full AH_TEXT_W
+            if name == 'ab_title':   # no side margins: each line fits the full AH_TEXT_W
                 styled(lab, (st,), 'margin_left', '0')
                 styled(lab, (st,), 'margin_right', '0')
         kids.append(lab)
@@ -2037,7 +2032,7 @@ def build_lockwall_page(page):
 
 def build_menucfg_page(page):
     """The Control Center page (patch/pulldown.c, kind pdcfg: a row per tile) and the Main Menu page (patch/menu.c): a row per item in the default order, both edit_rows (the mark and the handle) between
-    two captions; the payload (patch/lift.c m1_wl_*) orders the rows, sets the marks and shows the veil and the handle."""
+    two captions; the payload orders the rows, sets the marks and shows the veil and the handle."""
     root = Widget('window', 0, 0, 0, 0, [('name', page.name)])
     styled(root, ('normal', 'disable', 'focused'), 'bg_color', '#000000')
     root.children.append(navbar(page.title, restore=True))
@@ -3127,7 +3122,7 @@ def keyboard_pad_widgets():
 
 def build_keyboard_page(page):
     """The keyboard page (patch/keyboard.c keyboard_open): the search field is kb_capsule (fill and magnifier) under a transparent kb_field; a name entry (KB_DONE) hides it, shows kb_card
-    (Radio's Add by URL row) and moves kb_field onto the row. keyboard_set_categories reflows the field to m1plus Search's 250 px capsule, shows kb_search_close after it and the category row."""
+    (Radio's Add by URL row) and moves kb_field onto the row."""
     root = Widget('window', 0, 0, 0, 0, [('name', page.name)])
     styled(root, ('normal', 'disable', 'focused'), 'bg_color', '#000000')
     root.children.append(navbar(page.title))
@@ -3140,9 +3135,6 @@ def build_keyboard_page(page):
     field = text_field(PK.FIELD_X, PK.FIELD_Y, PK.FIELD_W, PK.FIELD_H, '#00000000', 0, PK.FIELD_TEXT_X, tw, PK.FIELD_PX, PK.KB_GREY, PK.KB_INK, PK.CARET_Y,
                        PK.FIELD_CLEAR_X, PK.FIELD_CLEAR_W, None, True)   # sensitive: stock's hit test does not look into an insensitive parent
     root.children.append(field)
-    root.children.append(hidden(kb_view('kb_cats', 0, PK.CAT_Y, SCREEN_W, PK.CAT_H, '#000000')))   # the NetEase search categories, shown by keyboard_set_categories
-    root.children += style_labels((('kb_cat_on', 16, SURFACE_RGB, 'center'), ('kb_cat_off', 16, INK_RGB, 'center')),
-                                  {'kb_cat_on': '#E5E5EA', 'kb_cat_off': SURFACE_RGB})
     root.children += keyboard_pad_widgets()
     return root
 

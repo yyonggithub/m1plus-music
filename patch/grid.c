@@ -17,8 +17,6 @@ void grid_shape(grid_t *g, int side, int round, int blend) {
 int grid_init(grid_t *g, void *win, int n, int side, int round) {
     memset(g, 0, sizeof *g);
     g->win = win, g->n = n;
-    g->cols = GRID_COLS, g->colp = GRID_COL_PITCH, g->margin = GRID_MARGIN, g->rgap = GRID_ROW_GAP;
-    g->cell_h = GRID_CELL_H, g->pitch = GRID_PITCH, g->text = 1;
     grid_shape(g, side, round, 0);
     g->tiles = calloc((unsigned)n, sizeof(grid_tile_t));
     return g->tiles != (grid_tile_t *)0;
@@ -39,13 +37,7 @@ void grid_drop(grid_t *g) {
 }
 
 void grid_free(grid_t *g) {
-    int i;
     grid_drop(g);
-    for (i = 0; i < 8; ++i)
-        if (g->spin[i]) bitmap_destroy(g->spin[i]);
-    memset(g->spin, 0, sizeof g->spin);
-    if (g->chev) bitmap_destroy(g->chev);
-    g->chev = (void *)0;
     free(g->tiles);
     g->tiles = (grid_tile_t *)0;
 }
@@ -132,10 +124,9 @@ void grid_art(grid_t *g, grid_tile_t *t) {
 void grid_art_url(grid_t *g, grid_tile_t *t, const char *file) {
     unsigned *px;
     void *b;
-    grid_free_art(t);
     t->art = 2;
     if (!file || !(b = grid_bitmap(g, &px))) return;
-    if (cc_decode(g->win, file, 1, (unsigned)g->side, g->person ? 2 : 1, px)) {
+    if (cc_decode(g->win, file, 1, (unsigned)g->side, 1, px)) {
         grid_round(g, px);
         t->bmp = b, t->art = 1;
     }
@@ -146,7 +137,6 @@ void grid_art_url(grid_t *g, grid_tile_t *t, const char *file) {
 void grid_art_res(grid_t *g, grid_tile_t *t, const char *name) {
     unsigned *px;
     void *b;
-    grid_free_art(t);
     t->art = 2;
     if (!(b = grid_bitmap(g, &px))) return;
     if (cc_decode(g->win, name, 0, (unsigned)g->side, 1, px)) {

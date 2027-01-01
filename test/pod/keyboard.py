@@ -5,7 +5,7 @@ and the strings in every language. The compiled payload runs under Unicorn; the 
 recorded), the field's width is the stb model's (tools/awtk_text.py)."""
 import functools, importlib.util, os, sys
 from harness import *   # noqa: F401,F403  (test/patch.py initialises the harness before loading a module)
-import awtk_strings, cdefs, pod_keyboard as PK
+import awtk_strings, awtk_ui, cdefs, pod_keyboard as PK
 from awtk_text import Ttf, StbText
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -76,7 +76,7 @@ def keyboard_machine(m=None):
     pad, win = m.widgets['kb_pad'], m.alloc(0x80)
     for w, y, parent in ((pad, PAD_Y, win), (win, WIN_Y, 0)):
         m.setword(w, 0); m.setword(w + 4, y); m.setword(w + 8, 320); m.setword(w + 0xc, 450 if w == win else PK.KB_H); m.setword(w + 0x44, parent)
-    for n, parent in (('kb_strip', win), ('kb_cands', m.widgets['kb_strip']), ('kb_field', win), ('kb_cats', win)):   # the candidates view in the strip in the window, the field and categories view in the window (widget_to_local walks the parents)
+    for n, parent in (('kb_strip', win), ('kb_cands', m.widgets['kb_strip']), ('kb_field', win)):   # the candidates view in the strip in the window, the field in the window (widget_to_local walks the parents)
         for off, k in ((0, 'x'), (4, 'y'), (8, 'w'), (0xc, 'h')): m.setword(m.widgets[n] + off, m.props[(m.widgets[n], k)])
         m.setword(m.widgets[n] + 0x44, parent)
     return m
@@ -197,10 +197,13 @@ def base_tests(ctx):
            and DEFS['KB_EDGE'] == PK.KB_EDGE and DEFS['KB_KEYS'] == PK.KB_KEYS == 26 and DEFS['KB_MAX'] == PK.KB_MAX and DEFS['KB_POP_W'] == PK.KB_POP_W == 46 and DEFS['KB_POP_H'] == PK.KB_POP_H == 50
            and DEFS['KB_POP_GAP'] == PK.KB_POP_GAP and DEFS['KB_STEM_UP'] == PK.KB_STEM_UP and DEFS['KB_TEXT_X'] == PK.FIELD_TEXT_X and DEFS['KB_TEXT_W'] == PK.FIELD_TEXT_W and DEFS['KB_CARET_GAP'] == PK.CARET_GAP and (DEFS['KB_CARET_W'], DEFS['KB_CARET_H'], DEFS['KB_FLOAT_UP']) == (PK.CARET_W, PK.CARET_H, PK.FLOAT_UP) and DEFS['KB_CARET_Y'] == PK.CARET_Y
            and (DEFS['KB_FIELD_H'], DEFS['KB_CLEAR_W']) == (PK.FIELD_H, PK.FIELD_CLEAR_W) and [DEFS['KB_' + n] for n in ('NAME_Y', 'NAME_ROW', 'NAME_X', 'NAME_DY', 'NAME_FIELD_W', 'NAME_TW')] == [PK.NAME_Y, PK.NAME_ROW, PK.NAME_X, PK.NAME_DY, PK.NAME_FIELD_W, PK.NAME_TW]
-           and [DEFS['KB_' + n] for n in ('CAT_Y', 'CAT_H', 'CAT_CHIP_Y', 'CAT_CHIP_H', 'CAT_SEP_Y', 'CAT_LEFT', 'CAT_RIGHT', 'CAT_PAD', 'CAT_GAP')] == [PK.CAT_Y, PK.CAT_H, PK.CAT_CHIP_Y, PK.CAT_CHIP_H, PK.CAT_SEP_Y, PK.CAT_LEFT, PK.CAT_RIGHT, PK.CAT_PAD, PK.CAT_GAP]
-           and [DEFS['KB_' + n] for n in ('SFIELD_X', 'SFIELD_Y', 'SFIELD_W', 'SFIELD_H', 'SFIELD_R', 'SFIELD_MAG_X', 'SFIELD_MAG_Y', 'SFIELD_TEXT_X', 'SFIELD_TEXT_W', 'SFIELD_CLEAR_X', 'SFIELD_CLEAR_W')] == [PK.SFIELD_X, PK.SFIELD_Y, PK.SFIELD_W, PK.SFIELD_H, PK.SFIELD_R, PK.SFIELD_MAG_X, PK.SFIELD_MAG_Y, PK.SFIELD_TEXT_X, PK.SFIELD_TEXT_W, PK.SFIELD_CLEAR_X, PK.SFIELD_CLEAR_W]
-           and DEFS['KB_CAT_N'] == len(PK.CATS) == 4
            and DEFS['KB_WIN_H'] == 450, 'patch/keyboard.h and tools/pod_keyboard.py agree on every number')
+    src = open(os.path.join(ROOT, 'patch', 'keyboard.h')).read() + open(os.path.join(ROOT, 'patch', 'keyboard.c')).read()
+    expect(not any(t in src for t in ('keyboard_set_categories', 'kb_cats', 'KB_CAT_', 'KB_SFIELD_', 'kb_search_layout'))
+           and 'keyboard_set_categories' not in PSYMS
+           and not any(k.startswith(('KB_CAT_', 'KB_SFIELD_')) for k in DEFS)
+           and not any(hasattr(PK, n) for n in ('CATS', 'CAT_Y', 'SFIELD_X')),
+           'the NetEase keyboard category mode and its geometry are gone, leaving the surviving keyboard')
     pad = node('kb_pad')
     expect((pad.x, pad.y, pad.w, pad.h) == (0, 270, 320, 180) and pad.get('style:normal:bg_color') == '#1C1C1E', 'the pad is 180 px high at the bottom of the 450 px window (the bottom of the 480 px screen), #1C1C1E')
     lay = PK.layout('abc')
@@ -243,13 +246,11 @@ def base_tests(ctx):
     expect((card.x, card.y, card.w, card.h) == (10, 56, 300, 48) and card.get('visible') == 'false' and card.get('sensitive') == 'false' and [c.name for c in t.children].index('kb_card') < [c.name for c in t.children].index('kb_field'),
            'kb_card is the Sign In card\'s one row, hidden, under the field')
     expect(node('kb_search_close') is None, 'the keyboard search layout has no round X button after the field: only the inner clear disc')
-    cats, cat_on, cat_off = node('kb_cats'), node('kb_cat_on'), node('kb_cat_off')
-    expect((cats.x, cats.y, cats.w, cats.h) == (0, PK.CAT_Y, 320, PK.CAT_H) and cats.get('visible') == 'false' and cats.get('sensitive') == 'false'
-           and cat_on.get('style:normal:font_size') == '16' and cat_on.get('style:normal:text_color') == '#1C1C1E'
-           and cat_on.get('style:normal:bg_color') == '#E5E5EA' and cat_on.get('style:normal:text_align_h') == 'center'
-           and cat_off.get('style:normal:font_size') == '16' and cat_off.get('style:normal:text_color') == '#FFFFFF'
-           and cat_off.get('style:normal:bg_color') == '#1C1C1E' and cat_off.get('visible') == 'false',
-           'kb_cats is the hidden m1plus Search-style category view: light selected pill with dark text, dark unselected pills with white text')
+    expect(all(node(n) is None for n in ('kb_cats', 'kb_cat_on', 'kb_cat_off')), 'the keyboard has no NetEase category widgets')
+    built = awtk_ui.parse(open(os.path.join(RAW, 'ui', 'm1plus_keyboard.bin'), 'rb').read())
+    expect(built.find('kb_pad') is not None and built.find('kb_field') is not None and built.find('kb_capsule') is not None
+           and all(built.find(n) is None for n in ('kb_cats', 'kb_cat_on', 'kb_cat_off')),
+           'the built keyboard asset keeps the surviving field and pad and has no categories')
     expect(node('kb_text').get('style:normal:font_size') == '18' and node('kb_text').get('style:normal:text_color') == '#FFFFFF' and node('kb_hint').get('style:normal:text_color') == '#8E8E93' and node('kb_caret').get('style:normal:bg_color') == '#FFFFFF'
            and (node('kb_caret').w, node('kb_caret').h) == (2, 22), 'white 18 px text, a grey hint, a white 2 x 22 caret')
 

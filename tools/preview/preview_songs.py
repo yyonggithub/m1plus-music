@@ -126,7 +126,7 @@ def fit(s, text, px, room):
 
 
 def wrap2(s, text, px, room):
-    """patch/common.c m1_wrap2: one line when it fits, else broken at the last space that leaves line 1 inside room (else at the last character that fits), line 2 cut with an ellipsis."""
+    """The shared two-line title wrap: one line when it fits, else broken at the last space that leaves line 1 inside room (else at the last character that fits), line 2 cut with an ellipsis."""
     if s.font.width(text, px) <= room: return [text]
     cut = len(text)
     while cut > 1 and s.font.width(text[:cut], px) > room: cut -= 1
