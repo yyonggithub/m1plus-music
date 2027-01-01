@@ -2,10 +2,13 @@
 
 **Sources:** `patch/net.c`, `patch/net.h`, `patch/netfile.c`, `patch/netfile.h`.
 
-`patch/net.c` runs one HTTP request: `net_perform` makes, sets up, runs and frees a libcurl easy handle.
-Podcasts and its worker's jobs (`patch/pcnet.c`), the radio (`patch/radio.c`) and Subsonic (`patch/sbnet.c`)
-fill a `net_req_t` and call it on their own thread. The one other curl user is the scrobble upload
-(`su_http`, `patch/scrobup.c`), which makes its own handle and sets the verify options itself.
+`patch/net.c` runs one HTTP request: `net_perform` makes, sets up, runs and frees a libcurl easy handle,
+unless the request sets `NET_KEEP`: NetEase API/cover/download workers reuse a small pooled handle with all
+per-request options reset explicitly, and call `net_keep_drop()` when the worker exits; a failed request
+cleans its handle up at once. Podcasts and its worker's jobs (`patch/pcnet.c`), the radio (`patch/radio.c`)
+and Subsonic (`patch/sbnet.c`) fill a `net_req_t` and call it on their own thread. The one other curl user is
+the scrobble upload (`su_http`, `patch/scrobup.c`), which makes its own handle and sets the verify options
+itself.
 
 The firmware imports libcurl's easy interface only (no multi handle), so a request blocks its thread and two
 requests at once mean two threads.

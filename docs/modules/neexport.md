@@ -133,7 +133,7 @@ Tests expose the entry points directly and `tools/pod.py` keeps them as linker r
 |---|---|
 | `ne_export_arm(ids, n)` | UI thread; refuses while active. Clears old rows/protection, dedupes and validates cached ids (skip empty/missing, cap 2048), rejects when card free space is below total cached bytes, copies waiting rows and installs cache protection; failure leaves no rows/armed state. |
 | `ne_export_disarm()` | armed and inactive only: frees rows and clears protection. |
-| `ne_export_begin(target)` | requires armed rows, mounted card and valid `/mnt/mmc` root (store target trimmed); captures auth generation, activates, clears armed, starts its own 50 ms timer; returns 1 or 0 (re-arming on timer failure). |
+| `ne_export_begin(target)` | requires armed rows, mounted card and valid `/mnt/mmc` root (store target trimmed); captures auth generation, activates, clears armed, starts its own adaptive timer (50 ms visible/lit, 1 s hidden/dark); returns 1 or 0 (re-arming on timer failure). |
 | `ne_export_active()/count()/row()/target()` | running flag, row count, copied row `{id,title,state,pct,err}` (0 wait, 1 moving, 2 done, 3 failed), and active destination root. |
 | `ne_export_fail_count()/warn_count()` | failed rows; done rows with warnings (cover/lyric/**Cache kept**). |
 | `ne_export_retry()` | restarts failed rows of a finished session (not **Cache kept** rows) with a fresh timer; returns 1 when it starts. |
@@ -141,9 +141,10 @@ Tests expose the entry points directly and `tools/pod.py` keeps them as linker r
 | `ne_export_close()` | when inactive: frees finished rows/target and clears armed/request/protection. |
 | `ne_export_err_key(err)` | maps EXISTS/`File exists`, FORMAT/`Unsupported format`, CARD/`Card is full`, IO/TRY/`Try Again`, KEPT/`Cache kept`. |
 
-The 50 ms timer (`xe_timer_cb`) runs one UI step and notifies `nemusic_export_changed()` only when
-visible state changes. It stays active when the NetEase page timer stops or the window is
-backgrounded, so completion toasts/cleanup still happen.
+The timer (`xe_timer_cb`) runs one UI step and notifies `nemusic_export_changed()` only when visible state
+changes. `ne_export_retime()` follows the NetEase page visibility/screen state (50 ms visible and lit, 1 s
+otherwise); `ne_export_sync()` steps immediately when the page returns to the foreground. Completion toasts
+and cleanup still happen in the background.
 
 Per-song stages: detail request/wait -> album request/wait -> cover wait -> lyric cache/request/wait
 -> worker start/poll. Unsupported type fails immediately and keeps the cache. Detail/album failure
