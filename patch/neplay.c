@@ -2319,6 +2319,8 @@ unsigned ne_play_stream_watch_id(int i) {
     return id;
 }
 
+void ne_play_retime(void) { ne_timer_update(); }
+
 int ne_play_timer_active(void) {
     ne_lock();
     int on = ne.timer != 0;

@@ -5033,6 +5033,7 @@ static int np_on_fg(void *ctx, void *e) {
     np.visible = 1;
     np_arm();
     np_retime(np_want_ms());
+    ne_play_retime();
     int logged = ne_api_logged_in() ? 1 : 0;
     unsigned ag = ne_auth_gen();
     if (logged != np.logged || ag != np.auth_gen) {
@@ -5526,6 +5527,7 @@ static int neg_tick(const void *timer) {
         np.dirty = 1;
         ne_export_sync();
         ne_dl_focus();
+        ne_play_retime();
     }
     np_retime(NE_PAGE_MS);
     unsigned now = (unsigned)time_now_ms();

@@ -27,7 +27,7 @@ static struct {
     int state, waiting_kind;
     const char *status_key;
     unsigned qr_start, next_poll, wait_start;
-    int qr_ok, logout_pending, logout_failed, status_import, poll_fails;
+    int qr_ok, logout_pending, logout_failed, status_import, poll_fails, dark;
     unsigned char qr_bits[NEQR_BYTES];
     char unikey[64], nick[96], uid[NE_ID];
     int vip;
@@ -576,8 +576,13 @@ static int nl_tick(const void *timer) {
     if (!nl.win) return RET_OK;
     nl_logout_step();
     if (!m1_screen_lit()) {
+        nl.dark = 1;
         nl_retime(POD_DARK_MS);
         return RET_REPEAT;
+    }
+    if (nl.dark) {
+        nl.dark = 0;
+        ne_play_retime();
     }
     nl_retime(NL_TICK_MS);
     if (nl.waiting_kind) {
@@ -626,6 +631,7 @@ static int nl_on_fg(void *ctx, void *e) {
     if (!nl.win) return RET_OK;
     nl_arm();
     nl_retime(nl_want_ms());
+    ne_play_retime();
     nl_logout_step();
     nl_update();
     return RET_OK;

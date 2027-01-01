@@ -18,6 +18,7 @@
 #include "playlists.h"
 #include "lvhome.h"
 #include "lyrics.h"
+#include "neplay.h"
 
 #define LVH_LOG_MAX (512 * 1024) /* cap opt-in /mnt/mmc/m1plus.log so it never grows unbounded */
 #define LVH_TICK_MS \
@@ -72,6 +73,7 @@ static struct {
     void *win, *view, *bitmap;
     unsigned timer, period, opened, open_us;
     int quiet, down, away, dark, covered, npics;
+    int wake_play; /* lit_ok wake before backlight_status: retime playback once lit */
     lvu_pic pic[LVH_PICS];
     int panel, contact, x, y, pressed, seen, drop; /* the descriptor + 1; LVH_UP ..; frame; skipping SYN_DROPPED tail */
     unsigned contacts, others; /* since the page opened; those that began on the status bar */
@@ -1269,7 +1271,7 @@ static void lvh_pulled(int kind, int x, int y, unsigned ms) {
 
 /* The page. */
 static void lvh_retime(unsigned ms) {
-    if (lvh.timer && lvh.period != ms) timer_modify(lvh.timer, lvh.period = ms);
+    if (lvh.timer && lvh.period != ms && timer_modify(lvh.timer, ms) == RET_OK) lvh.period = ms;
 }
 
 static int lvh_tick(const void *unused);
@@ -1701,6 +1703,8 @@ static void lvh_front_now(int lit_ok) {
     was_away = lvh.away;
     lvh.away = 0, lvh.dark = 0, lvh.covered = 0;
     lvh_panel(0);
+    ne_play_retime();
+    if (!m1_screen_lit()) lvh.wake_play = 1;
     if (!was_away) {
         if (!lvp_on()) {
             lvh_retime(LVH_TICK_MS);
@@ -1773,6 +1777,10 @@ static int lvh_tick(const void *unused) {
         lvh_retime(POD_DARK_MS);
         return RET_REPEAT;
     }
+    if (lvh.wake_play) {
+        lvh.wake_play = 0;
+        ne_play_retime();
+    }
     lvh_check_look(1);
     if (lvh.asleep) {
         lvhs.acting = 1, what = lvh_awake(), lvhs.acting = 0;
@@ -1784,10 +1792,12 @@ static int lvh_tick(const void *unused) {
         lvh.away = 0, lvh.dark = 0, lvh.covered = 0, lvh.bar = ~0u;
         lvh_panel(0); /* drop touches queued while another window was in front */
         if (lvh.page->front) lvh.page->front();
+        ne_play_retime();
     } else if (lvh.dark) {
         lvh.dark = 0;
         lvh_panel(0);
         if (lvp_on()) lvp_front();
+        ne_play_retime();
     }
     if (!bitmap_lock_buffer_for_write(lvh.bitmap)) return RET_REPEAT;
     if (lvh.part.paint_end && lvu_moving()) ++lvh.part.n, lvh.part.after += t - lvh.part.paint_end;

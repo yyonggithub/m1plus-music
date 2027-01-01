@@ -478,6 +478,131 @@ def timer_tests(ctx):
     expect(any(c[0] == 'timer_modify' and c[2] == 250 for c in m.calls),
            'foregrounding the sign-in page retimes its timer immediately')
 
+    # An active NetEase playback timer slowed by the dark screen returns to its 500 ms cadence on wake,
+    # from the NetEase page tick/foreground, the sign-in page tick/foreground, and LVGL's wake snap.
+    m = NE_.page_m([], logged=False)
+    NE_._cache_file(m, '9101', 'flac', b'fLaC' + b'p' * 40)
+    NE_._cache_index(m, [{'id': '9101', 'title': 'Wake Timer', 'sub': 'A', 'album': 'B', 'size': 44, 'dur': 1000,
+                          'last': 1, 'saved': 1, 'type': 'flac'}])
+    m.wifi = -1
+    expect(NE_.page_open(m) == 0, 'NetEase page opens for the playback wake check')
+    ptick = m.timers[-1][0]
+    rows = NE_._rows_buf(m, NE_._specs([9101]))
+    expect(NE_.s32(m.call(PSYMS['ne_play_start'], a0=rows, a1=1, a2=0, a3=0, count=20_000_000)) == 0
+           and m.played is not None, 'cached playback starts on the NetEase page')
+    m.play(m.played[0], 0); m.play_status = 2
+    m.call(PSYMS['ne_play_step'], a0=1000, count=80_000_000)
+    m.screen(0); m.calls = []
+    m.call(PSYMS['ne_play_step'], a0=1100, count=80_000_000)
+    expect(any(c[0] == 'timer_modify' and c[2] == 5000 for c in m.calls),
+           'dark screen slows the active playback timer to 5 s')
+    m.call(ptick, a0=0, count=120_000_000)
+    m.screen(1); m.calls = []
+    m.call(ptick, a0=0, count=120_000_000)
+    expect(any(c[0] == 'timer_modify' and c[2] == 500 for c in m.calls),
+           'waking the NetEase page restores the 500 ms playback timer immediately')
+    m.screen(0); m.calls = []
+    m.call(PSYMS['ne_play_step'], a0=1200, count=80_000_000)
+    expect(any(c[0] == 'timer_modify' and c[2] == 5000 for c in m.calls),
+           'dark screen slows the playback timer again before the foreground check')
+    m.screen(1); m.calls = []
+    fn, ctx = m.bound[(m.window, O['EVT_WINDOW_TO_FG'])]
+    m.call(fn, a0=ctx, a1=0, count=120_000_000)
+    expect(any(c[0] == 'timer_modify' and c[2] == 500 for c in m.calls),
+           'foregrounding the NetEase page restores the 500 ms playback timer immediately')
+    m.call(PSYMS['ne_play_stop'], count=2_000_000)
+
+    lm = NE_.page_m([], logged=False)
+    for n in ('btn_return', 'btn_backtoplayer', 'label_title', 'ne_qr_card', 'ne_qr_code', 'ne_login_status',
+              'ne_login_nick', 'ne_login_vip', 'ne_login_retry', 'ne_login_import', 'ne_login_logout'):
+        lm.widgets[n] = lm.alloc(0x180); lm.u.mem_write(lm.widgets[n], bytes(0x180))
+    lm.win = lm.window
+    NE_._cache_file(lm, '9102', 'flac', b'fLaC' + b'q' * 40)
+    NE_._cache_index(lm, [{'id': '9102', 'title': 'Wake Login', 'sub': 'A', 'album': 'B', 'size': 44, 'dur': 1000,
+                           'last': 1, 'saved': 1, 'type': 'flac'}])
+    lm.wifi = -1
+    rr, tick = NE_.login_open(lm)
+    expect(rr == 0 and tick, 'sign-in page opens for the playback wake check')
+    rows = NE_._rows_buf(lm, NE_._specs([9102]))
+    expect(NE_.s32(lm.call(PSYMS['ne_play_start'], a0=rows, a1=1, a2=0, a3=0, count=20_000_000)) == 0
+           and lm.played is not None, 'cached playback starts behind the sign-in page')
+    lm.play(lm.played[0], 0); lm.play_status = 2
+    lm.call(PSYMS['ne_play_step'], a0=1000, count=80_000_000)
+    lm.screen(0); lm.calls = []
+    lm.call(PSYMS['ne_play_step'], a0=1100, count=80_000_000)
+    expect(any(c[0] == 'timer_modify' and c[2] == 5000 for c in lm.calls),
+           'dark screen slows the sign-in playback timer to 5 s')
+    lm.call(tick, a0=0, count=80_000_000)
+    lm.screen(1); lm.calls = []
+    lm.call(tick, a0=0, count=80_000_000)
+    expect(any(c[0] == 'timer_modify' and c[2] == 500 for c in lm.calls),
+           'waking the sign-in page restores the 500 ms playback timer immediately')
+    lm.screen(0); lm.calls = []
+    lm.call(PSYMS['ne_play_step'], a0=1200, count=80_000_000)
+    expect(any(c[0] == 'timer_modify' and c[2] == 5000 for c in lm.calls),
+           'dark screen slows the sign-in playback timer again before the foreground check')
+    lm.screen(1); lm.calls = []
+    fn, ctx = lm.bound[(lm.win, O['EVT_WINDOW_TO_FG'])]
+    lm.call(fn, a0=ctx, a1=0, count=120_000_000)
+    expect(any(c[0] == 'timer_modify' and c[2] == 500 for c in lm.calls),
+           'foregrounding the sign-in page restores the 500 ms playback timer immediately')
+    lm.call(PSYMS['ne_play_stop'], count=2_000_000)
+
+    class LVWake(L.LVM, NE_.PlayMachine):
+        pass
+    m = LVWake()
+    m.install_libcstl()
+    m.site = NE_.ApiSite(m, [])
+    m.curl_site = m.site
+    if 'ne_lyric_step' in PSYMS: m.handlers[PSYMS['ne_lyric_step']] = 'ne_lyric_step'
+    if 'ne_api_scrobble' in PSYMS: m.handlers[PSYMS['ne_api_scrobble']] = 'ne_api_scrobble'
+    NE_._cache_file(m, '9103', 'flac', b'fLaC' + b'r' * 40)
+    NE_._cache_index(m, [{'id': '9103', 'title': 'Wake LVGL', 'sub': 'A', 'album': 'B', 'size': 44, 'dur': 1000,
+                          'last': 1, 'saved': 1, 'type': 'flac'}])
+    m.wifi = -1
+    expect(m.open() == 0, 'LVGL page opens for the playback wake check')
+    m.settle()
+    rows = NE_._rows_buf(m, NE_._specs([9103]))
+    expect(NE_.s32(m.call(PSYMS['ne_play_start'], a0=rows, a1=1, a2=0, a3=0, count=20_000_000)) == 0
+           and m.played is not None, 'cached playback starts behind LVGL')
+    m.play(m.played[0], 0); m.play_status = 2
+    now = m.us // 1000 - L.UI_START
+    m.call(PSYMS['ne_play_step'], a0=now, count=80_000_000)
+    m.screen(0); m.calls = []
+    m.call(PSYMS['ne_play_step'], a0=now + 100, count=80_000_000)
+    expect(any(c[0] == 'timer_modify' and c[2] == 5000 for c in m.calls),
+           'dark screen slows the LVGL playback timer to 5 s')
+    m.tick()
+    m.screen(1); m.calls = []
+    m.call(PSYMS['lvh_on_wake'], count=L.BIG)
+    expect(any(c[0] == 'timer_modify' and c[2] == 500 for c in m.calls),
+           'LVGL wake restores the 500 ms playback timer immediately')
+    # bp_light_on calls the wake snap before backlight_status is lit: the next lit tick still retimes playback.
+    m.screen(0); m.calls = []
+    m.call(PSYMS['ne_play_step'], a0=now + 200, count=80_000_000)
+    expect(any(c[0] == 'timer_modify' and c[2] == 5000 for c in m.calls),
+           'dark screen slows the LVGL playback timer before the early wake check')
+    m.tick(); m.calls = []
+    m.call(PSYMS['lvh_on_wake'], count=L.BIG)
+    m.screen(1); m.calls = []
+    m.tick()
+    expect(any(c[0] == 'timer_modify' and c[2] == 500 for c in m.calls),
+           'the first lit LVGL tick retimes playback after an early wake snap')
+
+    # A failed lvh_retime keeps the real period so the next tick retries 1 s.
+    m = L.LVM(); assert m.open() == 0
+    m.settle()
+    m.timer_modify_fail = True
+    m.screen(False); m.calls = []
+    m.tick()
+    expect(any(c[0] == 'timer_modify' and c[2] == 1000 for c in m.calls),
+           'dark LVGL tick attempts to slow the timer to 1 s')
+    m.timer_modify_fail = False; m.calls = []
+    m.tick()
+    expect(any(c[0] == 'timer_modify' and c[2] == 1000 for c in m.calls),
+           'a failed LVGL timer_modify is retried on the next tick')
+    m.destroy()
+
 
 def cache_mode_tests(ctx):
     """ne_cache_mode() caches the setting file in memory; ne_cache_set updates it only on success."""

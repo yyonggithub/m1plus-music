@@ -53,5 +53,6 @@ int ne_likes_sync(
 void ne_play_cache_dropped(const char *song_id); /* cache file removed/evicted: invalidate matching playback slots */
 int ne_start_playqueue(int idx);
 void ne_play_step(unsigned now_ms);
+void ne_play_retime(void); /* wake/foreground: recompute the cadence; an inactive session stays stopped */
 int ne_play_timer_active(void);
 void ne_play_stop(void); /* explicit stop / logout: drop the session without writing the queue */
