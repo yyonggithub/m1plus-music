@@ -570,7 +570,6 @@ PAGE_ORDER = [   # every page, in the order of its number: this table alone deci
     'm1plus_lsrank',
     'm1plus_sections',
     'm1plus_lvgl',
-    'm1plus_nelogin',
     'm1plus_netquality',
     'm1plus_necache',
     'm1plus_neset',
@@ -1762,8 +1761,7 @@ CARDLOG_PAGE = Page('m1plus_cardlog', 'm1plus_cardlog_page', 'Card Script Log', 
 CARDSRC_PAGE = Page('m1plus_cardsrc', 'm1plus_cardsrc_page', 'm1plus-run.sh', kind='relnotes')
 NOGLYPH_ACTIONS = (ACT_LUNOW, ACT_LUFOLDERS, ACT_LUAUTO, ACT_CRRUN, ACT_CRLOG, ACT_CRSRC, ACT_XFADEAUTO, ACT_XFADESET, ACT_COVNAME, ACT_KB_EN, ACT_KB_FR, ACT_KB_ZH)   # rows with no glyph: Update Library, Card Script, Crossfade's switches, Keyboards (tools/pod_ui.py cards_row)
 
-# NetEase Cloud Music (docs/modules/netease.md): a custom browse/login window and a standard cards quality picker.
-NELOGIN_PAGE = Page('m1plus_nelogin', 'm1plus_nelogin_page', 'Sign In', kind='nelogin')
+# NetEase Cloud Music (docs/modules/netease.md): the LVGL Sign In page and the standard cards quality picker.
 NETEASE_QUALITY_LEVELS = ('standard', 'higher', 'exhigh', 'lossless', 'hires', 'jymaster')
 NETEASE_QUALITY_LABELS = ('Standard', 'Higher', 'Very High', 'Lossless', 'Hi-Res', 'Master')
 NEQUAL_PAGE = Page('m1plus_netquality', 'm1plus_netquality_page', 'Audio Quality', layout=[Row(n, ACT_NEQUALSET, i) for i, n in enumerate(NETEASE_QUALITY_LABELS)])
@@ -1771,7 +1769,6 @@ NETEASE_CACHE_MODE_LABELS = ('While Playing', 'Off')
 NECACHE_PAGE = Page('m1plus_necache', 'm1plus_necache_page', 'NetEase Cache',
                     layout=[Row('While Playing', ACT_NECACHESET, 1), Row('Off', ACT_NECACHESET, 0),
                             Note('Cache usage', lines=2)])
-NELOGIN_PAGE_INDEX = page_index('m1plus_nelogin')
 NEQUAL_PAGE_INDEX = page_index('m1plus_netquality')
 NESET_PAGE = Page('m1plus_neset', 'm1plus_neset_page', 'NetEase Settings',
                   layout=[Row('Audio Quality', ACT_NEQUAL, NEQUAL_PAGE_INDEX), Row('Cache', ACT_NECACHE, NECACHE_PAGE_INDEX),

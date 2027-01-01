@@ -1809,4 +1809,604 @@ def browse_tests(ctx):
     m.call(PSYMS['ne_dl_clear'], count=10_000_000)
     m.destroy()
 
-SECTIONS = [browse_tests]
+# --------------------------------------------------------------------------- Task 4: sign-in/account LVGL cards
+class LVLoginMachine(LVNeMachine):
+    """The LVGL sign-in page on a scripted NetEase server."""
+
+    def __init__(self, answers=None, logged=False, light=False, tinted=False, accent=0):
+        super().__init__(answers=answers, logged=logged, light=light, tinted=tinted, accent=accent)
+        self.stop_player_calls = 0
+
+    def _hook(self, u, address, size, data):
+        if self.handlers.get(address) == 'stop_player':
+            self.stop_player_calls += 1
+            u.reg_write(MC.UC_MIPS_REG_V0, 0)
+            u.reg_write(MC.UC_MIPS_REG_PC, u.reg_read(MC.UC_MIPS_REG_RA))
+            return
+        return super()._hook(u, address, size, data)
+
+    def login_open(self, imp=False):
+        self.calls = []
+        return NE.s32(self.call(PSYMS['nelogin_open_import' if imp else 'nelogin_open'], count=BIG))
+
+
+def login_route(state=None):
+    """Scriptable login/account server: keys, polls, account answers and logout."""
+    state = state if state is not None else {}
+
+    def ans(req):
+        url = req['url']
+        if url.endswith('/api/login/qrcode/unikey'):
+            keys = state.get('keys') or ['kc']
+            k = keys[0] if len(keys) == 1 else keys.pop(0)
+            return body({'code': 200, 'unikey': k})
+        if url.endswith('/api/login/qrcode/client/login'):
+            if 'poll' in state:
+                v = state['poll']
+                return v(req) if callable(v) else v
+            codes = state.get('polls') or [801]
+            c = codes[0] if len(codes) == 1 else codes.pop(0)
+            return c(req) if callable(c) else body({'code': c})
+        if url.endswith('/api/nuser/account/get'):
+            if 'account' in state:
+                v = state['account']
+                return v(req) if callable(v) else v
+            return profile(uid=state.get('uid', '42'), nick=state.get('nick', 'Nick'), vip=state.get('vip', 11))
+        if url.endswith('/api/logout'):
+            return body({'code': 200})
+        return body({'code': 200})
+    return ans
+
+
+def _capture(m, names, action):
+    recs = []
+    addrs = {PSYMS[n]: n for n in names if n in PSYMS}
+    for a, n in addrs.items(): m.watch[a] = n
+    orig = m._hook
+
+    def hook(u, address, size, data):
+        n = addrs.get(address)
+        if n:
+            a = [u.reg_read(r) for r in (MC.UC_MIPS_REG_A0, MC.UC_MIPS_REG_A1, MC.UC_MIPS_REG_A2, MC.UC_MIPS_REG_A3)]
+            sp = u.reg_read(MC.UC_MIPS_REG_SP)
+            st = [m.word(sp + 16 + 4 * i) for i in range(8)]
+            txt = u8read(m, a[1]) if n == 'lvu_put_text' else None
+            recs.append((n, a, st, txt))
+        return orig(u, address, size, data)
+    m._hook = hook
+    try:
+        action()
+    finally:
+        m._hook = orig
+    return recs
+
+
+def login_texts(m):
+    recs = _capture(m, ('lvu_put_text',), lambda: (m.call(PSYMS['lvc_redraw'], count=100000), m.tick()))
+    return [{'text': txt, 'x': a[2], 'y': a[3], 'w': st[0], 'h': st[1],
+             'px': st[2], 'colour': st[3] & 0xffffff, 'align': st[4]}
+            for n, a, st, txt in recs if n == 'lvu_put_text']
+
+
+def login_fills(m):
+    recs = _capture(m, ('lvu_put_fill',), lambda: (m.call(PSYMS['lvc_redraw'], count=100000), m.tick()))
+    return [{'x': a[1], 'y': a[2], 'w': a[3], 'h': st[0], 'colour': st[1] & 0xffffff,
+             'opa': st[2], 'radius': st[3]}
+            for n, a, st, _ in recs if n == 'lvu_put_fill']
+
+
+def login_step(m):
+    return m.call(PSYMS['ne_api_step'], count=200_000_000)
+
+
+def login_pump(m):
+    """Run one API job and let the LVGL page consume the result; returns the calls seen."""
+    r = login_step(m)
+    seen = []
+    for _ in range(4):
+        m.tick()
+        seen += list(m.calls)
+    m.settle()
+    return r, seen
+
+
+def login_advance(m, ms):
+    m.us += ms * 1000
+    m.tick()
+
+
+def login_word(m, word, nth=0):
+    got = [t for t in login_texts(m) if t['text'] == word]
+    assert len(got) > nth, f'no painted login text {word!r} #{nth} in {[t["text"] for t in login_texts(m)]}'
+    return got[nth]
+
+
+def login_tap(m, word, x=None, y=None):
+    t = login_word(m, word)
+    return m.tap_at(t['x'] + t['w'] // 2 if x is None else x,
+                    t['y'] + t['h'] // 2 if y is None else y)
+
+
+def login_pal(m):
+    p = PSYMS['lvu_pal']
+    names = ('bg', 'surface', 'surface2', 'press', 'pill_down', 'pair', 'pair_down', 'hair',
+             'text', 'text2', 'text3', 'red', 'accent', 'rail', 'rail_disc', 'scroll')
+    return {n: m.word(p + 4 * i) for i, n in enumerate(names)}
+
+
+def login_pill_for(m, label):
+    texts = login_texts(m)
+    rec = next((t for t in texts if t['text'] == label), None)
+    if not rec:
+        return None, None
+    fills = login_fills(m)
+    for f in fills:
+        if f['radius'] == 20 and f['h'] == 40 and f['x'] <= rec['x'] and f['x'] + f['w'] >= rec['x'] + rec['w']:
+            return rec, f
+    return rec, None
+
+
+def login_qr_check(m, key, label, expect):
+    """Compare the rendered QR dark modules with necode and check the raw white paper quiet zone."""
+    import necode
+    fills = login_fills(m)
+    cards = [f for f in fills if f['colour'] == 0xffffff and f['radius'] == 12 and 120 <= f['w'] <= 180 and f['w'] == f['h']]
+    dark = [f for f in fills if f['colour'] == 0 and f['radius'] == 0 and 0 < f['h'] <= 10 and 0 < f['w'] <= 140]
+    expect(len(cards) == 1 and len(dark) > 100, f'{label}: QR white paper card and black modules are drawn ({len(cards)} cards, {len(dark)} runs)')
+    if len(cards) != 1 or not dark:
+        return None
+    mod = min(f['h'] for f in dark)
+    minx, miny = min(f['x'] for f in dark), min(f['y'] for f in dark)
+    expect(mod >= 3 and all(f['h'] == mod and f['w'] % mod == 0 for f in dark),
+           f'{label}: QR modules share one {mod} px size')
+    cells = set()
+    for f in dark:
+        for dy in range(f['h'] // mod):
+            for dx in range(f['w'] // mod):
+                cells.add(((f['y'] - miny) // mod + dy, (f['x'] - minx) // mod + dx))
+    rows = necode.encode('https://music.163.com/login?codekey=' + key)
+    want = {(y, x) for y in range(37) for x in range(37) if rows[y][x]}
+    expect(cells == want, f'{label}: every dark module matches necode for key {key} ({len(cells)} vs {len(want)} cells)')
+    expect(all(0 <= r < 37 and 0 <= c < 37 for r, c in cells), f'{label}: QR modules stay inside the 37 x 37 symbol')
+    card = cards[0]
+    qx, qy = minx - 4 * mod, miny - 4 * mod
+    expect(card['x'] <= qx and card['y'] <= qy and card['x'] + card['w'] >= qx + 45 * mod
+           and card['y'] + card['h'] >= qy + 45 * mod,
+           f'{label}: raw white paper gives a >= 4-module quiet zone (card={card}, grid=({minx},{miny},{mod}))')
+    return {'card': card, 'mod': mod, 'minx': minx, 'miny': miny, 'cells': cells}
+
+
+def login_tests(ctx):
+    """LVGL Sign In / Account cards (patch/lvnelogin.c, patch/nelogin.c): states, QR, account/logout, fit and theme."""
+    expect = ctx.expect
+    import pod_i18n
+    raw_ui = os.path.join(WORK, 'rootfs/release/assets/default/raw/ui')
+    expect(not os.path.exists(os.path.join(raw_ui, 'm1plus_nelogin.bin')),
+           'the legacy m1plus_nelogin AWTK asset is not built')
+    expect('m1plus_nelogin' not in pod_pages.PAGE_ORDER and not hasattr(pod_pages, 'NELOGIN_PAGE'),
+           'the AWTK Sign In page is not in the page registry')
+
+    # No AWTK fallback when the LVGL window cannot open.
+    m = LVLoginMachine(answers=login_route({}), logged=False)
+    m.windows['m1plus_lvgl'] = 0
+    expect(m.login_open() == -1 and not any(c[:2] == ('window_open', 'm1plus_nelogin') for c in m.calls),
+           f'a failed LVGL open returns failure with no AWTK fallback ({m.calls[:4]})')
+    expect(m.call(PSYMS['nelogin_state'], count=100000) == NE.NL_IDLE, 'a failed open leaves no login state')
+
+    # Signed out: loading -> QR -> scan/expired states -> retry with a new key.
+    st = {'keys': ['kc', 'k2'], 'polls': [801, 802, 800]}
+    m = LVLoginMachine(answers=login_route(st), logged=False)
+    expect(m.login_open() == 0 and ('window_open', 'm1plus_lvgl') in m.calls
+           and not any(c[:2] == ('window_open', 'm1plus_nelogin') for c in m.calls),
+           f'nelogin_open opens the LVGL page and no AWTK window ({m.calls[:4]})')
+    m.settle()
+    v = NE.login_view(m)
+    expect(v['state'] == NE.NL_KEY_LOADING and v['busy'] and not v['show_qr'] and not v['show_retry'] and not v['show_import'],
+           f'opening signed out starts KEY_LOADING with no QR or actions ({v})')
+    words = [t['text'] for t in login_texts(m)]
+    expect('Sign In' in words and 'Loading…' in words and 'Refresh QR Code' not in words and 'Import Cookie' not in words,
+           f'the loading view paints the Sign In title and Loading note ({words})')
+    expect(not [f for f in login_fills(m) if f['colour'] == 0 and f['radius'] == 0 and 0 < f['h'] <= 10],
+           'no QR modules are painted while the key loads')
+    r, seen = login_pump(m)
+    v = NE.login_view(m)
+    expect(r == 1 and v['state'] == NE.NL_SHOW_QR and v['show_qr'] and v['show_retry'] and v['show_import']
+           and v['status_key'] == 'Scan with NetEase Cloud Music' and not v['show_logout']
+           and m.site.reqs[-1]['url'].endswith('/api/login/qrcode/unikey'),
+           f'the key result enters SHOW_QR with retry/import and no AWTK widget ({v})')
+    words = [t['text'] for t in login_texts(m)]
+    expect('Scan with NetEase Cloud Music' in words and 'Refresh QR Code' in words and 'Import Cookie' in words,
+           f'SHOW_QR paints the prompt and both action pills ({words})')
+    qr1 = login_qr_check(m, 'kc', 'SHOW_QR', expect)
+    expect(qr1 is not None and qr1['card']['y'] >= 50 and qr1['card']['y'] + qr1['card']['h'] <= 450,
+           f'the QR card sits fully visible below the navbar ({qr1})')
+    # Touch target: the 52 px pill row accepts a tap 3 px above its 40 px visual capsule.
+    rec, pill = login_pill_for(m, 'Refresh QR Code')
+    expect(rec is not None and pill is not None and pill['h'] == 40, f'Refresh QR Code renders in a shared 40 px capsule ({pill})')
+    if pill:
+        m.tap_at(160, pill['y'] - 3); m.settle()
+        expect(NE.login_view(m)['state'] == NE.NL_KEY_LOADING,
+               f'the action pill hit row extends above the capsule ({NE.login_view(m)})')
+    # Let the re-opened key load one more time to reach SHOW_QR again.
+    r, _ = login_pump(m)
+    expect(r == 1 and NE.login_view(m)['state'] == NE.NL_SHOW_QR, f'retry from the pill hit reaches SHOW_QR ({NE.login_view(m)})')
+    # Poll 801 keeps SHOW_QR; 802 scans; 800 expires.
+    login_advance(m, 2000)
+    r, _ = login_pump(m)
+    expect(r == 1 and NE.login_view(m)['state'] == NE.NL_SHOW_QR
+           and NE.login_view(m)['status_key'] == 'Scan with NetEase Cloud Music',
+           f'poll 801 keeps SHOW_QR and the scan prompt ({NE.login_view(m)})')
+    login_advance(m, 2000)
+    r, _ = login_pump(m)
+    v = NE.login_view(m)
+    expect(r == 1 and v['state'] == NE.NL_SCANNED and v['show_qr']
+           and v['status_key'] == 'Scanned, confirm on phone'
+           and 'Scanned, confirm on phone' in [t['text'] for t in login_texts(m)],
+           f'poll 802 enters SCANNED and keeps the QR ({v})')
+    login_advance(m, 2000)
+    r, _ = login_pump(m)
+    v = NE.login_view(m)
+    expect(r == 1 and v['state'] == NE.NL_EXPIRED and not v['show_qr'] and v['show_retry']
+           and v['status_key'] == 'QR code expired',
+           f'poll 800 enters EXPIRED, hides the QR and offers Refresh QR Code ({v})')
+    expect('QR code expired' in [t['text'] for t in login_texts(m)]
+           and not [f for f in login_fills(m) if f['colour'] == 0 and f['radius'] == 0 and 0 < f['h'] <= 10],
+           'EXPIRED paints its note and no stale QR modules')
+    reqs = len(m.site.reqs)
+    login_advance(m, 5000); m.tick()
+    expect(login_step(m) == 0 and len(m.site.reqs) == reqs, 'EXPIRED stops QR polling')
+    # Tap Refresh QR Code -> new key request (keys list now yields k2).
+    login_tap(m, 'Refresh QR Code'); m.settle()
+    expect(NE.login_view(m)['state'] == NE.NL_KEY_LOADING, 'tapping Refresh QR Code starts a new key request')
+    r, _ = login_pump(m)
+    qr2 = login_qr_check(m, 'k2', 'retried SHOW_QR', expect)
+    expect(r == 1 and NE.login_view(m)['state'] == NE.NL_SHOW_QR and qr2 is not None
+           and (qr1 is None or qr2['cells'] != qr1['cells']),
+           f'the retried key paints a fresh QR ({qr1}, {qr2})')
+    m.destroy()
+
+    # Guard error: No Wi-Fi, no QR, both actions, no worker started.
+    m = LVLoginMachine(answers=login_route({}), logged=False); m.wifi = -1
+    expect(m.login_open() == 0, 'guard-error page opens')
+    m.settle()
+    v = NE.login_view(m)
+    expect(v['state'] == NE.NL_ERROR and v['status_key'] == 'No Wi-Fi' and not v['show_qr']
+           and v['show_retry'] and v['show_import'] and m.thread is None and not m.site.reqs,
+           f'No Wi-Fi shows the guard error with retry/import and starts no worker ({v})')
+    expect('No Wi-Fi' in [t['text'] for t in login_texts(m)], 'the guard error paints its reason')
+    m.wifi = 4
+    m.fs[NE.NE_IMPORT] = b'Cookie: MUSIC_U=imported-u; __csrf=ic\r\n'
+    login_tap(m, 'Import Cookie'); m.settle()
+    expect(NE.login_view(m)['state'] == NE.NL_VERIFYING,
+           f'tapping Import Cookie on the error page starts the import ({NE.login_view(m)})')
+    r, seen = login_pump(m)
+    expect(r == 1 and 'navigator_back' in [c[0] for c in seen]
+           and b'MUSIC_U=imported-u' in m.fs.get(NE.NE_COOKIE, b'') and NE.NE_IMPORT not in m.fs,
+           f'the Import Cookie pill imports and closes the page ({seen[:4]})')
+    m.destroy()
+
+    # Blocked poll: the long status plus import path wraps without clipping, and action labels fit every language.
+    max_note_lines = 0
+    for loc in pod_i18n.LOCALES:
+        st = {'keys': ['kc'], 'polls': [-462]}
+        mm = LVLoginMachine(answers=login_route(st), logged=False)
+        mm.set_language(loc)
+        expect(mm.login_open() == 0, f'{loc}: blocked page opens')
+        mm.settle()
+        login_pump(mm)
+        login_advance(mm, 2000)
+        r, _ = login_pump(mm)
+        v = NE.login_view(mm)
+        expect(r == 1 and v['state'] == NE.NL_BLOCKED and v['status_import'] and not v['show_qr']
+               and v['show_retry'] and v['show_import'],
+               f'{loc}: blocked poll shows the import path with retry/import ({v})')
+        texts = login_texts(mm)
+        tr = lambda key: pod_i18n.TEXT[key][loc]
+        for label in (tr('Refresh QR Code'), tr('Import Cookie')):
+            rec, pill = login_pill_for(mm, label)
+            tw = mm.call(PSYMS['lvu_text_w'], a0=mm.cstr(label), a1=18, count=2_000_000)
+            expect(rec is not None and pill is not None and rec['text'] == label and rec['px'] >= 13
+                   and tw <= rec['w'] and '…' not in rec['text'],
+                   f'{loc}: {label!r} fits its pill without clipping ({rec}, {pill}, width={tw})')
+        lines = sorted([t for t in texts if t['x'] == 24 and t['w'] == 272 and t['px'] == 15], key=lambda t: t['y'])
+        expect(lines and all(mm.call(PSYMS['lvu_text_w'], a0=mm.cstr(t['text']), a1=15, count=2_000_000) <= 272 for t in lines),
+               f'{loc}: every wrapped note line fits 272 px ({len(lines)} lines)')
+        norm = lambda s: ''.join(ch for ch in s if not ch.isspace())
+        joined = ''.join(t['text'] for t in lines)
+        want = norm(tr('NetEase requested verification. Import a cookie file.') + NE.NE_IMPORT)
+        expect(norm(joined) == want, f'{loc}: the full blocked note and import path wrap with no loss ({joined!r})')
+        expect(all(lines[i + 1]['y'] - lines[i]['y'] == 18 for i in range(len(lines) - 1)),
+               f'{loc}: note lines step by one 18 px line height')
+        retry_rec, _ = login_pill_for(mm, tr('Refresh QR Code'))
+        expect(retry_rec is not None and lines and lines[-1]['y'] + 18 <= retry_rec['y'],
+               f'{loc}: the note grows to fit all lines above the action pill ({len(lines)} lines)')
+        max_note_lines = max(max_note_lines, len(lines))
+        mm.destroy()
+    expect(max_note_lines >= 3, f'the blocked/import note reaches at least three lines and fits ({max_note_lines})')
+
+    # Import mode: opens straight into VERIFYING (no QR), imports the cookie and closes back.
+    prof = profile(uid='42', nick='Imported Nick', vip=11)
+    imp_txt = b'Cookie: MUSIC_U=imported-u; __csrf=ic; BAIDUID=drop\r\n'
+    m = LVLoginMachine(answers=login_route({'account': prof}), logged=False)
+    m.fs[NE.NE_IMPORT] = imp_txt
+    g0 = m.call(PSYMS['ne_auth_gen'], count=100000)
+    expect(m.login_open(imp=True) == 0, 'root Import Cookie opens the LVGL page directly')
+    m.settle()
+    v = NE.login_view(m)
+    expect(v['state'] == NE.NL_VERIFYING and v['busy'] and not v['show_qr'] and not v['show_retry'] and not v['show_import']
+           and 'Verifying…' in [t['text'] for t in login_texts(m)]
+           and not any('/api/login/qrcode/unikey' in q['url'] for q in m.site.reqs),
+           f'import mode starts VERIFYING without a QR key request ({v})')
+    r, seen = login_pump(m)
+    expect(r == 1 and 'navigator_back' in [c[0] for c in seen]
+           and NE.NE_COOKIE in m.fs and b'MUSIC_U=imported-u' in m.fs[NE.NE_COOKIE] and NE.NE_IMPORT not in m.fs
+           and m.call(PSYMS['ne_api_logged_in'], count=1_000_000) == 1
+           and m.call(PSYMS['ne_auth_gen'], count=100000) == g0 + 1,
+           f'import success writes the cookie, removes the file, bumps auth and closes ({m.fs.get(NE.NE_COOKIE)}, {seen[:4]})')
+    m.destroy()
+
+    # Import failure: stays on the page with Import failed + the source path wrapped across lines.
+    m = LVLoginMachine(answers=login_route({'account': body({'code': 301})}), logged=False)
+    m.fs[NE.NE_IMPORT] = b'MUSIC_U=broken; BROKEN'
+    expect(m.login_open(imp=True) == 0, 'failing import page opens')
+    m.settle()
+    r, seen = login_pump(m)
+    v = NE.login_view(m)
+    expect(r == 1 and v['state'] == NE.NL_ERROR and v['status_import'] and not v['show_qr']
+           and v['show_retry'] and v['show_import']
+           and NE.NE_IMPORT in m.fs and NE.NE_COOKIE not in m.fs and 'navigator_back' not in [c[0] for c in seen],
+           f'bad import keeps the file and shows the import-failed state ({v})')
+    lines = [t for t in login_texts(m) if t['x'] == 24 and t['w'] == 272 and t['px'] == 15]
+    joined = ''.join(t['text'] for t in lines)
+    expect(len(lines) >= 2 and 'Importfailed' in ''.join(joined.split()) and NE.NE_IMPORT in joined,
+           f'import failure wraps Import failed with the import path ({len(lines)}, {joined!r})')
+    m.destroy()
+
+    # Blocked scan 803: VERIFYING note, then account verification succeeds and closes with the cookie.
+    ok803 = {'rc': 0, 'code': 200, 'body': b'{"code":803}', 'head': ['Set-Cookie: MUSIC_U=secret-u; Path=/', 'Set-Cookie: __csrf=c; Path=/']}
+    st = {'keys': ['kc'], 'polls': [lambda req: ok803], 'account': profile(uid='42', nick='Nick', vip=11)}
+    m = LVLoginMachine(answers=login_route(st), logged=False)
+    expect(m.login_open() == 0, '803 page opens')
+    m.settle(); login_pump(m); login_advance(m, 2000)
+    r, _ = login_pump(m)
+    v = NE.login_view(m)
+    expect(r == 1 and v['state'] == NE.NL_VERIFYING and v['busy'] and not v['show_qr']
+           and 'Verifying…' in [t['text'] for t in login_texts(m)],
+           f'803 shows the Verifying note without the QR ({v})')
+    r, seen = login_pump(m)
+    expect(r == 1 and 'navigator_back' in [c[0] for c in seen]
+           and NE.NE_COOKIE in m.fs and b'MUSIC_U=secret-u' in m.fs[NE.NE_COOKIE],
+           f'803 verification writes the cookie and closes the sign-in page ({seen[:4]})')
+    m.destroy()
+
+    # Signed-in account view: long nickname ellipsis, VIP line, action pills, red Sign Out and confirm cancel.
+    long_nick = 'An extraordinarily long NetEase display name that cannot fit the account row'
+    st = {'account': profile(uid='42', nick=long_nick, vip=11)}
+    m = LVLoginMachine(answers=login_route(st), logged=True)
+    expect(m.login_open() == 0, 'saved login opens')
+    m.settle(); login_pump(m)
+    v = NE.login_view(m)
+    expect(v['state'] == NE.NL_LOGGED_IN_VIEW and v['logged'] and v['vip'] == 1 and v['nick'] == long_nick
+           and v['retry_key'] == 'Scan Again' and v['show_retry'] and v['show_import'] and v['show_logout']
+           and not v['show_qr'] and v['status_key'] is None,
+           f'the account view shows the profile, Scan Again/Import and Sign Out ({v})')
+    texts = login_texts(m)
+    expect('Account' in [t['text'] for t in texts] and 'VIP member' in [t['text'] for t in texts]
+           and 'Scan Again' in [t['text'] for t in texts] and 'Import Cookie' in [t['text'] for t in texts]
+           and 'Sign Out' in [t['text'] for t in texts],
+           f'the account view paints title, VIP line, actions and Sign Out ({[t["text"] for t in texts]})')
+    nick_rec = next((t for t in texts if t['text'].startswith('An extraordinarily')), None)
+    expect(nick_rec is not None and nick_rec['text'].endswith('…') and nick_rec['text'] != long_nick
+           and m.call(PSYMS['lvu_text_w'], a0=m.cstr(nick_rec['text']), a1=20, count=2_000_000) <= nick_rec['w'],
+           f'the long nickname is fitted with an ellipsis in the account card ({nick_rec})')
+    sign_rec = next(t for t in texts if t['text'] == 'Sign Out')
+    pal = login_pal(m)
+    expect(sign_rec['colour'] == pal['red'] and pal['red'] == 0xFF6B6B,
+           f'Sign Out uses the shared dark destructive red ({sign_rec["colour"]:#x}, {pal["red"]:#x})')
+    # Card styling comes from the shared grouped-card palette (radius 12, surface colour).
+    cards = [f for f in login_fills(m) if f['radius'] == 12 and f['w'] == 300]
+    expect(any(f['h'] == 60 and f['colour'] == pal['surface'] for f in cards)
+           and any(f['h'] == 52 and f['colour'] == pal['surface'] for f in cards),
+           f'the account and Sign Out cards use the shared surface and radius ({cards})')
+    # Cancel confirm: no logout request, session kept.
+    m.confirm_yes = False
+    reqs = len(m.site.reqs)
+    m.calls = []
+    seen = m.tap_at(160, sign_rec['y'] + 2); m.settle()
+    expect(any(c[0] == 'confirm' and c[1] == 'Sign out? Playback stops and downloads are cleared.' for c in seen)
+           and len(m.site.reqs) == reqs and NE.NE_COOKIE in m.fs
+           and NE.login_view(m)['state'] == NE.NL_LOGGED_IN_VIEW,
+           f'the Sign Out 44 px row and No confirmation keep the session and send nothing ({seen[:4]})')
+    m.settle()
+    m.destroy()
+
+    # Sign Out cleanup failure keeps the session, shows Failed with Retry, and retries to success.
+    m = LVLoginMachine(answers=login_route({'account': profile(uid='42', nick='Nick', vip=11)}), logged=True)
+    expect(m.login_open() == 0, 'cleanup-failure page opens')
+    m.settle(); login_pump(m)
+    m.fs[NE.NE_IMPORT] = imp_txt
+    m.fail.add(('unlink', NE.NE_IMPORT))
+    g0 = m.call(PSYMS['ne_auth_gen'], count=100000)
+    m.confirm_yes = True
+    login_tap(m, 'Sign Out'); m.settle()
+    r, seen = login_pump(m)
+    v = NE.login_view(m)
+    expect(v['state'] == NE.NL_LOGGED_IN_VIEW and v['status_key'] == 'Failed' and v['show_logout']
+           and v['retry_key'] == 'Retry' and v['show_retry']
+           and m.call(PSYMS['ne_api_logged_in'], count=1_000_000) == 1
+           and NE.NE_COOKIE in m.fs and NE.NE_IMPORT in m.fs
+           and m.call(PSYMS['ne_auth_gen'], count=100000) == g0
+           and 'navigator_back' not in [c[0] for c in seen],
+           f'failed logout cleanup keeps the session and shows Failed with Retry ({v})')
+    expect('Failed' in [t['text'] for t in login_texts(m)] and 'Retry' in [t['text'] for t in login_texts(m)],
+           'the failed cleanup paints Failed and Retry')
+    m.fail.discard(('unlink', NE.NE_IMPORT))
+    login_tap(m, 'Retry'); m.settle()
+    r, seen = login_pump(m)
+    expect(r == 1 and 'navigator_back' in [c[0] for c in seen]
+           and NE.NE_COOKIE not in m.fs and NE.NE_IMPORT not in m.fs
+           and m.call(PSYMS['ne_api_logged_in'], count=1_000_000) == 0
+           and m.call(PSYMS['ne_auth_gen'], count=100000) == g0 + 1,
+           f'Retry after failed cleanup clears the session and closes ({seen[:4]})')
+    m.destroy()
+
+    # Sign Out cancels/clears downloads durably, stops NetEase playback and logs out.
+    m = LVLoginMachine(answers=login_route({'account': profile(uid='42', nick='Nick', vip=11)}), logged=True)
+    NE._cache_file(m, '9102', 'flac', b'fLaC' + bytes(range(40)))
+    NE._cache_index(m, [{'id': '9102', 'title': 'Playing Song', 'sub': 'Artist', 'album': 'Album', 'art': '',
+                         'type': 'flac', 'size': 44, 'dur': 1000, 'last': 1, 'saved': 1}])
+    m.wifi = -1
+    rows = NE._rows_buf(m, NE._specs([9102], title='Playing Song'))
+    expect(NE.s32(m.call(PSYMS['ne_play_start'], a0=rows, a1=1, a2=0, a3=0, count=20_000_000)) == 0
+           and m.played is not None, 'cached playback starts before the sign-in page opens')
+    m.play(m.played[0], 0); m.play_status = 2
+    expect(m.call(PSYMS['ne_playing_ours'], count=1_000_000) == 1, 'NetEase playback is active')
+    m.wifi = 4
+    assert m.login_open() == 0
+    m.settle(); login_pump(m)
+    dl_rows = NE._rows_buf(m, NE._specs([7901], title='Logout Song'))
+    expect(NE.s32(m.call(PSYMS['ne_dl_add'], a0=dl_rows, a1=1, count=10_000_000)) == 1
+           and m.call(PSYMS['ne_dl_count'], count=1_000_000) == 1
+           and m.fs.get(NE.NE_DL_INDEX, b'').startswith(b'M1DL1 1\n'),
+           'a queued download is saved before Sign Out')
+    m.confirm_yes = True
+    g0 = m.call(PSYMS['ne_auth_gen'], count=100000)
+    reqs0 = len(m.site.reqs)
+    login_tap(m, 'Sign Out'); m.settle()
+    expect(m.stop_player_calls >= 1 and m.call(PSYMS['ne_dl_count'], count=1_000_000) == 0
+           and m.fs.get(NE.NE_DL_INDEX) == b'M1DL1 1\n'
+           and not any(q['url'].endswith('/api/logout') for q in m.site.reqs[reqs0:]),
+           f'Sign Out stops playback, clears downloads durably before /api/logout ({m.stop_player_calls}, {m.fs.get(NE.NE_DL_INDEX)})')
+    r, seen = login_pump(m)
+    expect(r == 1 and 'navigator_back' in [c[0] for c in seen]
+           and any(q['url'].endswith('/api/logout') for q in m.site.reqs[reqs0:])
+           and NE.NE_COOKIE not in m.fs and m.call(PSYMS['ne_api_logged_in'], count=1_000_000) == 0
+           and m.call(PSYMS['ne_auth_gen'], count=100000) == g0 + 1,
+           f'logout finishes /api/logout, clears the cookie, bumps auth and closes ({seen[:4]})')
+    m.destroy()
+
+    # Sign Out waits for an active export, cancels it, then clears downloads and logs out.
+    m = LVLoginMachine(answers=login_route({'account': profile(uid='42', nick='Nick', vip=11)}), logged=True)
+    NE._cache_file(m, '7904', 'flac', b'fLaC' + b'x' * 36)
+    NE._cache_index(m, [{'id': '7904', 'title': 'Move Out', 'sub': 'Artist', 'album': 'Album', 'art': '',
+                         'type': 'flac', 'size': 40, 'dur': 1000, 'last': 1, 'saved': 1}])
+    assert m.login_open() == 0
+    m.settle(); login_pump(m)
+    lp = m.alloc(96)
+    m.call(PSYMS['ne_lyric_cache_path'], a0=m.cstr('7904'), a1=lp, a2=96, count=2_000_000)
+    m.fs[m.read_cstr(lp)] = b'\xef\xbb\xbf[00:01.00]x'
+    arr = m.alloc(4); m.setword(arr, m.cstr('7904'))
+    expect(NE.s32(m.call(PSYMS['ne_export_arm'], a0=arr, a1=1, count=20_000_000)) == 1
+           and NE.s32(m.call(PSYMS['ne_export_begin'], a0=m.cstr('/mnt/mmc/Music'), count=20_000_000)) == 1
+           and m.call(PSYMS['ne_export_active'], count=1_000_000) == 1,
+           'an export starts before Sign Out')
+    m.call(PSYMS['ne_export_sync'], count=20_000_000)
+    expect(login_step(m) == 1, 'the export detail request runs')
+    api_thread = m.thread
+    m.call(PSYMS['ne_export_sync'], count=20_000_000)
+    expect(m.call(PSYMS['ne_export_active'], count=1_000_000) == 1 and m.thread is not None and m.thread != api_thread,
+           'the export reaches its card worker before Sign Out')
+    m.confirm_yes = True
+    reqs0 = len(m.site.reqs)
+    login_tap(m, 'Sign Out'); m.settle()
+    v = NE.login_view(m)
+    expect(v['status_key'] == 'Loading…' and m.call(PSYMS['ne_export_active'], count=1_000_000) == 1
+           and not any(q['url'].endswith('/api/logout') for q in m.site.reqs[reqs0:]),
+           f'Sign Out cancels the active export and waits for it before logging out ({v}, {m.site.reqs[reqs0:]})')
+    fn, arg = m.thread; m.thread = None
+    m.call(fn, a0=arg, count=1 << 30)
+    for _ in range(10):
+        m.call(PSYMS['ne_export_sync'], count=20_000_000)
+        if m.call(PSYMS['ne_export_active'], count=1_000_000) == 0:
+            break
+    expect(m.call(PSYMS['ne_export_active'], count=1_000_000) == 0,
+           'the cancelled export finishes')
+    m.tick(2); m.settle()
+    r, seen = login_pump(m)
+    expect('navigator_back' in [c[0] for c in seen]
+           and any(q['url'].endswith('/api/logout') for q in m.site.reqs[reqs0:])
+           and NE.NE_COOKIE not in m.fs and m.call(PSYMS['ne_api_logged_in'], count=1_000_000) == 0,
+           f'after the export cancels, Sign Out clears and logs out ({seen[:4]}, {m.site.reqs[reqs0:]})')
+    m.destroy()
+
+    # Shared Light/Dark/Tinted/Accent palette: QR stays raw white/black; chrome follows lvu_pal.
+    def theme_login(light=False, tinted=False, accent=0, logged=False):
+        st = {'keys': ['kc'], 'account': profile(uid='42', nick='Theme Nick', vip=11)}
+        mm = LVLoginMachine(answers=login_route(st), logged=logged, light=light, tinted=tinted, accent=accent)
+        assert mm.login_open() == 0
+        mm.settle()
+        if logged:
+            login_pump(mm)
+        else:
+            login_pump(mm)
+        return mm
+
+    md = theme_login()
+    ml = theme_login(light=True)
+    mt = theme_login(tinted=True, accent=4)
+    ma = theme_login(accent=4)
+    qrd = login_qr_check(md, 'kc', 'Dark', expect)
+    qrl = login_qr_check(ml, 'kc', 'Light', expect)
+    qrt = login_qr_check(mt, 'kc', 'Tinted', expect)
+    qra = login_qr_check(ma, 'kc', 'Accent', expect)
+    expect(qrd is not None and qrl is not None and qrt is not None and qra is not None
+           and qrd['mod'] == qrl['mod'] == qrt['mod'] == qra['mod']
+           and qrd['card']['w'] == qrl['card']['w'] == qrt['card']['w'] == qra['card']['w']
+           and qrd['card']['h'] == qrl['card']['h'] == qrt['card']['h'] == qra['card']['h'],
+           f'QR raw card and module geometry stay identical in Dark, Light, Tinted and Accent ({qrd}, {qrl}, {qrt}, {qra})')
+    for mm, light, label in ((md, False, 'Dark'), (ml, True, 'Light')):
+        pal = login_pal(mm)
+        fills = login_fills(mm)
+        canvas = next((f for f in fills if f['x'] == 0 and f['y'] == 0 and f['w'] == 320 and f['h'] == 450), None)
+        note = next((t for t in login_texts(mm) if t['text'] == 'Scan with NetEase Cloud Music'), None)
+        expect(canvas is not None and canvas['colour'] == (pal['surface'] if light else pal['bg'])
+               and note is not None and note['colour'] == pal['text2'],
+               f'{label}: canvas and note use lvu_pal ({canvas}, {note and note["colour"]:#x}, {pal})')
+    p_dark, p_light, p_tint, p_acc = (login_pal(x) for x in (md, ml, mt, ma))
+    expect(p_dark != p_light and p_dark['text'] != p_light['text'] and p_dark['red'] != p_light['red'],
+           f'Dark and Light use different shared palettes ({p_dark}, {p_light})')
+    pill_bg = lambda mm: next((f['colour'] for f in login_fills(mm) if f['radius'] == 20 and f['h'] == 40
+                               and f['w'] >= 120), None)
+    expect(pill_bg(md) == 0xFFFFFF and pill_bg(ma) != pill_bg(md) and p_tint != p_dark and p_acc != p_dark,
+           f'Tinted and Accent change shared palette colours without local login styling ({pill_bg(md):#x}, {pill_bg(ma):#x})')
+    for mm in (md, ml, mt, ma): mm.destroy()
+
+    # Light signed-in view: red Sign Out uses the Light-safe shared red, and cards use Light surface.
+    m = theme_login(light=True, logged=True)
+    pal = login_pal(m)
+    texts = login_texts(m)
+    sign_rec = next(t for t in texts if t['text'] == 'Sign Out')
+    cards = [f for f in login_fills(m) if f['radius'] == 12 and f['w'] == 300]
+    expect(sign_rec['colour'] == pal['red'] == 0xFF3B30,
+           f'Light Sign Out uses the shared Light red ({sign_rec["colour"]:#x}, {pal["red"]:#x})')
+    expect(any(f['colour'] == pal['bg'] for f in cards),
+           f'Light account cards use the shared Light card colour ({cards[:3]}, {pal["bg"]:#x})')
+    m.destroy()
+
+    # Logged-in labels fit every language; long translated action labels stay unclipped.
+    for loc in pod_i18n.LOCALES:
+        mm = LVLoginMachine(answers=login_route({'account': profile(uid='42', nick='Nick', vip=0)}), logged=True)
+        mm.set_language(loc)
+        assert mm.login_open() == 0
+        mm.settle(); login_pump(mm)
+        tr = lambda key: pod_i18n.TEXT[key][loc]
+        texts = login_texts(mm)
+        for label, px in ((tr('Scan Again'), 18), (tr('Import Cookie'), 18), (tr('Sign Out'), 21)):
+            rec = next((t for t in texts if t['text'] == label), None)
+            tw = mm.call(PSYMS['lvu_text_w'], a0=mm.cstr(label), a1=px, count=2_000_000)
+            expect(rec is not None and rec['text'] == label and '…' not in rec['text']
+                   and tw <= (rec['w'] if rec else -1),
+                   f'{loc}: logged action label {label!r} fits ({rec}, width={tw})')
+        mm.destroy()
+
+    # Back closes the page; closing the page clears the engine state and frees bitmaps.
+    m = LVLoginMachine(answers=login_route({'keys': ['kc'], 'poll': body({'code': 801})}), logged=False)
+    assert m.login_open() == 0; m.settle(); login_pump(m)
+    calls = m.tap_at(25, 25); m.settle()
+    expect('navigator_back' in [c[0] for c in calls], f'Back closes the LVGL sign-in page ({calls[:4]})')
+    m.destroy()
+    expect(m.call(PSYMS['nelogin_state'], count=100000) == NE.NL_IDLE and not m.bitmaps,
+           f'destroy clears the login state and frees bitmaps ({m.bitmaps})')
+
+
+SECTIONS = [browse_tests, login_tests]

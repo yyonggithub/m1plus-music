@@ -398,6 +398,8 @@ def _iso(m):
         if sym in PSYMS:
             addr = PSYMS[sym]
             m.handlers[addr] = sym; iso.stubs[addr] = (sym, fn)
+    def add_addr(addr, sym, fn):
+        m.handlers[addr] = sym; iso.stubs[addr] = (sym, fn)
     def hook(u, address, size, ud):
         st = iso.stubs.get(address)
         if not st: return iso.old(u, address, size, ud)
@@ -407,6 +409,7 @@ def _iso(m):
         u.reg_write(UC_MIPS_REG_V0, (ret or 0) & 0xffffffff); u.reg_write(UC_MIPS_REG_PC, u.reg_read(UC_MIPS_REG_RA))
     m._hook = hook
     iso.add = add
+    iso.add_addr = add_addr
     return iso
 
 
@@ -835,6 +838,18 @@ def shared_playback_ui_tests(ctx):
            and not [c for c in m.calls if c[0] in ('addMyFav', 'deleteMusicFromFav', 'checkFavExist')],
            f'Control Center treats a NetEase stream as server/read-only with its star hidden ({m.ops})')
     m.destroy()
+
+    # 6. Confirming Sign Out in the login engine stops active NetEase playback before logout cleanup.
+    m = api_m([_body({'code': 200, 'profile': {'userId': '42', 'nickname': 'Nick', 'vipType': 3}, 'account': {'id': 42}})], jar='MUSIC_U=token; __csrf=c')
+    iso = _iso(m)
+    stopped = []
+    iso.add('ne_playing_ours', lambda mm, a0, a1, a2, a3: 1)
+    iso.add('ne_play_stop', lambda mm, a0, a1, a2, a3: (stopped.append('ne_play_stop'), 0)[1])
+    iso.add_addr(pod.FUNCTIONS['stop_player'][2], 'stop_player', lambda mm, a0, a1, a2, a3: (stopped.append('stop_player'), 0)[1])
+    m.call(PSYMS['nelogin_ui_attach'], a0=0, count=20_000_000)
+    m.call(PSYMS['nelogin_ui_logout'], count=20_000_000)
+    expect(stopped == ['stop_player', 'ne_play_stop'],
+           f'Sign Out stops active NetEase playback before credential/logout cleanup ({stopped})')
 
 
 SECTIONS = [prefetch_tests, queue_replace_tests, offline_hook_tests, error_map_tests,

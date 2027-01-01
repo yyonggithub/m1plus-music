@@ -464,17 +464,18 @@ def timer_tests(ctx):
     m.call(PSYMS['ne_dl_clear'], count=10_000_000)
     m.destroy()
 
-    # Login page foreground retimes a dark timer immediately.
-    m = NE_.login_m([{'rc': 0, 'code': 200, 'body': b'{"code":200,"unikey":"k"}'}])
-    rr, tick = NE_.login_open(m)
-    m.clock += 10; m.screen(0); m.calls = []
-    NE_.login_tick(m, tick)
-    expect(any(c[0] == 'timer_modify' and c[2] == 1000 for c in m.calls), 'dark login timer is 1 s')
+    # The LVGL sign-in page slows its host timer on the dark screen and restores it on wake.
+    m = LNE_.LVLoginMachine(answers=LNE_.login_route({}), logged=False)
+    expect(m.login_open() == 0, 'LVGL sign-in page opens for the timer check')
+    m.settle()
+    m.screen(0); m.calls = []
+    m.tick()
+    expect(any(c[0] == 'timer_modify' and c[2] == 1000 for c in m.calls), 'dark sign-in timer is 1 s')
     m.screen(1); m.calls = []
-    fn, ctx = m.bound[(m.win, O['EVT_WINDOW_TO_FG'])]
-    m.call(fn, a0=ctx, a1=0, count=120_000_000)
-    expect(any(c[0] == 'timer_modify' and c[2] == 250 for c in m.calls),
-           'foregrounding the sign-in page retimes its timer immediately')
+    m.call(PSYMS['lvh_on_wake'], count=L.BIG)
+    expect(any(c[0] in ('timer_modify', 'timer_add') and c[2] in (8, 20) for c in m.calls),
+           'waking the sign-in page restores the fast LVGL timer immediately')
+    m.destroy()
 
     # An active NetEase playback timer slowed by the dark screen returns to its 500 ms cadence on wake,
     # from the LVGL NetEase page wake and the sign-in page foreground.
@@ -511,41 +512,40 @@ def timer_tests(ctx):
     m.call(PSYMS['ne_play_stop'], count=2_000_000)
     m.destroy()
 
-    lm = NE_.page_m([], logged=False)
-    for n in ('btn_return', 'btn_backtoplayer', 'label_title', 'ne_qr_card', 'ne_qr_code', 'ne_login_status',
-              'ne_login_nick', 'ne_login_vip', 'ne_login_retry', 'ne_login_import', 'ne_login_logout'):
-        lm.widgets[n] = lm.alloc(0x180); lm.u.mem_write(lm.widgets[n], bytes(0x180))
-    lm.win = lm.window
+    lm = LNE_.LVLoginMachine(answers=LNE_.login_route({}), logged=False)
     NE_._cache_file(lm, '9102', 'flac', b'fLaC' + b'q' * 40)
     NE_._cache_index(lm, [{'id': '9102', 'title': 'Wake Login', 'sub': 'A', 'album': 'B', 'size': 44, 'dur': 1000,
                            'last': 1, 'saved': 1, 'type': 'flac'}])
     lm.wifi = -1
-    rr, tick = NE_.login_open(lm)
-    expect(rr == 0 and tick, 'sign-in page opens for the playback wake check')
     rows = NE_._rows_buf(lm, NE_._specs([9102]))
     expect(NE_.s32(lm.call(PSYMS['ne_play_start'], a0=rows, a1=1, a2=0, a3=0, count=20_000_000)) == 0
            and lm.played is not None, 'cached playback starts behind the sign-in page')
     lm.play(lm.played[0], 0); lm.play_status = 2
+    expect(lm.login_open() == 0, 'LVGL sign-in page opens for the playback wake check')
+    lm.settle()
     lm.call(PSYMS['ne_play_step'], a0=1000, count=80_000_000)
     lm.screen(0); lm.calls = []
     lm.call(PSYMS['ne_play_step'], a0=1100, count=80_000_000)
     expect(any(c[0] == 'timer_modify' and c[2] == 5000 for c in lm.calls),
            'dark screen slows the sign-in playback timer to 5 s')
-    lm.call(tick, a0=0, count=80_000_000)
+    lm.call(PSYMS['lvh_on_dark'], count=L.BIG)
     lm.screen(1); lm.calls = []
-    lm.call(tick, a0=0, count=80_000_000)
-    expect(any(c[0] == 'timer_modify' and c[2] == 500 for c in lm.calls),
-           'waking the sign-in page restores the 500 ms playback timer immediately')
+    lm.call(PSYMS['lvh_on_wake'], count=L.BIG)
+    seen = list(lm.calls); lm.tick(); seen += list(lm.calls)
+    expect(any(c[0] in ('timer_modify', 'timer_add') and c[2] == 500 for c in seen),
+           f'waking the sign-in page restores the 500 ms playback timer immediately ({[c for c in seen if c[0].startswith("timer")]})')
     lm.screen(0); lm.calls = []
     lm.call(PSYMS['ne_play_step'], a0=1200, count=80_000_000)
     expect(any(c[0] == 'timer_modify' and c[2] == 5000 for c in lm.calls),
-           'dark screen slows the sign-in playback timer again before the foreground check')
+           'dark screen slows the sign-in playback timer again before the wake check')
+    lm.call(PSYMS['lvh_on_dark'], count=L.BIG)
     lm.screen(1); lm.calls = []
-    fn, ctx = lm.bound[(lm.win, O['EVT_WINDOW_TO_FG'])]
-    lm.call(fn, a0=ctx, a1=0, count=120_000_000)
-    expect(any(c[0] == 'timer_modify' and c[2] == 500 for c in lm.calls),
-           'foregrounding the sign-in page restores the 500 ms playback timer immediately')
+    lm.call(PSYMS['lvh_on_wake'], count=L.BIG)
+    seen = list(lm.calls); lm.tick(); seen += list(lm.calls)
+    expect(any(c[0] in ('timer_modify', 'timer_add') and c[2] == 500 for c in seen),
+           'LVGL wake on the sign-in page restores the 500 ms playback timer')
     lm.call(PSYMS['ne_play_stop'], count=2_000_000)
+    lm.destroy()
 
     class LVWake(L.LVM, NE_.PlayMachine):
         pass

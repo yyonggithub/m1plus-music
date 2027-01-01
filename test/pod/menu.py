@@ -461,7 +461,7 @@ def settings_tests(ctx):
     expect([r.label for r in P.HOMESET_PAGE.rows]== ['Main Menu', 'Sections', 'Extras', 'Regenerate Daily Mix'] and P.HOMESET_PAGE.title == 'Home Screen', 'Home Screen has Main Menu, Sections, Extras and Regenerate Daily Mix (no switches)')
     # Settings > Home Screen > Sections: page metadata (UI moved to LVGL)
     SC, sec_row = P.SECTIONS_PAGE, next(r for r in P.HOMESET_PAGE.rows if r.label == 'Sections')
-    expect(P.PAGES[P.SECTIONS_PAGE_INDEX] is SC and (sec_row.action, sec_row.arg) == (P.ACT_PAGE, P.SECTIONS_PAGE_INDEX) and P.PAGE_ORDER[-6] == SC.key and SC.kind == 'sections' and SC.rows == [] and SC.title == 'Sections',
+    expect(P.PAGES[P.SECTIONS_PAGE_INDEX] is SC and (sec_row.action, sec_row.arg) == (P.ACT_PAGE, P.SECTIONS_PAGE_INDEX) and P.PAGE_ORDER[-5] == SC.key and SC.kind == 'sections' and SC.rows == [] and SC.title == 'Sections',
            'the Home Screen page\'s Sections row opens the page, before the LVGL and NetEase pages in PAGE_ORDER')
     expect(P.SECTIONS_ROWS == ['Daily Mix', 'Recent Albums', 'Listening Stats'] and P.SECTIONS_TITLES == ['Below the Menu'],
            'the Sections page metadata has Daily Mix, Recent Albums and Listening Stats under Below the Menu')

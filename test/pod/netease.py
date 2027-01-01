@@ -28,12 +28,12 @@ def registry_tests(ctx):
            'the menu model reads and writes the 26th item and still rejects unknown characters')
     expect(('Streaming', ('Subsonic', 'Tidal', 'NetEase Cloud Music')) in P.EXTRAS_GROUPS,
            'NetEase Cloud Music is listed in the Streaming group of Extras')
-    expect(P.PAGE_ORDER[-4:] == ['m1plus_nelogin', 'm1plus_netquality', 'm1plus_necache', 'm1plus_neset']
-           and P.PAGES[P.NELOGIN_PAGE_INDEX] is P.NELOGIN_PAGE
+    expect(P.PAGE_ORDER[-4:] == ['m1plus_lvgl', 'm1plus_netquality', 'm1plus_necache', 'm1plus_neset']
            and P.PAGES[P.NEQUAL_PAGE_INDEX] is P.NEQUAL_PAGE and P.PAGES[P.NECACHE_PAGE_INDEX] is P.NECACHE_PAGE
-           and P.PAGES[P.NESET_PAGE_INDEX] is P.NESET_PAGE and not hasattr(P, 'NEMUSIC_PAGE'),
-           'the four NetEase AWTK/cards pages are appended at the end of PAGE_ORDER; the browse page is LVGL')
-    expect((P.NELOGIN_PAGE.kind, P.NEQUAL_PAGE.kind, P.NECACHE_PAGE.kind, P.NESET_PAGE.kind) == ('nelogin', 'cards', 'cards', 'cards')
+           and P.PAGES[P.NESET_PAGE_INDEX] is P.NESET_PAGE and not hasattr(P, 'NEMUSIC_PAGE')
+           and not hasattr(P, 'NELOGIN_PAGE') and 'm1plus_nelogin' not in P.PAGE_ORDER,
+           'the LVGL page precedes the three remaining NetEase AWTK/cards pages; browse and Sign In are LVGL')
+    expect((P.NEQUAL_PAGE.kind, P.NECACHE_PAGE.kind, P.NESET_PAGE.kind) == ('cards', 'cards', 'cards')
            and P.NESET_PAGE.title == 'NetEase Settings'
            and [r.label for r in P.NESET_PAGE.rows] == ['Audio Quality', 'Cache']
            and [(r.action, r.arg) for r in P.NESET_PAGE.rows] == [(P.ACT_NEQUAL, P.NEQUAL_PAGE_INDEX), (P.ACT_NECACHE, P.NECACHE_PAGE_INDEX)]
@@ -43,14 +43,15 @@ def registry_tests(ctx):
            and [P.row_kind(r) for r in P.NEQUAL_PAGE.rows] == ['check'] * 6
            and [r.label for r in P.NECACHE_PAGE.rows] == ['While Playing', 'Off']
            and [P.row_kind(r) for r in P.NECACHE_PAGE.rows] == ['check'] * 2,
-           'NetEase and Sign In are custom pages; Settings is a cards page with Audio Quality and Cache value rows; the two pickers are standard cards checks')
+           'NetEase Settings is a cards page with Audio Quality and Cache value rows; the two pickers are standard cards checks')
     raw = os.path.join(WORK, 'rootfs/release/assets/default/raw/ui')
-    for page in (P.NELOGIN_PAGE, P.NEQUAL_PAGE, P.NESET_PAGE):
+    for page in (P.NEQUAL_PAGE, P.NESET_PAGE):
         path = os.path.join(raw, page.key + '.bin')
         expect(os.path.exists(path), f'{page.key} asset is built')
         if os.path.exists(path):
             tree = awtk_ui.parse(open(path, 'rb').read())
             expect(tree.name == page.name and tree.find('label_title') is not None, f'{page.key}: window name and navbar title')
+    expect(not os.path.exists(os.path.join(raw, 'm1plus_nelogin.bin')), 'the legacy m1plus_nelogin AWTK asset is not built')
     expect('netease-quality' in P.SETTING_FILES and 'netease-cache' in P.SETTING_FILES and P.INFO_SFOLD == P.INFO_SF + 85 and P.INFO_DUR == P.INFO_SFOLD + 1,
            'the quality and cache setting files are listed and the Settings Files rows still fit')
 
@@ -665,6 +666,22 @@ def cookie_in(req):
 
 def form_dict(req):
     return dict(req['form'] or [])
+
+
+VIEW_SIZE = 56
+def login_view(m):
+    """The login engine's UI snapshot (patch/nelogin.h nelogin_view_t)."""
+    buf = m.alloc(VIEW_SIZE)
+    m.u.mem_write(buf, bytes(VIEW_SIZE))
+    m.call(PSYMS['nelogin_ui_view'], a0=buf, count=2_000_000)
+    g = lambda off: m.word(buf + off)
+    def text(off):
+        p = g(off)
+        return m.read_cstr(p).encode('latin-1').decode('utf-8') if p else None
+    return {'state': g(0), 'logged': g(4), 'busy': g(8), 'show_qr': g(12),
+            'show_retry': g(16), 'show_import': g(20), 'show_logout': g(24),
+            'status_import': g(28), 'vip': g(32), 'status_key': text(36),
+            'retry_key': text(40), 'nick': text(44), 'qr_bits': g(48)}
 
 
 def http_tests(ctx):
@@ -1535,59 +1552,57 @@ def login_tests(ctx):
            f'the kill switch is checked in the transfer callback and aborts the request ({rcs})')
 
 
-class LoginM(Machine):
-    """Machine that also keeps every call across calls (the page's text is the last text set on its widget)."""
-    def __init__(self):
-        super().__init__()
-        self.allcalls = []
-
-    def call(self, *a, **k):
-        r = super().call(*a, **k)
-        self.allcalls.extend(self.calls)
-        return r
-
-    def text(self, name):
-        w = self.widgets[name]
-        for c in reversed(self.allcalls):
-            if c[0] == 'widget_set_text_utf8' and c[1] == w:
-                return c[2].encode('latin-1').decode('utf-8')
-            if c[0] == 'widget_set_text_utf8' and c[1] == w:
-                return c[2]
-        return ''
-
-
 def login_m(answers=None, jar=None):
-    """A machine with the NELOGIN page widgets bound, the CA bundle, deterministic /dev/urandom and the scripted server."""
-    m = LoginM()
-    m.wall = 1800000000
-    m.present.add(CA)
-    m.fs['/dev/urandom'] = bytes(range(128))
-    if jar is not None: m.fs[NE_COOKIE] = jar.encode() if isinstance(jar, str) else jar
-    m.site = ApiSite(m, answers)
-    m.curl_site = m.site
-    names = ['btn_return', 'btn_backtoplayer', 'label_title', 'ne_qr_card', 'ne_qr_code', 'ne_login_status', 'ne_login_nick',
-             'ne_login_vip', 'ne_login_retry', 'ne_login_import', 'ne_login_logout']
-    m.widgets = {n: 0x30000000 + 0x100 * i for i, n in enumerate(names)}
-    m.win = m.window
+    """The login engine machine: CA bundle, deterministic /dev/urandom and the scripted server."""
+    m = api_m(answers, jar)
     return m
 
 
-def login_open(m):
-    r = m.call(PSYMS['nelogin_open'], count=20_000_000)
-    t = [c for c in m.calls if c[0] == 'timer_add' and c[2] == 250]
-    return r, (t[0][1] if t else 0)
+def login_open(m, imp=0):
+    m.call(PSYMS['nelogin_ui_attach'], a0=imp, count=20_000_000)
+    return 0, 1
 
 
-def login_tick(m, tick):
-    return m.call(tick, count=80_000_000)
+def login_detach(m):
+    m.call(PSYMS['nelogin_ui_detach'], count=5_000_000)
+
+
+def login_tick(m, tick=0):
+    r = m.call(PSYMS['nelogin_ui_tick'], count=80_000_000)
+    close = m.call(PSYMS['nelogin_ui_take_close'], count=1_000_000)
+    if close:
+        m.call(PSYMS['nelogin_ui_detach'], count=5_000_000)
+        m.calls.append(('navigator_back',))
+    return r
 
 
 def login_step(m):
     return m.call(PSYMS['ne_api_step'], count=120_000_000)
 
 
+def login_retry(m):
+    return m.call(PSYMS['nelogin_ui_retry'], count=5_000_000)
+
+
+def login_import(m):
+    return m.call(PSYMS['nelogin_ui_import'], count=5_000_000)
+
+
+def login_logout(m):
+    if not m.confirm_yes:
+        return 0
+    return m.call(PSYMS['nelogin_ui_logout'], count=5_000_000)
+
+
 def shows(m, name):
-    return m.props.get((m.widgets[name], 'visible'), 1) == 1
+    v = login_view(m)
+    return {
+        'ne_qr_card': bool(v['show_qr']), 'ne_qr_code': bool(v['show_qr']),
+        'ne_login_status': (not v['logged']) or bool(v['status_key']),
+        'ne_login_nick': bool(v['logged']), 'ne_login_vip': bool(v['logged']),
+        'ne_login_retry': bool(v['show_retry']), 'ne_login_import': bool(v['show_import']),
+        'ne_login_logout': bool(v['show_logout']),
+    }.get(name, False)
 
 
 def visible_names(m):
@@ -1595,28 +1610,18 @@ def visible_names(m):
 
 
 def status_now(m):
-    return m.text('ne_login_status')
+    v = login_view(m)
+    if v['logged'] and not v['status_key']:
+        return ''
+    return (v['status_key'] or '') + ('\n' + NE_IMPORT if v['status_import'] else '')
 
 
 def login_ui_tests(ctx):
-    """Sign In/account page asset, guards, QR states/poll timing/180 s timeout, 803 verify, import and logout."""
+    """Sign In/account engine: guards, QR states/poll timing/180 s timeout, 803 verify, import and logout cleanup."""
     expect = ctx.expect
     import necode
-    from awtk_ui import parse as parse_ui
-    asset = parse_ui(open(os.path.join(WORK, 'rootfs/release/assets/default/raw/ui/m1plus_nelogin.bin'), 'rb').read())
-    W = lambda n: asset.find(n)
-    card, qr = W('ne_qr_card'), W('ne_qr_code')
-    expect(asset.name == 'm1plus_nelogin_page' and W('label_title').get('tr_text') == 'Sign In'
-           and all(W(n) is not None for n in ('btn_return', 'btn_backtoplayer', 'ne_login_status', 'ne_login_nick', 'ne_login_vip', 'ne_login_retry', 'ne_login_import', 'ne_login_logout')),
-           'the Sign In asset has the navbar, card, code, status, account and action controls')
-    expect((card.x, card.y, card.w, card.h) == (16, 54, 288, 288) and (qr.x, qr.y, qr.w, qr.h) == (9, 9, 270, 270)
-           and all(card.get(f'style:{st}:bg_color') == '#FFFFEC' and card.get(f'style:{st}:round_radius') == '18' for st in ('normal', 'pressed', 'focused')),
-           'the white rounded NEQR_CARD 288 x 288 at x 16 holds the 270 x 270 code view 9 px inset (6 px modules, 4-module quiet zone)')
-    expect(W('ne_qr_card').get('visible') == 'false' and W('ne_qr_card').get('sensitive') == 'false'
-           and all(W(n).get('visible') == 'false' and W(n).get('sensitive') == 'false' for n in ('ne_login_nick', 'ne_login_vip', 'ne_login_logout')),
-           'hidden widgets start invisible and insensitive')
-    expect(all(W(n).y + W(n).h <= 450 and W(n).x + W(n).w <= 320 for n in ('ne_login_status', 'ne_login_nick', 'ne_login_vip', 'ne_login_retry', 'ne_login_import', 'ne_login_logout')),
-           'every login control sits inside the 320 x 450 window')
+    expect(all(sym in PSYMS for sym in ('nelogin_open', 'nelogin_open_import', 'nelogin_state', 'nelogin_export_changed')),
+           'the four public sign-in entry points remain exported for the NetEase root')
 
     # guards: no worker thread, message shown, retry available
     for setup, key in ((lambda m: setattr(m, 'wifi', -1), 'No Wi-Fi'), (lambda m: setattr(m, 'wall', 1700000000), 'Set the date first'),
@@ -1638,23 +1643,7 @@ def login_ui_tests(ctx):
            and shows(m, 'ne_login_retry') and m.call(PSYMS['ne_api_logged_in'], count=1_000_000) == 0,
            f'a rejected server certificate displays Certificate problem ({status_now(m)})')
 
-    # Reusing the open Sign In window restacks it by its root widget name (m1plus_nelogin_page).
-    m = login_m([{'rc': 0, 'code': 200, 'body': b'{"code":200,"unikey":"k"}'}])
-    rr, tick = login_open(m)
-    expect(rr == 0 and tick, 'the Sign In page opens for the restack check')
-    target = m.icon('m1plus_nelogin_page')
-    m.children[m.wm] = [target]
-    m.top_window = 0xabc00002
-    sw = []
-    iso = _Iso(m)
-    iso.add_addr(pod.FUNCTIONS['window_manager_switch_to'][2], 'window_manager_switch_to', lambda mm, a0, a1, a2, a3: (sw.append((a0, a1, a2, a3)), 0)[1])
-    m.calls = []
-    expect(s32(m.call(PSYMS['nelogin_open'], count=20_000_000)) == 0
-           and not any(c[:2] == ('window_open', 'm1plus_nelogin') for c in m.calls)
-           and sw == [(m.wm, m.top_window, target, 0)],
-           f'reusing the Sign In window restacks it by its root widget name ({sw}, {m.calls[:4]})')
-
-    # key -> SHOW_QR -> timed polls (no overlap) -> SCANNED -> EXPIRED; QR paint
+    # key -> SHOW_QR -> timed polls (no overlap) -> SCANNED -> EXPIRED; QR bits
     answers = [{'rc': 0, 'code': 200, 'body': b'{"code":200,"unikey":"kc"}'},
                {'rc': 0, 'code': 200, 'body': b'{"code":801}'},
                {'rc': 0, 'code': 200, 'body': b'{"code":802}'},
@@ -1665,25 +1654,13 @@ def login_ui_tests(ctx):
            and shows(m, 'ne_login_status') and not shows(m, 'ne_qr_card') and m.thread is not None and tick,
            'opening without a cookie starts the QR key request in KEY_LOADING')
     expect(login_step(m) == 1 and login_tick(m, tick) is not None, 'key result arrives')
-    expect(m.call(PSYMS['nelogin_state'], count=100000) == NL_SHOW_QR and shows(m, 'ne_qr_card') and shows(m, 'ne_qr_code')
-           and m.text('ne_login_status') == 'Scan with NetEase Cloud Music'
-           and shows(m, 'ne_login_retry') and m.site.reqs[0]['url'].endswith('/api/login/qrcode/unikey'),
+    v = login_view(m)
+    expect(m.call(PSYMS['nelogin_state'], count=100000) == NL_SHOW_QR and v['show_qr']
+           and v['status_key'] == 'Scan with NetEase Cloud Music'
+           and v['show_retry'] and m.site.reqs[0]['url'].endswith('/api/login/qrcode/unikey'),
            'SHOW_QR shows the card and prompt')
-    # paint the QR: white paper then dark runs, all inside the 270 px view and its quiet zone
-    fn, cctx = m.bound[(m.widgets['ne_qr_code'], O['EVT_AFTER_PAINT'])]
-    e = m.alloc(0x30); m.u.mem_write(e, bytes(0x30)); m.setword(e + O['EVENT_PAINT_CANVAS'], m.alloc(64))
-    m.fills = []; m.fill_color = 0; m.call(fn, a0=cctx, a1=e, count=20_000_000)
-    fills = list(m.fills)
-    rows = necode.encode('https://music.163.com/login?codekey=kc')
-    dark = set()
-    for col, x, y, w, h in fills[1:]:
-        expect(col == 0xff000000 and y % 6 == 0 and h == 6 and w % 6 == 0 and x >= 24 and x + w <= 24 + 37 * 6 and y >= 24 and y + h <= 24 + 37 * 6, f'a dark QR run at ({x},{y},{w},{h})')
-        for xx in range(x // 6, (x + w) // 6):
-            dark.add((y // 6 - 4, xx - 4))
-    want_dark = {(y, x) for y in range(37) for x in range(37) if rows[y][x]}
-    expect(fills[0] == (0xffffffff, 0, 0, 270, 270) and dark == want_dark
-           and all(0 <= y < 37 and 0 <= x < 37 for y, x in dark),
-           f'the paint fills white 270 x 270 then the merged dark runs of the model inside the 4-module quiet zone ({len(fills)} fills)')
+    expect(v['qr_bits'] and bytes(m.u.mem_read(v['qr_bits'], necode.BYTES)) == bytes(necode.bits('https://music.163.com/login?codekey=kc')),
+           'the engine holds the QR bits for https://music.163.com/login?codekey=kc')
     # poll not before 2 s, then one at a time
     m.clock += 1999; m.calls = []; login_tick(m, tick)
     expect(m.call(PSYMS['ne_api_step'], count=1_000_000) == 0 and len(m.site.reqs) == 1, 'no poll before 2.0 s')
@@ -1709,7 +1686,7 @@ def login_ui_tests(ctx):
     m.clock += 180000
     m.calls = []; login_tick(m, tick)
     expect(m.call(PSYMS['nelogin_state'], count=100000) == NL_EXPIRED and status_now(m) == 'QR code expired', '180 s local timeout enters EXPIRED')
-    m.click('ne_login_retry')
+    login_retry(m)
     expect(m.call(PSYMS['nelogin_state'], count=100000) == NL_KEY_LOADING and status_now(m) == 'Loading…', 'Retry starts a new key request')
     login_step(m); login_tick(m, tick)
     expect(m.call(PSYMS['nelogin_state'], count=100000) == NL_SHOW_QR and len(m.site.reqs) == 2 and m.site.reqs[1]['url'].endswith('/api/login/qrcode/unikey'), 'the retried key reaches SHOW_QR')
@@ -1745,19 +1722,19 @@ def login_ui_tests(ctx):
     m = login_m([prof]); m.wifi = -1; rr, tick = login_open(m)
     expect(m.call(PSYMS['nelogin_state'], count=100000) == NL_ERROR and m.thread is None, 'import test starts from a guarded page')
     m.wifi = 4; m.fs[NE_IMPORT] = imp_txt; g0 = m.call(PSYMS['ne_auth_gen'], count=100000)
-    m.click('ne_login_import')
+    login_import(m)
     expect(m.call(PSYMS['nelogin_state'], count=100000) == NL_VERIFYING and status_now(m) == 'Verifying…' and m.thread is not None, 'Import Cookie starts the worker')
     login_step(m); m.calls = []; login_tick(m, tick)
     expect(('navigator_back',) in m.calls and NE_COOKIE in m.fs and b'MUSIC_U=imported-u' in m.fs[NE_COOKIE] and NE_IMPORT not in m.fs
            and m.call(PSYMS['ne_api_logged_in'], count=1_000_000) == 1 and m.call(PSYMS['ne_auth_gen'], count=100000) == g0 + 1,
            'import success writes the cookie, removes the source and closes the page')
     m = login_m([{'rc': 0, 'code': 200, 'body': b'{"code":301}'}]); m.wifi = -1; rr, tick = login_open(m); m.wifi = 4; m.fs[NE_IMPORT] = imp_txt
-    m.click('ne_login_import'); login_step(m); m.calls = []; login_tick(m, tick)
+    login_import(m); login_step(m); m.calls = []; login_tick(m, tick)
     expect(m.call(PSYMS['nelogin_state'], count=100000) == NL_ERROR and status_now(m).startswith('Import failed')
            and NE_IMPORT in status_now(m) and NE_IMPORT in m.fs and NE_COOKIE not in m.fs
            and ('navigator_back',) not in m.calls, 'import failure keeps the source file and shows Import failed with its path')
     m = login_m([prof]); m.wifi = -1; rr, tick = login_open(m); m.wifi = 4; m.fs[NE_IMPORT] = b'MUSIC_U=broken; BROKEN'
-    m.click('ne_login_import'); login_step(m); m.calls = []; login_tick(m, tick)
+    login_import(m); login_step(m); m.calls = []; login_tick(m, tick)
     expect(m.call(PSYMS['nelogin_state'], count=100000) == NL_ERROR and status_now(m).startswith('Import failed')
            and NE_IMPORT in status_now(m) and NE_IMPORT in m.fs and len(m.site.reqs) == 0,
            'malformed import file fails without a request and is kept')
@@ -1769,13 +1746,13 @@ def login_ui_tests(ctx):
            and shows(m, 'ne_login_logout') and not shows(m, 'ne_qr_card') and not shows(m, 'ne_login_status')
            , 'a saved login opens the account view')
     login_step(m); login_tick(m, tick)
-    expect(m.text('ne_login_nick') == 'Nick'
-           and m.text('ne_login_vip') == 'VIP member'
-           and m.text('ne_login_retry') == 'Scan Again',
+    expect(login_view(m)['nick'] == 'Nick'
+           and login_view(m)['vip'] == 1
+           and login_view(m)['retry_key'] == 'Scan Again',
            'the account view shows nickname, VIP membership and Scan Again')
-    m.confirm_yes = False; m.calls = []; m.click('ne_login_logout')
+    m.confirm_yes = False; m.calls = []; login_logout(m)
     expect(m.site.reqs and len(m.site.reqs) == 1 and NE_COOKIE in m.fs, 'answering No to logout changes nothing')
-    m.confirm_yes = True; g0 = m.call(PSYMS['ne_auth_gen'], count=100000); m.click('ne_login_logout')
+    m.confirm_yes = True; g0 = m.call(PSYMS['ne_auth_gen'], count=100000); login_logout(m)
     expect(len(m.site.reqs) == 1, 'answering Yes queues logout')
     login_step(m); m.calls = []; login_tick(m, tick)
     expect(all(q['url'].endswith('/api/logout') for q in m.site.reqs[1:]) and ('navigator_back',) in m.calls and NE_COOKIE not in m.fs
@@ -1784,66 +1761,38 @@ def login_ui_tests(ctx):
     # retry from the account view switches to QR sign-in for another account
     m = login_m([prof, {'rc': 0, 'code': 200, 'body': b'{"code":200,"unikey":"new"}'}], jar='MUSIC_U=token; __csrf=c')
     rr, tick = login_open(m); login_step(m); login_tick(m, tick)
-    m.click('ne_login_retry')
+    login_retry(m)
     expect(m.call(PSYMS['nelogin_state'], count=100000) == NL_KEY_LOADING and not shows(m, 'ne_login_nick') and status_now(m) == 'Loading…',
            'Scan Again leaves the account view for KEY_LOADING')
     login_step(m); login_tick(m, tick)
     expect(m.call(PSYMS['nelogin_state'], count=100000) == NL_SHOW_QR and len(m.site.reqs) == 2, 'the new sign-in reaches SHOW_QR')
 
-    # closing the page removes the timer; late worker results and an old tick touch no widget
+    # closing the page resets its engine state; a late tick does nothing and reopening starts over
     m = login_m([{'rc': 0, 'code': 200, 'body': b'{"code":200,"unikey":"kc"}'}])
     rr, tick = login_open(m)
-    dfn, dctx = m.bound[(m.win, O['EVT_DESTROY'])]
-    m.calls = []; m.call(dfn, a0=dctx, a1=0, count=5_000_000)
-    expect(('timer_remove',) in [x[:1] for x in m.calls] or any(x[0] == 'timer_remove' for x in m.calls), 'destroy removes the page timer')
-    expect(m.call(PSYMS['nelogin_state'], count=100000) == NL_IDLE, 'destroy clears the page state')
+    login_detach(m)
+    expect(m.call(PSYMS['nelogin_state'], count=100000) == NL_IDLE, 'detach clears the page state')
     login_step(m); m.calls = []; login_tick(m, tick)
-    expect(not any(x[0].startswith('widget_') for x in m.calls), 'a late tick after close touches no widget')
+    expect(m.call(PSYMS['nelogin_state'], count=100000) == NL_IDLE and ('navigator_back',) not in m.calls,
+           'a late tick and worker result after close leave the engine idle')
     rr2, tick2 = login_open(m)
-    expect(rr2 == 0 and tick2 and m.call(PSYMS['nelogin_state'], count=100000) == NL_KEY_LOADING, 'the page can open again after destroy')
+    expect(rr2 == 0 and tick2 and m.call(PSYMS['nelogin_state'], count=100000) == NL_KEY_LOADING, 'the page can open again after detach')
 
-    # login timer stops in background and pauses QR polling on a dark screen until it is lit again
-    m = login_m([{'rc': 0, 'code': 200, 'body': b'{"code":200,"unikey":"kc"}'}])
-    rr, tick = login_open(m); login_step(m); login_tick(m, tick)
-    expect((m.win, O['EVT_WINDOW_TO_BG']) in m.bound and (m.win, O['EVT_WINDOW_TO_FG']) in m.bound,
-           'the sign-in page binds EVT_WINDOW_TO_BG and EVT_WINDOW_TO_FG')
-    bfn, bctx = m.bound[(m.win, O['EVT_WINDOW_TO_BG'])]
-    m.calls = []; m.call(bfn, a0=bctx, a1=0, count=10_000_000)
-    expect(any(c[0] == 'timer_remove' for c in m.calls), 'backgrounding the sign-in page removes its timer')
-    ffn, fctx = m.bound[(m.win, O['EVT_WINDOW_TO_FG'])]
-    m.calls = []; m.call(ffn, a0=fctx, a1=0, count=20_000_000)
-    added = [c for c in m.calls if c[0] == 'timer_add' and c[2] == 250]
-    expect(added, 'foregrounding the sign-in page re-arms its 250 ms timer')
-    tick3 = added[0][1]
-    reqs = len(m.site.reqs); m.clock += 3000; m.screen(0); m.calls = []
-    login_tick(m, tick3)
-    expect(any(c[0] == 'timer_modify' and c[2] == 1000 for c in m.calls)
-           and m.call(PSYMS['ne_api_step'], count=20_000_000) == 0 and len(m.site.reqs) == reqs,
-           'a dark sign-in tick slows the timer and queues no QR poll')
-    m.screen(1); m.calls = []; login_tick(m, tick3)
-    expect(any(c[0] == 'timer_modify' and c[2] == 250 for c in m.calls)
-           and login_step(m) == 1 and len(m.site.reqs) == reqs + 1,
-           'waking the sign-in page restores 250 ms and resumes QR polling')
-
-    # the root Import Cookie action opens the sign-in page in import mode and starts the import directly (no QR key request)
+    # direct import attach starts the import without a QR key request
     prof = {'rc': 0, 'code': 200, 'body': b'{"code":200,"profile":{"userId":"42","nickname":"Nick","vipType":3},"account":{"id":42}}'}
     imp_txt = b'Cookie: MUSIC_U=imported-u; __csrf=ic; BAIDUID=drop\r\n'
     mp = login_m([prof])
     expect(mp.call(PSYMS['nemusic_active'], count=200_000) == 0, 'a fresh machine has no NetEase browse page active')
     mp.fs[NE_IMPORT] = imp_txt
-    before_timers = len(mp.timers)
-    r = _s32(mp.call(PSYMS['nelogin_open_import'], count=20_000_000))
-    new_timers = mp.timers[before_timers:]
-    rtick = next((t[0] for t in new_timers if t[1] == 250), 0)
-    expect(r == 0 and ('window_open', 'm1plus_nelogin') in mp.calls and rtick
-           and mp.call(PSYMS['nelogin_state'], count=100000) == NL_VERIFYING,
-           f'the root Import Cookie entry opens the sign-in page in import mode ({r}, {mp.call(PSYMS["nelogin_state"], count=100000)})')
+    r, rtick = login_open(mp, 1)
+    expect(r == 0 and rtick and mp.call(PSYMS['nelogin_state'], count=100000) == NL_VERIFYING,
+           f'direct import mode starts VERIFYING ({r}, {mp.call(PSYMS["nelogin_state"], count=100000)})')
     expect(mp.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the root import job runs')
     mp.calls = []; login_tick(mp, rtick)
     expect(('navigator_back',) in mp.calls and NE_COOKIE in mp.fs and b'MUSIC_U=imported-u' in mp.fs[NE_COOKIE] and NE_IMPORT not in mp.fs
            and any(q['url'].endswith('/api/nuser/account/get') for q in mp.site.reqs)
            and not any('/api/login/qrcode/unikey' in q['url'] for q in mp.site.reqs),
-           f'root Import Cookie imports directly without starting QR sign-in ({[q["url"] for q in mp.site.reqs]})')
+           f'import mode imports directly without starting QR sign-in ({[q["url"] for q in mp.site.reqs]})')
 
     # logged-in account view keeps the nickname, VIP and Sign Out when a guard or account refresh fails
     JAR = 'MUSIC_U=token; __csrf=c'
@@ -1852,17 +1801,17 @@ def login_ui_tests(ctx):
     expect(rr == 0 and m.call(PSYMS['nelogin_state'], count=100000) == NL_LOGGED_IN_VIEW
            and status_now(m) == 'No Wi-Fi' and shows(m, 'ne_login_status')
            and shows(m, 'ne_login_nick') and shows(m, 'ne_login_vip') and shows(m, 'ne_login_logout')
-           and shows(m, 'ne_login_retry') and m.text('ne_login_retry') == 'Retry'
+           and shows(m, 'ne_login_retry') and login_view(m)['retry_key'] == 'Retry'
            and m.thread is None and not m.site.reqs,
            f'a guard failure while logged in keeps the account view, Sign Out and shows the reason ({status_now(m)})')
     m.wifi = 4; m.site.answers = [prof]
-    m.click('ne_login_retry')
+    login_retry(m)
     expect(m.call(PSYMS['nelogin_state'], count=100000) == NL_LOGGED_IN_VIEW and m.thread is not None
            and shows(m, 'ne_login_logout'),
            'Retry in the logged-in error view requests the account instead of starting QR sign-in')
     login_step(m); login_tick(m, tick)
-    expect(m.text('ne_login_nick') == 'Nick' and m.text('ne_login_vip') == 'VIP member'
-           and m.text('ne_login_retry') == 'Scan Again' and not shows(m, 'ne_login_status')
+    expect(login_view(m)['nick'] == 'Nick' and login_view(m)['vip'] == 1
+           and login_view(m)['retry_key'] == 'Scan Again' and not shows(m, 'ne_login_status')
            and shows(m, 'ne_login_logout')
            and any(q['url'].endswith('/api/nuser/account/get') for q in m.site.reqs)
            and not any('/api/login/qrcode/unikey' in q['url'] for q in m.site.reqs),
@@ -1874,10 +1823,10 @@ def login_ui_tests(ctx):
     login_step(m); login_tick(m, tick)
     expect(m.call(PSYMS['nelogin_state'], count=100000) == NL_LOGGED_IN_VIEW and status_now(m) == 'Could not sign in'
            and shows(m, 'ne_login_nick') and shows(m, 'ne_login_vip') and shows(m, 'ne_login_logout')
-           and m.text('ne_login_retry') == 'Retry',
+           and login_view(m)['retry_key'] == 'Retry',
            'a failed account refresh keeps the account view, nickname row and Sign Out')
-    m.click('ne_login_retry'); login_step(m); login_tick(m, tick)
-    expect(m.text('ne_login_nick') == 'Nick' and any(q['url'].endswith('/api/nuser/account/get') for q in m.site.reqs)
+    login_retry(m); login_step(m); login_tick(m, tick)
+    expect(login_view(m)['nick'] == 'Nick' and any(q['url'].endswith('/api/nuser/account/get') for q in m.site.reqs)
            and not any('/api/login/qrcode/unikey' in q['url'] for q in m.site.reqs),
            'retrying a failed account refresh requests the account again')
 
@@ -1887,18 +1836,18 @@ def login_ui_tests(ctx):
     m.fs[NE_IMPORT] = imp_txt
     m.fail.add(('unlink', NE_IMPORT))
     m.confirm_yes = True; g0 = m.call(PSYMS['ne_auth_gen'], count=100000)
-    m.click('ne_login_logout'); login_step(m); m.calls = []; login_tick(m, tick)
+    login_logout(m); login_step(m); m.calls = []; login_tick(m, tick)
     expect(m.call(PSYMS['nelogin_state'], count=100000) == NL_LOGGED_IN_VIEW
            and status_now(m) == 'Failed' and shows(m, 'ne_login_status')
            and shows(m, 'ne_login_nick') and shows(m, 'ne_login_vip') and shows(m, 'ne_login_logout')
-           and m.text('ne_login_retry') == 'Retry'
+           and login_view(m)['retry_key'] == 'Retry'
            and m.call(PSYMS['ne_api_logged_in'], count=1_000_000) == 1
            and NE_COOKIE in m.fs and NE_IMPORT in m.fs
            and m.call(PSYMS['ne_auth_gen'], count=100000) == g0 and ('navigator_back',) not in m.calls,
            f'a failed logout cleanup keeps the account view and reports Failed ({status_now(m)})')
     m.fail.discard(('unlink', NE_IMPORT))
     m.site.answers = [{'rc': 0, 'code': 200, 'body': b'{"code":200}'}]
-    m.click('ne_login_retry'); login_step(m); m.calls = []; login_tick(m, tick)
+    login_retry(m); login_step(m); m.calls = []; login_tick(m, tick)
     expect(('navigator_back',) in m.calls and NE_COOKIE not in m.fs and NE_IMPORT not in m.fs
            and m.call(PSYMS['ne_api_logged_in'], count=1_000_000) == 0
            and m.call(PSYMS['ne_auth_gen'], count=100000) == g0 + 1,
@@ -1909,21 +1858,20 @@ def login_ui_tests(ctx):
     rr, tick = login_open(m); login_step(m); login_tick(m, tick)
     m.fs[NE_IMPORT] = imp_txt
     m.fail.add(('unlink', NE_IMPORT))
-    m.confirm_yes = True; m.click('ne_login_logout')
-    dfn, dctx = m.bound[(m.win, O['EVT_DESTROY'])]
-    m.call(dfn, a0=dctx, a1=0, count=5_000_000)
+    m.confirm_yes = True; login_logout(m)
+    login_detach(m)
     expect(login_step(m) == 1, 'the closed page logout job runs')
     rr, tick = login_open(m)
     expect(rr == 0 and m.call(PSYMS['nelogin_state'], count=100000) == NL_LOGGED_IN_VIEW
            and status_now(m) == 'Failed' and shows(m, 'ne_login_status')
            and shows(m, 'ne_login_nick') and shows(m, 'ne_login_vip') and shows(m, 'ne_login_logout')
-           and m.text('ne_login_retry') == 'Retry'
+           and login_view(m)['retry_key'] == 'Retry'
            and m.call(PSYMS['ne_api_logged_in'], count=1_000_000) == 1
            and NE_COOKIE in m.fs and NE_IMPORT in m.fs,
            'a logout failure while the page was closed is recorded and shown on reopen')
     m.fail.discard(('unlink', NE_IMPORT))
     m.site.answers = [{'rc': 0, 'code': 200, 'body': b'{"code":200}'}]
-    m.click('ne_login_retry'); login_step(m); m.calls = []; login_tick(m, tick)
+    login_retry(m); login_step(m); m.calls = []; login_tick(m, tick)
     expect(('navigator_back',) in m.calls and NE_COOKIE not in m.fs and NE_IMPORT not in m.fs
            and m.call(PSYMS['ne_api_logged_in'], count=1_000_000) == 0,
            'reopening after a closed-page logout failure allows retrying it')
@@ -1948,13 +1896,13 @@ def login_ui_tests(ctx):
         g0 = m.call(PSYMS['ne_auth_gen'], count=100000)
         reqs0 = len(m.site.reqs)
         m.calls = []
-        m.click('ne_login_logout')
+        login_logout(m)
         click_calls = list(m.calls)
         step = m.call(PSYMS['ne_api_step'], count=1_000_000)
         expect(step == 0 and m.call(PSYMS['nelogin_state'], count=100000) == NL_LOGGED_IN_VIEW
                and status_now(m) == 'Failed' and shows(m, 'ne_login_status')
                and shows(m, 'ne_login_nick') and shows(m, 'ne_login_vip') and shows(m, 'ne_login_logout')
-               and shows(m, 'ne_login_retry') and m.text('ne_login_retry') == 'Retry'
+               and shows(m, 'ne_login_retry') and login_view(m)['retry_key'] == 'Retry'
                and m.call(PSYMS['ne_api_logged_in'], count=1_000_000) == 1
                and NE_COOKIE in m.fs and m.call(PSYMS['ne_auth_gen'], count=100000) == g0
                and not any(c[0] == 'pthread_create' for c in click_calls)
@@ -1963,7 +1911,7 @@ def login_ui_tests(ctx):
                f'a failing {label} blocks Sign Out, keeps the session and shows Failed with Retry ({status_now(m)}, {m.site.reqs[reqs0:]})')
         m.fail.discard(injection)
         m.site.answers = [{'rc': 0, 'code': 200, 'body': b'{"code":200}'}]
-        m.click('ne_login_retry'); login_step(m); m.calls = []; login_tick(m, tick)
+        login_retry(m); login_step(m); m.calls = []; login_tick(m, tick)
         expect(m.fs.get(NE_DL_INDEX) == b'M1DL1 1\n'
                and ('navigator_back',) in m.calls and NE_COOKIE not in m.fs
                and m.call(PSYMS['ne_dl_count'], count=1_000_000) == 0
@@ -1980,24 +1928,23 @@ def login_ui_tests(ctx):
     m.confirm_yes = True
     g0 = m.call(PSYMS['ne_auth_gen'], count=100000)
     reqs0 = len(m.site.reqs)
-    m.click('ne_login_logout')
+    login_logout(m)
     expect(m.call(PSYMS['nelogin_state'], count=100000) == NL_LOGGED_IN_VIEW
-           and status_now(m) == 'Failed' and shows(m, 'ne_login_retry') and m.text('ne_login_retry') == 'Retry',
+           and status_now(m) == 'Failed' and shows(m, 'ne_login_retry') and login_view(m)['retry_key'] == 'Retry',
            'the account view reports the failed download clear before closing')
-    dfn, dctx = m.bound[(m.win, O['EVT_DESTROY'])]
-    m.call(dfn, a0=dctx, a1=0, count=5_000_000)
+    login_detach(m)
     rr, tick = login_open(m)
     expect(rr == 0 and m.call(PSYMS['nelogin_state'], count=100000) == NL_LOGGED_IN_VIEW
            and status_now(m) == 'Failed' and shows(m, 'ne_login_status')
            and shows(m, 'ne_login_nick') and shows(m, 'ne_login_vip') and shows(m, 'ne_login_logout')
-           and shows(m, 'ne_login_retry') and m.text('ne_login_retry') == 'Retry'
+           and shows(m, 'ne_login_retry') and login_view(m)['retry_key'] == 'Retry'
            and m.call(PSYMS['ne_api_logged_in'], count=1_000_000) == 1 and NE_COOKIE in m.fs
            and m.call(PSYMS['ne_auth_gen'], count=100000) == g0
            and not any(q['url'].endswith('/api/logout') for q in m.site.reqs[reqs0:]),
            'reopening the sign-in page preserves the failed download clear and keeps the session')
     m.fail.discard(('fsync', NE_DL_DIR))
     m.site.answers = [{'rc': 0, 'code': 200, 'body': b'{"code":200}'}]
-    m.click('ne_login_retry'); login_step(m); m.calls = []; login_tick(m, tick)
+    login_retry(m); login_step(m); m.calls = []; login_tick(m, tick)
     expect(m.fs.get(NE_DL_INDEX) == b'M1DL1 1\n'
            and ('navigator_back',) in m.calls and NE_COOKIE not in m.fs
            and m.call(PSYMS['ne_api_logged_in'], count=1_000_000) == 0
@@ -2015,8 +1962,8 @@ def login_ui_tests(ctx):
     m.fail.add(('write', NE_DL_INDEX + '.tmp'))
     m.confirm_yes = True
     g0 = m.call(PSYMS['ne_auth_gen'], count=100000)
-    m.click('ne_login_logout')
-    expect(status_now(m) == 'Failed' and m.text('ne_login_retry') == 'Retry'
+    login_logout(m)
+    expect(status_now(m) == 'Failed' and login_view(m)['retry_key'] == 'Retry'
            and m.call(PSYMS['ne_api_logged_in'], count=1_000_000) == 1 and NE_COOKIE in m.fs,
            'the failed clear is reported while the account refresh is still pending')
     login_step(m)
@@ -2024,14 +1971,14 @@ def login_ui_tests(ctx):
     login_tick(m, tick)
     expect(m.call(PSYMS['nelogin_state'], count=100000) == NL_LOGGED_IN_VIEW
            and status_now(m) == 'Failed' and shows(m, 'ne_login_status')
-           and shows(m, 'ne_login_retry') and m.text('ne_login_retry') == 'Retry'
+           and shows(m, 'ne_login_retry') and login_view(m)['retry_key'] == 'Retry'
            and m.call(PSYMS['ne_api_logged_in'], count=1_000_000) == 1 and NE_COOKIE in m.fs
            and m.call(PSYMS['ne_auth_gen'], count=100000) == g0
            and not any(q['url'].endswith('/api/logout') for q in m.site.reqs),
            'a late account response does not hide the failed clear or change Retry to QR sign-in')
     m.fail.discard(('write', NE_DL_INDEX + '.tmp'))
     m.site.answers = [{'rc': 0, 'code': 200, 'body': b'{"code":200}'}]
-    m.click('ne_login_retry'); login_step(m); m.calls = []; login_tick(m, tick)
+    login_retry(m); login_step(m); m.calls = []; login_tick(m, tick)
     expect(m.fs.get(NE_DL_INDEX) == b'M1DL1 1\n'
            and ('navigator_back',) in m.calls and NE_COOKIE not in m.fs
            and m.call(PSYMS['ne_api_logged_in'], count=1_000_000) == 0
@@ -2075,12 +2022,11 @@ def login_ui_tests(ctx):
     m.confirm_yes = True
     g0 = m.call(PSYMS['ne_auth_gen'], count=100000)
     reqs0 = len(m.site.reqs)
-    m.click('ne_login_logout')
+    login_logout(m)
     expect(m.call(PSYMS['ne_export_active'], count=1_000_000) == 1 and status_now(m) == 'Loading…'
            and not any(q['url'].endswith('/api/logout') for q in m.site.reqs[reqs0:]),
            'Sign Out waits for the active export before clearing downloads')
-    dfn, dctx = m.bound[(m.win, O['EVT_DESTROY'])]
-    m.call(dfn, a0=dctx, a1=0, count=5_000_000)
+    login_detach(m)
     fn, arg = m.thread; m.thread = None
     m.call(fn, a0=arg, count=1 << 30)
     m.call(PSYMS['ne_export_sync'], count=20_000_000)
@@ -2093,13 +2039,13 @@ def login_ui_tests(ctx):
     expect(rr == 0 and m.call(PSYMS['nelogin_state'], count=100000) == NL_LOGGED_IN_VIEW
            and status_now(m) == 'Failed' and shows(m, 'ne_login_status')
            and shows(m, 'ne_login_nick') and shows(m, 'ne_login_vip') and shows(m, 'ne_login_logout')
-           and shows(m, 'ne_login_retry') and m.text('ne_login_retry') == 'Retry'
+           and shows(m, 'ne_login_retry') and login_view(m)['retry_key'] == 'Retry'
            and m.call(PSYMS['ne_api_logged_in'], count=1_000_000) == 1 and NE_COOKIE in m.fs
            and m.call(PSYMS['ne_auth_gen'], count=100000) == g0
            and not any(q['url'].endswith('/api/logout') for q in m.site.reqs[reqs0:]),
            'reopening after a closed-page clear failure shows Failed with Retry and keeps the session')
     m.fail.discard(('write', NE_DL_INDEX + '.tmp'))
-    m.click('ne_login_retry'); login_step(m); m.calls = []; login_tick(m, tick)
+    login_retry(m); login_step(m); m.calls = []; login_tick(m, tick)
     expect(m.fs.get(NE_DL_INDEX) == b'M1DL1 1\n'
            and ('navigator_back',) in m.calls and NE_COOKIE not in m.fs
            and m.call(PSYMS['ne_api_logged_in'], count=1_000_000) == 0
@@ -2166,7 +2112,7 @@ def login_ui_tests(ctx):
            and m.call(PSYMS['ne_api_step'], count=1_000_000) == 0,
            f'a lost verification result times out into the account view ({status_now(m)})')
     m = login_m([prof]); m.wifi = -1; rr, tick = login_open(m); m.wifi = 4; m.fs[NE_IMPORT] = imp_txt
-    m.click('ne_login_import')
+    login_import(m)
     expect(m.call(PSYMS['nelogin_state'], count=100000) == NL_VERIFYING and m.thread is not None,
            'import is pending before its deadline')
     m.clock += 30000; m.calls = []; login_tick(m, tick)
@@ -2176,7 +2122,7 @@ def login_ui_tests(ctx):
            f'a lost import result times out instead of staying Verifying ({status_now(m)})')
     m = login_m([prof, {'rc': 0, 'code': 200, 'body': b'{"code":200}'}], jar=JAR)
     rr, tick = login_open(m); login_step(m); login_tick(m, tick)
-    m.confirm_yes = True; m.click('ne_login_logout')
+    m.confirm_yes = True; login_logout(m)
     m.clock += 30000; m.calls = []; login_tick(m, tick)
     expect(m.call(PSYMS['nelogin_state'], count=100000) == NL_LOGGED_IN_VIEW
            and status_now(m) == 'Failed' and shows(m, 'ne_login_logout') and shows(m, 'ne_login_retry')
@@ -3445,11 +3391,12 @@ def menu_integration_tests(ctx):
     """Menu/page wiring: NetEase is the 26th menu row and the LVGL page entry points are exported."""
     expect = ctx.expect
     expect(pod_pages.ITEMS[-1].action == pod_pages.ACT_NEMUSIC and pod_pages.ITEMS[-1].label == 'NetEase Cloud Music'
-           and not hasattr(pod_pages, 'NEMUSIC_PAGE') and pod_pages.NELOGIN_PAGE.kind == 'nelogin',
-           'the menu and page registry carry NetEase')
+           and not hasattr(pod_pages, 'NEMUSIC_PAGE') and not hasattr(pod_pages, 'NELOGIN_PAGE'),
+           'the menu and page registry carry NetEase with browse and Sign In in LVGL')
     expect(all(sym in PSYMS for sym in ('nemusic_open', 'nemusic_active', 'nemusic_visible',
-                                        'nemusic_open_lookup', 'nemusic_export_changed')),
-           'the LVGL NetEase entry points are exported')
+                                        'nemusic_open_lookup', 'nemusic_export_changed',
+                                        'nelogin_open', 'nelogin_open_import', 'nelogin_state', 'nelogin_export_changed')),
+           'the LVGL NetEase and sign-in entry points are exported')
     expect('pod_open_nemusic' in PSYMS, 'pod_open_nemusic is exported for the menu row')
 
 
@@ -7432,7 +7379,7 @@ def audit_fix_tests(ctx):
     rows = _rows_buf(m, _specs([8100], art='https://p1.music.126.net/dl'))
     expect(_s32(m.call(PSYMS['ne_dl_add'], a0=rows, a1=1, count=10_000_000)) == 1, 'logout test queues a download')
     m.confirm_yes = True
-    m.click('ne_login_logout')
+    login_logout(m)
     expect(m.call(PSYMS['ne_dl_count'], count=1_000_000) == 0,
            'confirming logout clears the download queue and parts immediately')
 
@@ -7489,10 +7436,12 @@ def audit2_fix_tests(ctx):
     expect = ctx.expect
 
     # libcurl global init must run before the first worker, never on every enqueue while a worker is active
-    m = api_m([_profile(), _profile(), _profile()], cls=LoginM)
+    m = api_m([_profile(), _profile(), _profile()])
+    allcalls = []
     for g in range(1, 4):
         expect(s32(m.call(PSYMS['ne_api_account'], a0=g, count=2_000_000)) == NE_OK, f'account job {g} enqueues')
-    n_init = sum(1 for c in m.allcalls if c[0] == 'curl_global_init')
+        allcalls += list(m.calls)
+    n_init = sum(1 for c in allcalls if c[0] == 'curl_global_init')
     expect(n_init == 1, f'net_init/curl_global_init runs once, not on every queued request ({n_init})')
 
     # a deletion whose index save fails still removed the file and is retried later

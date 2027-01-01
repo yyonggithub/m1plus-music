@@ -678,16 +678,17 @@ static void put_slider_item(lv_layer_t *l, int idx, int y, int h, const lvc_item
 }
 
 static void put_qr(lv_layer_t *l, int cx, int cy, const unsigned char *bits, int n) {
-    int mod = 148 / (n + 4);
+    /* Raw black on white with the standard four-module quiet zone; the paper card alone stays white in both themes. */
+    int mod = 148 / (n + 8);
     if (mod < 3) mod = 3;
-    int quiet = 2, side = (n + 2 * quiet) * mod;
+    int quiet = 4, side = (n + 2 * quiet) * mod;
     int x0 = cx - side / 2, y0 = cy - side / 2, r, c;
     lvu_put_fill(l, x0 - 4, y0 - 4, side + 8, side + 8, 0xFFFFFF, 255, 12);
     for (r = 0; r < n; ++r)
         for (c = 0; c < n;) {
             int i = r * n + c, run = 0;
             while (c + run < n && ((bits[(i + run) >> 3] >> (7 - ((i + run) & 7))) & 1)) ++run;
-            if (run) lvu_put_fill(l, x0 + (quiet + c) * mod, y0 + (quiet + r) * mod, run * mod, mod, 0x111111, 255, 0);
+            if (run) lvu_put_fill(l, x0 + (quiet + c) * mod, y0 + (quiet + r) * mod, run * mod, mod, 0x000000, 255, 0);
             c += run ? run : 1;
         }
 }
@@ -881,7 +882,9 @@ static void vc_put_item(lv_layer_t *l, int i, int oy) {
         int lit = vc.lit && vc.pressed == i && !(it.flags & LVC_F_DIM);
         int accent = (it.flags & LVC_F_ACCENT) != 0;
         const char *tx = it.title ? it.title : "";
-        int pw = lvu_text_w(tx, 18) + 38;
+        int px_size = 18;
+        while (px_size > 12 && lvu_text_w(tx, (unsigned)px_size) > C_CARD_W - 16) --px_size;
+        int pw = lvu_text_w(tx, (unsigned)px_size) + 38;
         if (pw < 120) pw = 120;
         if (pw > C_CARD_W) pw = C_CARD_W;
         int px = (LVU_W - pw) / 2, py = y + (h - 40) / 2;
@@ -889,7 +892,7 @@ static void vc_put_item(lv_layer_t *l, int i, int oy) {
                              : (lit ? lvu_pal.pill_down : (lvu_host.light ? lvu_pal.bg : lvu_pal.surface2));
         unsigned fg = accent ? lvu_on_rgb(bg) : lvu_pal.text;
         lvu_put_fill(l, px, py, pw, 40, bg, lit && accent ? 200 : opa, 20);
-        lvu_put_text(l, tx, px + 8, py, pw - 16, 40, 18, fg, LV_TEXT_ALIGN_CENTER, 1);
+        lvu_put_text(l, tx, px + 8, py, pw - 16, 40, (unsigned)px_size, fg, LV_TEXT_ALIGN_CENTER, 1);
         break;
     }
 
