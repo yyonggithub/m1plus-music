@@ -289,6 +289,14 @@ void *m1_make_chevron(void) {
     return b;
 }
 
+void *m1_sync_chevron(void *bmp, int *light) {
+    int want = pal_light() != 0;
+    if (bmp && light && *light == want) return bmp;
+    if (bmp) bitmap_destroy(bmp);
+    if (light) *light = want;
+    return m1_make_chevron();
+}
+
 void m1_capsule(void *canvas, int view_h, int x, int y, int w, int h, int r, unsigned c) {
     int i, top, bottom;
     unsigned a;
@@ -922,6 +930,10 @@ void az_rail_paint(az_t *az, void *e) {
     int j, k, l, y0 = SG_RAIL_PAD, step, dots, pass, rect[4], sec[SG_MAX_SEC];
     unsigned w[8];
     if (!canvas || !az_rail_on(az)) return;
+    if (az->disc && az->disc_fill != ui_ink(pal_fill())) {
+        az_free(az);
+        az_make_disc(az);
+    }
     l = az_rail_plan(az, sec);
     dots = az_dots(az, l);
     step = dots ? 2 : 1; /* the items a letter takes with the dot after it */
@@ -996,12 +1008,12 @@ void az_make_disc(az_t *az) {
                 *p = (*p & 0xffffff) | (255u - tab[y * r + x]) << 24;
             }
     bitmap_unlock_buffer(b);
-    az->disc = b;
+    az->disc = b, az->disc_fill = fill;
 }
 
 void az_free(az_t *az) {
     if (az->disc) bitmap_destroy(az->disc);
-    az->disc = (void *)0;
+    az->disc = (void *)0, az->disc_fill = 0;
 }
 
 /* Titles cut to their label. */

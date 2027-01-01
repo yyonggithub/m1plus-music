@@ -183,6 +183,7 @@ static struct {
     grid_t g, gg;
     int gt_lo, gt_hi;
     void *chev;
+    int chev_light;
     ne_rows_t rows;
     np_frame_t stack[NP_FRAMES];
     int depth;
@@ -4562,6 +4563,7 @@ static int np_on_paint(void *ctx, void *e) {
     void *canvas = e ? *(void **)((char *)e + EVENT_PAINT_CANVAS) : (void *)0;
     int off = np_off();
     if (!canvas || !np.view || !np.g.tiles) return RET_OK;
+    if (np.chev) np.chev = m1_sync_chevron(np.chev, &np.chev_light);
     I(canvas, CANVAS_OY) += off;
     np_paint(canvas, off);
     I(canvas, CANVAS_OY) -= off;
@@ -5821,7 +5823,7 @@ int nemusic_open(void) {
     }
     grid_shape(&np.g, NP_ICON, 0, 1);
     grid_placeholder(&np.g);
-    np.chev = m1_make_chevron();
+    np.chev = m1_sync_chevron((void *)0, &np.chev_light);
     widget_on(np.view, EVT_POINTER_DOWN, np_on_down, (void *)0);
     widget_on(np.view, EVT_POINTER_MOVE, np_on_move, (void *)0);
     widget_on(np.view, EVT_POINTER_UP, np_on_up, (void *)0);

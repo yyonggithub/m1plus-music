@@ -1454,5 +1454,71 @@ def shared_light_roles_tests(ctx):
            and [p >> 24 for p in light_px] == [p >> 24 for p in dark_px] and any(p >> 24 for p in dark_px),
            f'the shared chevron maps #8A8A8A through the palette in Light and keeps its coverage ({sorted({p & 0xffffff for p in light_px})}, {sorted({p & 0xffffff for p in dark_px})})')
 
+    # Live look changes: the A-Z disc and chevron rebuild during paint instead of keeping the old look.
+    def az_tool(m):
+        maxs, items = O['SG_MAX_SEC'], O['SG_RAIL_ITEMS']
+        o_sec_letter = 8 + 4 * maxs
+        o_years = o_sec_letter + maxs
+        o_sec_year = o_years + 8
+        o_rail_sec = o_sec_year + 2 * maxs
+        o_rail_label = (o_rail_sec + items + 1) & ~1
+        o_hdr_h = (o_rail_label + 2 * items + 3) & ~3
+        o_win = o_hdr_h + 8
+        o_disc = o_win + 8 * 4
+        o_rail_on = o_disc + 4 * 6
+        o_rail_i = o_rail_on + 4
+        az = m.alloc(0x600); m.u.mem_write(az, bytes(0x600))
+        m.setword(az + 4, 1)                    # nsec
+        m.setword(az + o_years, 0)
+        m.setword(az + o_hdr_h, 0)
+        m.setword(az + o_rail_on, 1)
+        m.setword(az + o_rail_i, 0)
+        m.u.mem_write(az + o_sec_letter, b'A')
+        return az
+
+    def disc_px(mm, b):
+        if not b or b not in mm.bitmaps: return None
+        w, h, got = bits(mm, b)
+        return got[(h // 2) * w + w // 2]
+
+    m = LM(b'2\n', hook=True)
+    az = az_tool(m)
+    before = set(m.bitmaps)
+    m.call(PSYMS['az_make_disc'], a0=az, count=20_000_000)
+    old = next(iter(set(m.bitmaps) - before))
+    ev = m.alloc(0x40); canvas = m.alloc(0x80)
+    m.u.mem_write(ev, bytes(0x40)); m.setword(ev + O['EVENT_PAINT_CANVAS'], canvas)
+    m.fs[BG_FILE] = b'0\n'; m.call(PSYMS['pal_bg_set'], a0=0, count=2_000_000)
+    m.blits = []
+    m.call(PSYMS['az_rail_paint'], a0=az, a1=ev, count=20_000_000)
+    new = m.blits[-1][0] if m.blits else 0
+    expect(new and new != old and old not in m.bitmaps and disc_px(m, new) == fill,
+           f'az_rail_paint rebuilds the disc for a Light -> Dark look change ({old:#x} -> {new:#x}, {disc_px(m, new)})')
+    m.fs[BG_FILE] = b'2\n'; m.call(PSYMS['pal_bg_set'], a0=2, count=2_000_000)
+    m.blits = []
+    m.call(PSYMS['az_rail_paint'], a0=az, a1=ev, count=20_000_000)
+    back = m.blits[-1][0] if m.blits else 0
+    expect(back and back != new and new not in m.bitmaps and disc_px(m, back) == light_disc,
+           f'az_rail_paint rebuilds the disc for a Dark -> Light look change ({new:#x} -> {back:#x}, {disc_px(m, back)})')
+    m.call(PSYMS['az_free'], a0=az, count=2_000_000)
+
+    expect('m1_sync_chevron' in PSYMS, 'the shared chevron has a look-aware paint refresh')
+    if 'm1_sync_chevron' in PSYMS:
+        m = LM(b'2\n', hook=True); look = m.alloc(4); m.setword(look, 0)
+        c1 = m.call(PSYMS['m1_sync_chevron'], a0=0, a1=look, count=20_000_000)
+        _, _, p1 = bits(m, c1)
+        m.fs[BG_FILE] = b'0\n'; m.call(PSYMS['pal_bg_set'], a0=0, count=2_000_000)
+        c2 = m.call(PSYMS['m1_sync_chevron'], a0=c1, a1=look, count=20_000_000)
+        _, _, p2 = bits(m, c2) if c2 in m.bitmaps else (0, 0, ())
+        expect(c2 != c1 and c1 not in m.bitmaps and m.word(look) == 0
+               and all((p & 0xffffff) == dark_rgb for p in p2),
+               f'm1_sync_chevron rebuilds the chevron on a Light -> Dark look change ({c1:#x} -> {c2:#x})')
+        m.fs[BG_FILE] = b'2\n'; m.call(PSYMS['pal_bg_set'], a0=2, count=2_000_000)
+        c3 = m.call(PSYMS['m1_sync_chevron'], a0=c2, a1=look, count=20_000_000)
+        _, _, p3 = bits(m, c3) if c3 in m.bitmaps else (0, 0, ())
+        expect(c3 != c2 and c2 not in m.bitmaps and m.word(look) == 1
+               and all((p & 0xffffff) == light_rgb for p in p3),
+               f'm1_sync_chevron rebuilds the chevron on a Dark -> Light look change ({c2:#x} -> {c3:#x})')
+
 
 SECTIONS = [hooks_tests, flip_tests, style_tests, image_tests, model_tests, setting_tests, settings_tests, accent_map_tests, accent_image_tests, accent_setting_tests, accent_picker_tests, roles_tests, press_tests, own_roles_tests, tinted_tests, bar_follow_tests, findings_tests, rest_glyph_tests, shared_light_roles_tests]

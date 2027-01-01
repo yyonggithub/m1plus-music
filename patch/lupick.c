@@ -68,6 +68,7 @@ static struct {
     void *st_title, *st_dim,
         *st_cap; /* hidden labels whose styles are the row's text, the covered row's and the caption's */
     void *mark[2], *chev;
+    int chev_light;
     grid_t g;
     char path[LP_PATH];
     int depth;
@@ -362,6 +363,7 @@ static int lp_on_paint(void *ctx, void *e) {
     int off = lp_off();
     (void)ctx;
     if (!canvas || !lp.view || !lp.g.tiles || !lp.n) return RET_OK;
+    if (lp.chev) lp.chev = m1_sync_chevron(lp.chev, &lp.chev_light);
     I(canvas, CANVAS_OY) += off;
     lp_paint_rows(canvas);
     I(canvas, CANVAS_OY) -= off;
@@ -730,7 +732,7 @@ static int lp_open(int move) {
         navigator_back();
         return -2;
     }
-    lp.chev = m1_make_chevron();
+    lp.chev = m1_sync_chevron((void *)0, &lp.chev_light);
     lp.noscroll = grid_scroll_bind(lp.sv, lp_on_scroll, lp.title, &lp.title_on);
     widget_on(lp.win, EVT_WINDOW_TO_BG, lp_on_bg, (void *)0);
     widget_on(lp.view, EVT_POINTER_DOWN, lp_on_down, (void *)0);

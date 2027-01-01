@@ -30,6 +30,7 @@ typedef struct {
     const char *const *sec_text;
     const char *sec_act;
     void *st_act;
+    unsigned disc_fill; /* the palette-mapped fill the disc bitmap was made for */
 } az_t;
 
 /* The two switches of Settings > Library (appearance-index-rail, appearance-headers), read when a page opens: az_prefs sets hdr_h and norail. */

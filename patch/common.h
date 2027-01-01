@@ -107,6 +107,8 @@ void m1_centre_pill(void *btn, int pw);
 void m1_pill_styles(void *btn, int pw, int ph, int glyph, int gap, int tw);
 int m1_make_marks(void *win, void *mark[2]);
 void *m1_make_chevron(void);
+/* The chevron bmp made for *light: rebuilt when pal_light() changed, updating *light. */
+void *m1_sync_chevron(void *bmp, int *light);
 void m1_capsule(void *canvas, int view_h, int x, int y, int w, int h, int r, unsigned c);
 void m1_scrim(void *scrim, int on);
 /* 1 when byte i of v continues a UTF-8 character. */
