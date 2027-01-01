@@ -60,7 +60,7 @@ Open **Extras → NetEase Cloud Music** over Wi-Fi to browse your account, strea
 
 ### Browse, search and play
 
-- Lists show cached data immediately and refresh in the background when older than five minutes; **… → Refresh Data** refreshes the current page and keeps your scroll position. Failed pages and failed next-page footers show **Tap to Retry**; auth errors open sign-in and verification errors open cookie import directly.
+- Lists show cached data immediately and refresh in the background when older than five minutes; **… → Refresh Data** refreshes the current page and keeps your scroll position. Failed pages show **Tap to Retry**; auth errors open sign-in and verification errors open cookie import directly. Failed next-page footers show the reason and **Tap to Retry**; tapping retries the next page.
 - On sortable lists, **…** opens the view/sort card: Grid/List, sort order, **Select** and **Refresh Data**. **Search** remembers the last query and category; songs can be played, added to Play Next/After, downloaded or used in selection mode. **Cached Songs** groups cached audio by artist/album or shows a flat list, sorted by Recent/Most Played/A–Z, with usage and free-space info and **Clear All** (after a confirmation with count/size).
 - Selection follows the selected songs across refresh, sorting and paging, and selected groups (artists/albums) expand to their songs in display order.
 - Tapping a song starts playback; URL availability is refreshed in the background for the current and upcoming queue tracks. If Wi-Fi is unavailable, cached songs still play and uncached ones say **Connect to Wi-Fi first**.

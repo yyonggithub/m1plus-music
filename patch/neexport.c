@@ -994,7 +994,7 @@ static void xe_out_dir(const char *file, char *dir, unsigned cap) {
 /* Sync tmp, reserve dst (never replacing an existing file), then rename tmp over our own reservation and sync its
  * folder. A failure after the rename leaves committed=1 so the worker unlinks the output and keeps the cache. */
 static int xe_commit(const char *tmp, const char *dst, const char *dir, int *committed) {
-    int fd = open(tmp, O_RDONLY, 0);
+    int fd = open(tmp, O_RDWR, 0);
     int synced = fd >= 0 && fsync(fd) == 0;
     if (fd >= 0 && close(fd) != 0) synced = 0;
     if (!synced) {

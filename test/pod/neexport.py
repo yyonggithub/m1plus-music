@@ -1848,7 +1848,7 @@ def flow_tests(ctx):
     renames = {path: [i for i, c in enumerate(calls) if c == ('rename', tmp, path)]
                for path, tmp in ((p101, p101 + '.m1tmp'), (l101, l101 + '.m1tmp'), (c101, c101 + '.m1tmp'))}
     synced_temp = {tmp: [i for i in range(len(calls) - 2)
-                         if calls[i] == ('open', tmp, 0) and calls[i + 1] == ('fsync', tmp)
+                         if calls[i] == ('open', tmp, 2) and calls[i + 1] == ('fsync', tmp)
                          and calls[i + 2] == ('close', tmp)]
                    for tmp in (p101 + '.m1tmp', l101 + '.m1tmp', c101 + '.m1tmp')}
     dir_syncs = [i for i, c in enumerate(calls) if c == ('fsync', out101)]
