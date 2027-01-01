@@ -4879,4 +4879,25 @@ def shared_model_tests(ctx):
            f'removing badges restores the title room ({title_b[:1]}, {title_p[:1]})')
     m.destroy()
 
+    # LVL_TITLE line + head pills: a pill alone keeps its y; with a line the pill follows it without covering it.
+    m, cp = shared_page(False)
+    recs = trace_lv(m, ('lvu_put_text', 'lvu_put_fill'))
+    m.setword(cp + M_PILL0, m.cstr('Go'))
+    m.call(PSYMS['lvl_changed'], a0=0, count=BIG)
+    recs.clear(); m.tick(2)
+    pill = [(r[2], r[3], r[4], r[5][0]) for r in recs if r[0] == 'lvu_put_fill' and r[5][0] == 40]
+    expect(pill == [(10, 102, 129, 40)], f'a LVL_TITLE pill without a line keeps its place ({pill})')
+    m.setword(cp + M_LINE, m.cstr('Status line'))
+    m.call(PSYMS['lvl_changed'], a0=0, count=BIG)
+    recs.clear(); m.tick(2)
+    line = [(r[3], r[4], r[5][0], r[5][1]) for r in recs if r[0] == 'lvu_put_text' and r[6] == 'Status line']
+    pill = [(r[2], r[3], r[4], r[5][0]) for r in recs if r[0] == 'lvu_put_fill' and r[5][0] == 40]
+    expect(len(line) == 1 and len(pill) == 1 and line[0] == (12, 98, 296, 22),
+           f'LVL_TITLE draws its status line and one pill ({line}, {pill})')
+    lx, ly, lw, lh = line[0]
+    px, py, pw, ph = pill[0]
+    expect(not (lx < px + pw and px < lx + lw and ly < py + ph and py < ly + lh),
+           f'the LVL_TITLE status line {line[0]} stays clear of the pill {pill[0]}')
+    m.destroy()
+
 SECTIONS = [under_tests, stack_tests, deep_tests, page_tests, fullscreen_tests, albums_shape_tests, albums_order_tests, albums_motion_tests, albums_panel_tests, albums_coast_tests, album_way_tests, album_page_tests, glyph_store_tests, album_tracks_tests, album_menu_tests, album_alone_tests, album_bars_tests, album_cover_tests, np_way_tests, np_stale_tests, np_touch_tests, np_lyrics_tests, np_sung_tests, np_info_tests, np_facts_tests, np_bar_tests, np_top_tests, np_roll_tests, np_full_tests, np_entry_tests, albums_tap_tests, albums_life_tests, playlists_page_tests, playlists_use_tests, playlists_select_tests, playlists_picker_tests, artists_list_tests, artists_row_tests, artist_albums_tests, artist_stack_tests, songs_page_tests, songs_card_tests, songs_select_tests, songs_delete_files_tests, songs_sheet_tests, songs_playlist_tests, songs_edit_tests, songs_life_tests, folders_open_tests, folders_level_tests, folders_play_tests, folders_card_tests, folders_select_tests, folders_m3u_tests, folders_sheet_tests, folders_park_tests, folders_pin_tests, folders_walk_tests, folders_cover_tests, np_flow_tests, accent_tests, light_tests, np_blur_tests, np_turn_tests, np_small_tests, lists_press_tests, lists_fade_tests, lists_rail_tests, lists_lift_tests, lists_pull_tests, lists_swipe_tests, queue_open_tests, queue_blank_tests, queue_use_tests, queue_sort_tests, queue_swipe_tests, queue_block_tests, shared_model_tests]

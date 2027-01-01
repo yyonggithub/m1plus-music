@@ -471,7 +471,7 @@ static int pill_y(void) {
     return h == LVL_COVER    ? PH_PILL_Y + lst.tall + (lst.desc_lines ? 0 : lst.under)
            : h == LVL_CIRCLE ? AL_HEAD_PILL_Y
            : h == LVL_NAME   ? AL_HEAD_PILL_Y - PH_SHIFT
-                             : SG_PILL_Y;
+                             : SG_PILL_Y + (lst.under ? lst.under : 0);
 }
 static int ep_top(void) { return lst.m->ep_cover ? PH_COVER_Y + PH_COVER : 0; } /* what the cover moves down */
 static int head_end(void) {

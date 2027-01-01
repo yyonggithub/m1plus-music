@@ -1979,6 +1979,97 @@ def login_qr_check(m, key, label, expect):
     return {'card': card, 'mod': mod, 'minx': minx, 'miny': miny, 'cells': cells}
 
 
+def painted_head_boxes(m, line, pills, expect):
+    """The painted line and each pill's fill box in the shared LVL_TITLE head."""
+    recs = m.draw(('lvu_put_text', 'lvu_put_fill'))
+    words = [r[6] for r in recs if r[0] == 'lvu_put_text']
+    lines = [(r[3], r[4], r[5][0], r[5][1]) for r in recs if r[0] == 'lvu_put_text' and r[6] == line]
+    fills = [(r[2], r[3], r[4], r[5][0]) for r in recs
+             if r[0] == 'lvu_put_fill' and r[5][0] == 40]
+    expect(lines, f'the head line {line!r} is painted ({words})')
+    boxes = []
+    for word in pills:
+        tb = [(r[3], r[4], r[5][0], r[5][1]) for r in recs if r[0] == 'lvu_put_text' and r[6] == word]
+        expect(tb, f'the pill {word!r} is painted ({words})')
+        tx, ty, tw, _ = tb[0]
+        hit = [f for f in fills if f[1] == ty - 1 and f[0] <= tx and tx + tw <= f[0] + f[2]]
+        expect(hit, f'the pill fill behind {word!r} is painted at y {ty - 1} ({fills})')
+        boxes.append(hit[0])
+    return lines[0], boxes
+
+
+def expect_head_clear(m, where, line, pills, expect):
+    lb, pbs = painted_head_boxes(m, line, pills, expect)
+    lx, ly, lw, lh = lb
+    expect(lx >= 0 and ly >= 0 and lw > 0 and lh > 0 and all(b[2] > 0 and b[3] > 0 for b in pbs),
+           f'{where}: line and pills have non-empty painted boxes ({lb}, {pbs})')
+    for pb in pbs:
+        px, py, pw, ph = pb
+        overlap = lx < px + pw and px < lx + lw and ly < py + ph and py < ly + lh
+        expect(not overlap, f'{where}: painted line {lb} does not intersect pill {pb}')
+
+
+def head_clearance_tests(ctx):
+    """Shared LVL_TITLE head lines stay clear of head pills."""
+    expect = ctx.expect
+    m = LVNeMachine([], logged=False)
+    assert m.open() == 0
+    m.settle()
+    mo = m.model()
+    expect(mo['title'] == 'NetEase Cloud Music' and mo['line'] == 'Sign in to NetEase Cloud Music'
+           and mo['pill0'] == 'Scan' and mo['pill1'] == 'Import',
+           f'signed-out root shows its prompt line and Scan/Import pills ({mo})')
+    expect_head_clear(m, 'signed-out root', mo['line'], [mo['pill0'], mo['pill1']], expect)
+    m.destroy()
+
+    st = {'account_answer': {'rc': 6, 'code': 0}}
+    m = LVNeMachine(answers=route(st), logged=True)
+    assert m.open() == 0
+    m.settle(); m.pump(6)
+    mo = m.model()
+    expect("Can't connect" in mo['line'] and mo['pill0'] == 'Tap to Retry',
+           f'account error shows its reason line and Retry pill ({mo})')
+    expect_head_clear(m, 'account error', mo['line'], [mo['pill0']], expect)
+    m.destroy()
+
+    MP3_SRC = b'ID3\x03\x00\x00\x00\x00\x00\x00OLD' + b'\xff\xfb' + b'A' * 120
+    mm = LVNeMachine(answers=route({'detail_answer': {'rc': 0, 'code': 500, 'body': b''}}), logged=False)
+    NE._cache_file(mm, '4101', 'mp3', MP3_SRC)
+    NE._cache_index(mm, [{'id': '4101', 'title': 'One Song', 'sub': 'Move Artist', 'album': 'Move Album',
+                          'art': '', 'level': 'lossless', 'type': 'mp3', 'size': len(MP3_SRC),
+                          'dur': 1000, 'last': 100, 'saved': 1}], next_seq=300)
+    conflict = '/mnt/mmc/Music/Move Artist/Move Album/One Song.mp3'
+    mm.fs[conflict] = b'OLD DEST'
+    assert mm.open() == 0
+    mm.settle()
+    mm.tap_text('Cached Songs'); mm.settle()
+    mm.tap_text('Move Artist'); mm.settle()
+    mm.tap_text('Move Album'); mm.settle()
+    open_menu(mm); pick_word(mm, 'Select'); mm.settle()
+    mm.tap_at(280, 25); mm.settle()
+    picks = []
+    mm.stub('lvlupick_open_destination', lambda *a: picks.append('picker') or 0)
+    mm.tap_at(160, 418); mm.settle()
+    expect(picks == ['picker'] and mm.call(PSYMS['ne_export_count'], count=1_000_000) == 1,
+           f'Move to Folder arms the cached song ({picks})')
+    before = len(mm.timers)
+    r = NE.s32(mm.call(PSYMS['ne_export_begin'], a0=mm.cstr('/mnt/mmc/Music'), count=20_000_000))
+    new = mm.timers[before:]
+    expect(r == 1 and new, f'the move session starts ({r})')
+    mm.tick(2); mm.settle(); mm.pump(2)
+    mo = mm.model()
+    expect(mo['title'] == 'Moving Songs' and mo['line'] == '/mnt/mmc/Music' and mo['pill0'] == 'Cancel',
+           f'Moving Songs shows its destination line and Cancel pill ({mo})')
+    expect_head_clear(mm, 'Moving Songs active', mo['line'], [mo['pill0']], expect)
+    finish_export(mm, new[0][0])
+    mm.tick(2); mm.settle(); mm.pump(2)
+    mo = mm.model()
+    expect(mo['title'] == 'Moving Songs' and mo['line'] == '/mnt/mmc/Music' and mo['pill0'] == 'Retry',
+           f'failed Moving Songs shows its destination line and Retry pill ({mo})')
+    expect_head_clear(mm, 'Moving Songs retry', mo['line'], [mo['pill0']], expect)
+    mm.destroy()
+
+
 def login_tests(ctx):
     """LVGL Sign In / Account cards (patch/lvnelogin.c, patch/nelogin.c): states, QR, account/logout, fit and theme."""
     expect = ctx.expect
@@ -2744,4 +2835,4 @@ def preview_tests(ctx):
            'the manual links the Dark/Light NetEase frames and documents read-only likes and Move Here')
 
 
-SECTIONS = [browse_tests, login_tests, settings_tests, preview_tests]
+SECTIONS = [browse_tests, head_clearance_tests, login_tests, settings_tests, preview_tests]
