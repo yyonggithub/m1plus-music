@@ -292,6 +292,25 @@ def player_tests(ctx):
     expect(got == len(newdata) and out == newdata and p.files.get(part) == newdata and done not in p.files,
            'after .done is removed the second stream starts and writes a new part')
 
+    # a completed .done keeps its bytes reserved while it exists and releases them once demo removes it
+    p = player(max_file=100, max_total=100)
+    ua, ub = 'http://m7.music.126.net/free-a.flac', 'http://m7.music.126.net/free-b.flac'
+    pa, da = tap_paths(ua, 7)
+    pb, db = tap_paths(ub, 7)
+    sa, sb = p.stream(ua), p.stream(ub)
+    got, _ = p.read(sa, 60, b'A' * 60)
+    got_eof, _ = p.read(sa, 0, b'', ret=0, eof=1)
+    expect(got == 60 and got_eof == 0 and da in p.files and p.files.get(pa) == b'A' * 60,
+           'completed stream setup: 60 bytes written and .done recorded')
+    got, out = p.read(sb, 60, b'B' * 60)
+    expect(got == 60 and out == b'B' * 60 and pb not in p.files and db not in p.files,
+           'a completed .done keeps its 60 bytes reserved against max_total=100')
+    del p.files[da]
+    p.pos(sb, 0)
+    got, out = p.read(sb, 60, b'B' * 60)
+    expect(got == 60 and out == b'B' * 60 and p.files.get(pb) == b'B' * 60 and db not in p.files,
+           'removing the completed .done releases its budget for a new stream')
+
     # non-EOF 0 keeps the slot and the next read continues
     p = player()
     s = p.stream(URL)

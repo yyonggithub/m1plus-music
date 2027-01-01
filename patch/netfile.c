@@ -6,6 +6,9 @@
 #include "common.h"
 #include "netfile.h"
 
+#define NET_ENOSPC 28
+#define NET_EDQUOT 1133 /* MIPS o32 errno numbers */
+
 static int net_lower(unsigned c) { return c >= 'A' && c <= 'Z' ? (int)(c + 32) : (int)c; }
 
 /* s starts with prefix (lower case), whatever the case of s. */
@@ -128,7 +131,10 @@ unsigned net_file_write(net_file_t *f, const char *data, unsigned n) {
         if (why) return f->why = why, 0;
         f->checked = f->written;
     }
-    if (!m1_write_all(f->fd, data, n)) return f->why = NET_W_IO, 0;
+    if (!m1_write_all(f->fd, data, n)) {
+        int e = *__errno_location();
+        return f->why = (e == NET_ENOSPC || e == NET_EDQUOT) ? NET_W_SPACE : NET_W_IO, 0;
+    }
     f->written += n;
     return n;
 }

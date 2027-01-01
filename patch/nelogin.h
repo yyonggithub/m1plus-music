@@ -19,6 +19,8 @@ enum {
 };
 
 int nelogin_open(void);
+/* Open the sign-in page directly in Cookie import mode (root's Import Cookie pill). */
+int nelogin_open_import(void);
 int nelogin_state(void);
 /* Called by patch/nepage.c's export timer bridge when export state changes; finishes a logout waiting for cleanup. */
 void nelogin_export_changed(void);

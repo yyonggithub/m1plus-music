@@ -3,11 +3,13 @@
 #include "offsets.inc"
 #include "stock.h"
 #include "common.h"
+#include "home.h"
 #include "covercache.h"
 #include "fnv.h"
 #include "curlopts.h"
 #include "net.h"
 #include "neparse.h"
+#include "neapi.h"
 #include "necover.h"
 
 #define NE_COV_Q 8
@@ -23,7 +25,7 @@ static struct {
 } cq[NE_COV_Q] __attribute__((section(".scratch")));
 static struct {
     int head, tail, count, running;
-    int work, work_cancel;
+    volatile int work, work_cancel;
     unsigned work_hash;
     unsigned char work_cached, work_big;
     struct {
@@ -66,6 +68,29 @@ static int cov_html(const char *t) {
         if (i == 9) return 1;
     }
     return 0;
+}
+
+static int cov_image_ok(const char *d, unsigned n) {
+    const unsigned char *b = (const unsigned char *)d;
+    if (!b) return 0;
+    if (n >= 3 && b[0] == 0xff && b[1] == 0xd8 && b[2] == 0xff) return 1;
+    if (n >= 8 && b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G' && b[4] == 0x0d && b[5] == 0x0a &&
+        b[6] == 0x1a && b[7] == 0x0a)
+        return 1;
+    if (n >= 12 && b[0] == 'R' && b[1] == 'I' && b[2] == 'F' && b[3] == 'F' && b[8] == 'W' && b[9] == 'E' &&
+        b[10] == 'B' && b[11] == 'P')
+        return 1;
+    return 0;
+}
+
+static int cov_xfer(void *user, long long dltotal, long long dlnow, long long ultotal, long long ulnow) {
+    (void)dltotal;
+    (void)dlnow;
+    (void)ultotal;
+    (void)ulnow;
+    if (home_off()) return 1;
+    volatile int *canceled = (volatile int *)user;
+    return canceled && *canceled;
 }
 
 static int cov_https(const char *u) {
@@ -146,12 +171,14 @@ static char *cov_fetch(const char *url, int big, int cached, unsigned *out_n) {
     r.type = type;
     r.type_size = sizeof type;
     r.err = err;
+    r.xfer = cov_xfer;
+    r.xdata = (void *)&cs.work_cancel;
     r.flags = NET_FAIL | NET_HTTPS | NET_NODOWNGRADE;
     r.redirs = 3;
     r.connect_s = 10;
     r.total_s = 25;
     int rc = net_perform(&r);
-    if (rc == 0 && r.http == 200 && b.n > 0 && !cov_html(type)) {
+    if (rc == 0 && r.http == 200 && b.n > 0 && !cov_html(type) && cov_image_ok(buf, b.n)) {
         if (out_n) *out_n = b.n;
         return buf;
     }
@@ -171,7 +198,7 @@ static int cov_store_io(unsigned hash, int big, int cached, const char *data, un
     if (dl >= sizeof base) dl = sizeof base - 1;
     memcpy(base, path, dl);
     base[dl] = 0;
-    int ok = m1_card_write(base, path, data, len, (const void *)0, 0) == 0;
+    int ok = m1_card_write(base, path, data, len, (const void *)0, 0) >= 0;
     if (ok && !cached) {
         if (!ct.valid)
             cover_trim_keep(path);
@@ -194,6 +221,14 @@ static int cov_store(unsigned hash, int big, int cached, const char *data, unsig
 static void *cov_worker(void *unused) {
     (void)unused;
     for (;;) {
+        if (ne_api_guard() != NE_OK) {
+            pthread_mutex_lock(ne_cov_mu);
+            cs.running = 0;
+            cs.work = 0;
+            cs.work_cancel = 0;
+            pthread_mutex_unlock(ne_cov_mu);
+            return (void *)0;
+        }
         pthread_mutex_lock(ne_cov_mu);
         if (!cs.count) {
             cs.running = 0;
@@ -223,33 +258,23 @@ static void *cov_worker(void *unused) {
         pthread_mutex_unlock(ne_cov_mu);
         unsigned n = 0;
         char *buf = cov_fetch(url, big, cached, &n);
-        if (cached) {
-            pthread_mutex_lock(ne_cov_mu);
-            int canceled = cs.work && cs.work_cached && cs.work_hash == hash && cs.work_cancel;
-            int ok = 0;
-            if (!canceled && buf) {
-                pthread_mutex_lock(ne_cov_io_mu);
-                ok = cov_store_io(hash, big, cached, buf, n);
-                pthread_mutex_unlock(ne_cov_io_mu);
-            }
-            if (!canceled && !ok) cov_mark_bad_locked(hash, big, cached, (unsigned)time_now_ms() + NE_COV_FAIL_MS);
-            cs.work = 0;
-            cs.work_hash = 0;
-            cs.work_cached = 0;
-            cs.work_big = 0;
-            cs.work_cancel = 0;
-            pthread_mutex_unlock(ne_cov_mu);
-        } else {
-            int ok = buf ? cov_store(hash, big, cached, buf, n) : 0;
-            pthread_mutex_lock(ne_cov_mu);
-            if (!ok) cov_mark_bad_locked(hash, big, cached, (unsigned)time_now_ms() + NE_COV_FAIL_MS);
-            cs.work = 0;
-            cs.work_hash = 0;
-            cs.work_cached = 0;
-            cs.work_big = 0;
-            cs.work_cancel = 0;
-            pthread_mutex_unlock(ne_cov_mu);
+        int guard_ok = ne_api_guard() == NE_OK;
+        pthread_mutex_lock(ne_cov_mu);
+        int canceled = cs.work && cs.work_hash == hash && cs.work_cached == (cached ? 1 : 0) && cs.work_cancel;
+        int ok = 0;
+        if (!canceled && buf && guard_ok && !home_off()) {
+            pthread_mutex_lock(ne_cov_io_mu);
+            ok = cov_store_io(hash, big, cached, buf, n);
+            pthread_mutex_unlock(ne_cov_io_mu);
         }
+        if (!canceled && !ok && guard_ok && !home_off())
+            cov_mark_bad_locked(hash, big, cached, (unsigned)time_now_ms() + NE_COV_FAIL_MS);
+        cs.work = 0;
+        cs.work_hash = 0;
+        cs.work_cached = 0;
+        cs.work_big = 0;
+        cs.work_cancel = 0;
+        pthread_mutex_unlock(ne_cov_mu);
         if (buf) free(buf);
     }
 }
@@ -289,22 +314,46 @@ static int cov_get(const char *url, int big, int cached, char *path, unsigned ca
     pthread_mutex_lock(ne_cov_mu);
     if (cov_bad_locked(hash, big, cached, (unsigned)time_now_ms())) {
         pthread_mutex_unlock(ne_cov_mu);
-        return -2;
+        return -3;
     }
     for (int i = cs.head, k = 0; k < cs.count; i = (i + 1) % NE_COV_Q, ++k)
         if (cq[i].hash == hash && cq[i].cached == (cached ? 1 : 0) && (cached || cq[i].big == (big ? 1 : 0))) ok = 1;
     if (!ok && cs.work && !cs.work_cancel && cs.work_hash == hash && cs.work_cached == (cached ? 1 : 0) &&
         (cached || cs.work_big == (big ? 1 : 0)))
         ok = 1;
-    if (!ok && cs.count < NE_COV_Q) {
-        cq[cs.tail].hash = hash;
-        cq[cs.tail].big = (unsigned char)(big ? 1 : 0);
-        cq[cs.tail].cached = (unsigned char)(cached ? 1 : 0);
-        memset(cq[cs.tail].url, 0, NE_URL_MAX);
-        memcpy(cq[cs.tail].url, url, n + 1);
-        cs.tail = (cs.tail + 1) % NE_COV_Q;
-        cs.count++;
-        ok = 1;
+    if (!ok && cs.count >= NE_COV_Q) {
+        pthread_mutex_unlock(ne_cov_mu);
+        return -2;
+    }
+    int need = !ok;
+    pthread_mutex_unlock(ne_cov_mu);
+    if (need && ne_api_guard() != NE_OK) return -1;
+    pthread_mutex_lock(ne_cov_mu);
+    if (cov_bad_locked(hash, big, cached, (unsigned)time_now_ms())) {
+        pthread_mutex_unlock(ne_cov_mu);
+        return -3;
+    }
+    if (need) {
+        for (int i = cs.head, k = 0; k < cs.count; i = (i + 1) % NE_COV_Q, ++k)
+            if (cq[i].hash == hash && cq[i].cached == (cached ? 1 : 0) && (cached || cq[i].big == (big ? 1 : 0)))
+                ok = 1;
+        if (!ok && cs.work && !cs.work_cancel && cs.work_hash == hash && cs.work_cached == (cached ? 1 : 0) &&
+            (cached || cs.work_big == (big ? 1 : 0)))
+            ok = 1;
+        if (!ok) {
+            if (cs.count >= NE_COV_Q) {
+                pthread_mutex_unlock(ne_cov_mu);
+                return -2;
+            }
+            cq[cs.tail].hash = hash;
+            cq[cs.tail].big = (unsigned char)(big ? 1 : 0);
+            cq[cs.tail].cached = (unsigned char)(cached ? 1 : 0);
+            memset(cq[cs.tail].url, 0, NE_URL_MAX);
+            memcpy(cq[cs.tail].url, url, n + 1);
+            cs.tail = (cs.tail + 1) % NE_COV_Q;
+            cs.count++;
+            ok = 1;
+        }
     }
     if (!ok) {
         pthread_mutex_unlock(ne_cov_mu);
@@ -390,6 +439,7 @@ void ne_cover_cancel_queued(void) {
     }
     cs.tail = (cs.head + kept) % NE_COV_Q;
     cs.count = kept;
+    if (cs.work && !cs.work_cached) cs.work_cancel = 1;
     pthread_mutex_unlock(ne_cov_mu);
 }
 
@@ -507,6 +557,12 @@ static void cover_trim_keep(const char *keep_path) {
         char *e;
         while ((e = readdir(d)) != (char *)0) {
             const char *nm = e + 11;
+            if (cov_ends(nm, ".jpg.tmp")) {
+                char tmp[128];
+                snprintf(tmp, sizeof tmp, NE_ART_DIR "/%s", nm);
+                unlink(tmp);
+                continue;
+            }
             unsigned l = 0;
             while (nm[l] && l < sizeof v[n].name - 1) ++l;
             if (l < 5 || nm[l - 4] != '.' || nm[l - 3] != 'j' || nm[l - 2] != 'p' || nm[l - 1] != 'g') continue;

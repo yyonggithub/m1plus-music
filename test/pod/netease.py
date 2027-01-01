@@ -861,7 +861,7 @@ def api_tests(ctx):
            and fd.get('level') == 'jymaster' and fd.get('encodeType') == 'flac', 'the URL request batches ids and asks the chosen level with encodeType=flac')
 
     # 32 maximum-length safe ids fit the URL form without truncation
-    long_ids = [f'{i:02d}' + 'x' * 29 for i in range(32)]
+    long_ids = [f'{i + 10:02d}' + '9' * 29 for i in range(32)]
     mm = api_m([body({'code': 200, 'data': [{'id': sid, 'code': 200, 'url': f'https://m7.music.126.net/{sid}.flac',
                                              'level': 'lossless', 'type': 'flac', 'size': 10, 'expi': 600} for sid in long_ids]})], jar=JAR)
     ptrs = [mm.cstr(sid) for sid in long_ids]; arr = mm.alloc(len(ptrs) * 4)
@@ -883,15 +883,39 @@ def api_tests(ctx):
            and json.loads(form_dict(mm.site.reqs[0])['logs'])[0]['action'] == 'startplay' and json.loads(form_dict(mm.site.reqs[1])['logs'])[0]['action'] == 'play'
            and all(str(json.loads(form_dict(q)['logs'])[0]['json']['id']) == '123' for q in mm.site.reqs), 'scrobble sends startplay then play logs to weblog')
 
-    # logout always clears the local session (also on a network error)
+    # logout always clears the local session (also on a network error) and removes cookie/temp/import files
     for ans in (body({'code': 200}), {'rc': 0, 'code': 500, 'body': b''}):
         mm = api_m([ans], jar=JAR); g0 = mm.call(PSYMS['ne_auth_gen'], count=100000)
+        mm.fs[NE_COOKIE + '.tmp'] = b'partial'
+        mm.fs[NE_IMPORT] = b'Cookie: MUSIC_U=old\r\n'
         rr = s32(mm.call(PSYMS['ne_api_logout'], a0=4, count=2_000_000))
         expect(rr == NE_OK and mm.call(PSYMS['ne_api_step'], count=50_000_000) == 1, 'logout runs')
         res = api_take(mm)
         expect(res['kind'] == K_LOGOUT and res['code'] == NE_OK and res['gen'] == 4 and mm.site.reqs[0]['url'].endswith('/api/logout')
-               and NE_COOKIE not in mm.fs and mm.call(PSYMS['ne_api_logged_in'], count=1_000_000) == 0
-               and mm.call(PSYMS['ne_auth_gen'], count=100000) == g0 + 1, 'logout clears the cookie file, memory and bumps auth_gen even if the request fails')
+               and NE_COOKIE not in mm.fs and NE_COOKIE + '.tmp' not in mm.fs and NE_IMPORT not in mm.fs
+               and mm.call(PSYMS['ne_api_logged_in'], count=1_000_000) == 0
+               and mm.call(PSYMS['ne_auth_gen'], count=100000) == g0 + 1,
+               'logout clears the cookie/temp/import files, memory and bumps auth_gen even if the request fails')
+        # the server logout still carries the old session cookie after the local files are gone
+        expect(cookie_in(mm.site.reqs[0]).get('MUSIC_U') == 'token', 'logout sends the stale session cookie snapshot to the server')
+
+    # logout preempts queued jobs so a delayed request cannot hold the sign-out
+    mm = api_m([body({'code': 200}), prof], jar=JAR)
+    expect(s32(mm.call(PSYMS['ne_api_account'], a0=1, count=2_000_000)) == NE_OK
+           and s32(mm.call(PSYMS['ne_api_logout'], a0=2, count=2_000_000)) == NE_OK
+           and mm.call(PSYMS['ne_api_step'], count=50_000_000) == 1,
+           'logout queues behind and preempts a pending account job')
+    res = api_take(mm)
+    expect(res and res['kind'] == K_LOGOUT and res['gen'] == 2 and mm.site.reqs and mm.site.reqs[0]['url'].endswith('/api/logout')
+           and mm.call(PSYMS['ne_api_step'], count=1_000_000) == 0,
+           f'logout drops queued jobs and runs first ({mm.site.reqs})')
+
+    # strict positive numeric ids are required before queueing
+    for bad in ('0', '007', '-5', 'abc', '12a'):
+        mm = api_m([], jar=JAR)
+        expect(s32(mm.call(PSYMS['ne_api_likes'], a0=mm.cstr(bad), a1=1, count=2_000_000)) == NE_ERR
+               and mm.thread is None and not mm.site.reqs,
+               f'a non-positive/non-numeric id {bad!r} is refused before queueing')
 
 
 def lookup_tests(ctx):
@@ -984,8 +1008,10 @@ def lookup_tests(ctx):
 
     m = api_m([], jar=JAR)
     expect(s32(m.call(PSYMS['ne_api_lookup_song'], a0=m.cstr('77/88'), a1=9, count=2_000_000)) == NE_ERR
+           and s32(m.call(PSYMS['ne_api_lookup_song'], a0=m.cstr('77a'), a1=9, count=2_000_000)) == NE_ERR
+           and s32(m.call(PSYMS['ne_api_lookup_song'], a0=m.cstr('0'), a1=9, count=2_000_000)) == NE_ERR
            and m.thread is None and not m.site.reqs,
-           'invalid lookup song id is refused before queueing')
+           'invalid or non-positive lookup song id is refused before queueing')
 
     # Browser lookup flow (patch/nepage.c): open/restack, album and artist frames, errors, cancellation and stack rules.
     def detail(song):
@@ -1941,9 +1967,43 @@ def login_tests(ctx):
 
     # logout from a logged-in machine (file removed, auth_gen bumped)
     mm = api_m([{'rc': 0, 'code': 200, 'body': b'{"code":200}'}], jar=JAR); g0 = mm.call(PSYMS['ne_auth_gen'], count=100000)
+    mm.fs[NE_COOKIE + '.tmp'] = b'tmp'
+    mm.fs[NE_IMPORT] = imp_txt.encode()
     rr, st, res = simple_job(mm, PSYMS['ne_api_logout'], 3)
-    expect(res['kind'] == K_LOGOUT and res['code'] == NE_OK and NE_COOKIE not in mm.fs and mm.call(PSYMS['ne_api_logged_in'], count=1_000_000) == 0
-           and mm.call(PSYMS['ne_auth_gen'], count=100000) == g0 + 1, 'logout removes the cookie file, clears the login and bumps auth_gen')
+    expect(res['kind'] == K_LOGOUT and res['code'] == NE_OK and NE_COOKIE not in mm.fs and NE_COOKIE + '.tmp' not in mm.fs
+           and NE_IMPORT not in mm.fs and mm.call(PSYMS['ne_api_logged_in'], count=1_000_000) == 0
+           and mm.call(PSYMS['ne_auth_gen'], count=100000) == g0 + 1,
+           'logout removes the cookie/temp/import files, clears the login and bumps auth_gen')
+
+    # local cleanup failure must report an error and keep the session, not pretend signed out
+    mm = api_m([{'rc': 0, 'code': 200, 'body': b'{"code":200}'}], jar=JAR); g0 = mm.call(PSYMS['ne_auth_gen'], count=100000)
+    mm.fs[NE_IMPORT] = imp_txt.encode()
+    mm.fail.add(('unlink', NE_IMPORT))
+    rr, st, res = simple_job(mm, PSYMS['ne_api_logout'], 3)
+    expect(rr == NE_OK and st == 1 and res['kind'] == K_LOGOUT and res['code'] == NE_ERR
+           and NE_COOKIE in mm.fs and NE_IMPORT in mm.fs
+           and mm.call(PSYMS['ne_api_logged_in'], count=1_000_000) == 1
+           and mm.call(PSYMS['ne_auth_gen'], count=100000) == g0,
+           f'a failed local logout cleanup returns NE_ERR and keeps the session ({res})')
+    mm = api_m([{'rc': 0, 'code': 200, 'body': b'{"code":200}'}], jar=JAR); g0 = mm.call(PSYMS['ne_auth_gen'], count=100000)
+    mm.fail.add(('unlink', NE_COOKIE))
+    rr, st, res = simple_job(mm, PSYMS['ne_api_logout'], 3)
+    expect(res['kind'] == K_LOGOUT and res['code'] == NE_ERR and NE_COOKIE in mm.fs
+           and mm.call(PSYMS['ne_api_logged_in'], count=1_000_000) == 1
+           and mm.call(PSYMS['ne_auth_gen'], count=100000) == g0,
+           f'a failed cookie unlink returns NE_ERR and keeps the session ({res})')
+
+    # the kill switch aborts an in-flight API request through the transfer callback
+    def trip_kill(req):
+        mm.present.add('/mnt/mmc/m1plus-off')
+        return prof
+    mm = api_m([trip_kill], jar=JAR)
+    expect(s32(mm.call(PSYMS['ne_api_account'], a0=1, count=2_000_000)) == NE_OK
+           and mm.call(PSYMS['ne_api_step'], count=100_000_000) == 1,
+           'account request starts before the kill switch appears')
+    rcs = [c[2] for c in mm.calls if c[0] == 'curl_perform']
+    expect(rcs == [42] and api_take(mm) is None and len(mm.site.reqs) == 1,
+           f'the kill switch is checked in the transfer callback and aborts the request ({rcs})')
 
 
 class LoginM(Machine):
@@ -2121,8 +2181,9 @@ def login_ui_tests(ctx):
     m = login_m([{'rc': 0, 'code': 200, 'body': b'{"code":200,"unikey":"kc"}'}, {'rc': 0, 'code': 200, 'body': b'{"code":-462}'}])
     rr, tick = login_open(m); login_step(m); login_tick(m, tick); m.clock += 2000; login_tick(m, tick); login_step(m); login_tick(m, tick)
     expect(m.call(PSYMS['nelogin_state'], count=100000) == NL_BLOCKED and status_now(m).startswith('NetEase requested verification')
+           and NE_IMPORT in status_now(m)
            and shows(m, 'ne_login_retry') and shows(m, 'ne_login_import') and not shows(m, 'ne_qr_card'),
-           'blocked shows the human-verification message with retry and import')
+           'blocked shows the human-verification message with the import path, retry and import')
     m.clock += 5000; m.calls = []; login_tick(m, tick)
     expect(m.call(PSYMS['ne_api_step'], count=1_000_000) == 0 and len(m.site.reqs) == 2, 'blocked does not auto-retry')
 
@@ -2155,11 +2216,13 @@ def login_ui_tests(ctx):
            'import success writes the cookie, removes the source and closes the page')
     m = login_m([{'rc': 0, 'code': 200, 'body': b'{"code":301}'}]); m.wifi = -1; rr, tick = login_open(m); m.wifi = 4; m.fs[NE_IMPORT] = imp_txt
     m.click('ne_login_import'); login_step(m); m.calls = []; login_tick(m, tick)
-    expect(m.call(PSYMS['nelogin_state'], count=100000) == NL_ERROR and status_now(m) == 'Import failed' and NE_IMPORT in m.fs and NE_COOKIE not in m.fs
-           and ('navigator_back',) not in m.calls, 'import failure keeps the source file and shows Import failed')
+    expect(m.call(PSYMS['nelogin_state'], count=100000) == NL_ERROR and status_now(m).startswith('Import failed')
+           and NE_IMPORT in status_now(m) and NE_IMPORT in m.fs and NE_COOKIE not in m.fs
+           and ('navigator_back',) not in m.calls, 'import failure keeps the source file and shows Import failed with its path')
     m = login_m([prof]); m.wifi = -1; rr, tick = login_open(m); m.wifi = 4; m.fs[NE_IMPORT] = b'MUSIC_U=broken; BROKEN'
     m.click('ne_login_import'); login_step(m); m.calls = []; login_tick(m, tick)
-    expect(m.call(PSYMS['nelogin_state'], count=100000) == NL_ERROR and status_now(m) == 'Import failed' and NE_IMPORT in m.fs and len(m.site.reqs) == 0,
+    expect(m.call(PSYMS['nelogin_state'], count=100000) == NL_ERROR and status_now(m).startswith('Import failed')
+           and NE_IMPORT in status_now(m) and NE_IMPORT in m.fs and len(m.site.reqs) == 0,
            'malformed import file fails without a request and is kept')
 
     # logged-in account view, rescan, logout confirm and cleanup
@@ -2225,7 +2288,189 @@ def login_ui_tests(ctx):
            and login_step(m) == 1 and len(m.site.reqs) == reqs + 1,
            'waking the sign-in page restores 250 ms and resumes QR polling')
 
+    # the root Import Cookie pill opens the page and starts the import directly (no QR key request)
+    prof = {'rc': 0, 'code': 200, 'body': b'{"code":200,"profile":{"userId":"42","nickname":"Nick","vipType":3},"account":{"id":42}}'}
+    imp_txt = b'Cookie: MUSIC_U=imported-u; __csrf=ic; BAIDUID=drop\r\n'
+    mp = page_m([], logged=False)
+    mp.site.answers = [prof]
+    for n in ('btn_return', 'btn_backtoplayer', 'ne_qr_card', 'ne_qr_code', 'ne_login_status', 'ne_login_nick',
+              'ne_login_vip', 'ne_login_retry', 'ne_login_import', 'ne_login_logout'):
+        mp.widgets[n] = mp.alloc(0x180)
+    expect(page_open(mp) == 0 and mp.call(PSYMS['nemusic_active'], count=200_000) == 1, 'the NetEase root opens for the root import test')
+    mp.fs[NE_IMPORT] = imp_txt
+    before_timers = len(mp.timers)
+    page_click(mp, 'ne_import')
+    new_timers = mp.timers[before_timers:]
+    rtick = next((t[0] for t in new_timers if t[1] == 250), 0)
+    expect(('window_open', 'm1plus_nelogin') in mp.calls and rtick
+           and mp.call(PSYMS['nelogin_state'], count=100000) == NL_VERIFYING,
+           f'the root Import Cookie opens the sign-in page in import mode ({mp.call(PSYMS["nelogin_state"], count=100000)})')
+    expect(mp.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the root import job runs')
+    mp.calls = []; login_tick(mp, rtick)
+    expect(('navigator_back',) in mp.calls and NE_COOKIE in mp.fs and b'MUSIC_U=imported-u' in mp.fs[NE_COOKIE] and NE_IMPORT not in mp.fs
+           and any(q['url'].endswith('/api/nuser/account/get') for q in mp.site.reqs)
+           and not any('/api/login/qrcode/unikey' in q['url'] for q in mp.site.reqs),
+           f'root Import Cookie imports directly without starting QR sign-in ({[q["url"] for q in mp.site.reqs]})')
 
+    # logged-in account view keeps the nickname, VIP and Sign Out when a guard or account refresh fails
+    JAR = 'MUSIC_U=token; __csrf=c'
+    m = login_m([], jar=JAR); m.wifi = -1
+    rr, tick = login_open(m)
+    expect(rr == 0 and m.call(PSYMS['nelogin_state'], count=100000) == NL_LOGGED_IN_VIEW
+           and status_now(m) == 'No Wi-Fi' and shows(m, 'ne_login_status')
+           and shows(m, 'ne_login_nick') and shows(m, 'ne_login_vip') and shows(m, 'ne_login_logout')
+           and shows(m, 'ne_login_retry') and m.text('ne_login_retry') == 'Retry'
+           and m.thread is None and not m.site.reqs,
+           f'a guard failure while logged in keeps the account view, Sign Out and shows the reason ({status_now(m)})')
+    m.wifi = 4; m.site.answers = [prof]
+    m.click('ne_login_retry')
+    expect(m.call(PSYMS['nelogin_state'], count=100000) == NL_LOGGED_IN_VIEW and m.thread is not None
+           and shows(m, 'ne_login_logout'),
+           'Retry in the logged-in error view requests the account instead of starting QR sign-in')
+    login_step(m); login_tick(m, tick)
+    expect(m.text('ne_login_nick') == 'Nick' and m.text('ne_login_vip') == 'VIP member'
+           and m.text('ne_login_retry') == 'Scan Again' and not shows(m, 'ne_login_status')
+           and shows(m, 'ne_login_logout')
+           and any(q['url'].endswith('/api/nuser/account/get') for q in m.site.reqs)
+           and not any('/api/login/qrcode/unikey' in q['url'] for q in m.site.reqs),
+           f'the account retry succeeds and returns to the normal account view ({status_now(m)})')
+
+    # a failed account refresh also retries the account, not QR sign-in
+    m = login_m([{'rc': 0, 'code': 500, 'body': b''}, prof], jar=JAR)
+    rr, tick = login_open(m)
+    login_step(m); login_tick(m, tick)
+    expect(m.call(PSYMS['nelogin_state'], count=100000) == NL_LOGGED_IN_VIEW and status_now(m) == 'Could not sign in'
+           and shows(m, 'ne_login_nick') and shows(m, 'ne_login_vip') and shows(m, 'ne_login_logout')
+           and m.text('ne_login_retry') == 'Retry',
+           'a failed account refresh keeps the account view, nickname row and Sign Out')
+    m.click('ne_login_retry'); login_step(m); login_tick(m, tick)
+    expect(m.text('ne_login_nick') == 'Nick' and any(q['url'].endswith('/api/nuser/account/get') for q in m.site.reqs)
+           and not any('/api/login/qrcode/unikey' in q['url'] for q in m.site.reqs),
+           'retrying a failed account refresh requests the account again')
+
+    # logout cleanup failure stays signed in with an explicit error and can be retried
+    m = login_m([prof, {'rc': 0, 'code': 200, 'body': b'{"code":200}'}], jar=JAR)
+    rr, tick = login_open(m); login_step(m); login_tick(m, tick)
+    m.fs[NE_IMPORT] = imp_txt
+    m.fail.add(('unlink', NE_IMPORT))
+    m.confirm_yes = True; g0 = m.call(PSYMS['ne_auth_gen'], count=100000)
+    m.click('ne_login_logout'); login_step(m); m.calls = []; login_tick(m, tick)
+    expect(m.call(PSYMS['nelogin_state'], count=100000) == NL_LOGGED_IN_VIEW
+           and status_now(m) == 'Failed' and shows(m, 'ne_login_status')
+           and shows(m, 'ne_login_nick') and shows(m, 'ne_login_vip') and shows(m, 'ne_login_logout')
+           and m.text('ne_login_retry') == 'Retry'
+           and m.call(PSYMS['ne_api_logged_in'], count=1_000_000) == 1
+           and NE_COOKIE in m.fs and NE_IMPORT in m.fs
+           and m.call(PSYMS['ne_auth_gen'], count=100000) == g0 and ('navigator_back',) not in m.calls,
+           f'a failed logout cleanup keeps the account view and reports Failed ({status_now(m)})')
+    m.fail.discard(('unlink', NE_IMPORT))
+    m.site.answers = [{'rc': 0, 'code': 200, 'body': b'{"code":200}'}]
+    m.click('ne_login_retry'); login_step(m); m.calls = []; login_tick(m, tick)
+    expect(('navigator_back',) in m.calls and NE_COOKIE not in m.fs and NE_IMPORT not in m.fs
+           and m.call(PSYMS['ne_api_logged_in'], count=1_000_000) == 0
+           and m.call(PSYMS['ne_auth_gen'], count=100000) == g0 + 1,
+           'retrying the failed logout clears the session and closes the page')
+
+    # a logout that fails after the page closed is reported when the page reopens
+    m = login_m([prof, {'rc': 0, 'code': 200, 'body': b'{"code":200}'}, prof], jar=JAR)
+    rr, tick = login_open(m); login_step(m); login_tick(m, tick)
+    m.fs[NE_IMPORT] = imp_txt
+    m.fail.add(('unlink', NE_IMPORT))
+    m.confirm_yes = True; m.click('ne_login_logout')
+    dfn, dctx = m.bound[(m.win, O['EVT_DESTROY'])]
+    m.call(dfn, a0=dctx, a1=0, count=5_000_000)
+    expect(login_step(m) == 1, 'the closed page logout job runs')
+    rr, tick = login_open(m)
+    expect(rr == 0 and m.call(PSYMS['nelogin_state'], count=100000) == NL_LOGGED_IN_VIEW
+           and status_now(m) == 'Failed' and shows(m, 'ne_login_status')
+           and shows(m, 'ne_login_nick') and shows(m, 'ne_login_vip') and shows(m, 'ne_login_logout')
+           and m.text('ne_login_retry') == 'Retry'
+           and m.call(PSYMS['ne_api_logged_in'], count=1_000_000) == 1
+           and NE_COOKIE in m.fs and NE_IMPORT in m.fs,
+           'a logout failure while the page was closed is recorded and shown on reopen')
+    m.fail.discard(('unlink', NE_IMPORT))
+    m.site.answers = [{'rc': 0, 'code': 200, 'body': b'{"code":200}'}]
+    m.click('ne_login_retry'); login_step(m); m.calls = []; login_tick(m, tick)
+    expect(('navigator_back',) in m.calls and NE_COOKIE not in m.fs and NE_IMPORT not in m.fs
+           and m.call(PSYMS['ne_api_logged_in'], count=1_000_000) == 0,
+           'reopening after a closed-page logout failure allows retrying it')
+
+    # transient poll network errors keep the QR with backoff; auth/blocked end it immediately
+    key_ok = {'rc': 0, 'code': 200, 'body': b'{"code":200,"unikey":"kc"}'}
+    m = login_m([key_ok, {'rc': 6, 'code': 0, 'body': b''}, {'rc': 0, 'code': 200, 'body': b'{"code":801}'}])
+    rr, tick = login_open(m); login_step(m); login_tick(m, tick)
+    expect(m.call(PSYMS['nelogin_state'], count=100000) == NL_SHOW_QR, 'QR opens before the transient poll test')
+    m.clock += 2000; login_tick(m, tick)
+    expect(login_step(m) == 1, 'the failing poll request runs')
+    login_tick(m, tick)
+    expect(m.call(PSYMS['nelogin_state'], count=100000) == NL_SHOW_QR and shows(m, 'ne_qr_card')
+           and status_now(m) == 'Scan with NetEase Cloud Music' and len(m.site.reqs) == 2,
+           f'a transient poll network error keeps the QR instead of failing ({status_now(m)})')
+    m.clock += 2000; m.calls = []; login_tick(m, tick)
+    expect(m.call(PSYMS['ne_api_step'], count=1_000_000) == 0 and len(m.site.reqs) == 2,
+           'the failed poll is not retried before its backoff')
+    m.clock += 2000; login_tick(m, tick); login_step(m); login_tick(m, tick)
+    expect(m.call(PSYMS['nelogin_state'], count=100000) == NL_SHOW_QR and len(m.site.reqs) == 3,
+           'after the backoff the QR poll succeeds and resumes')
+    m = login_m([key_ok, {'rc': 0, 'code': 200, 'body': b'{"code":301}'}])
+    rr, tick = login_open(m); login_step(m); login_tick(m, tick)
+    m.clock += 2000; login_tick(m, tick); login_step(m); login_tick(m, tick)
+    expect(m.call(PSYMS['nelogin_state'], count=100000) == NL_ERROR and status_now(m) == 'Could not sign in'
+           and not shows(m, 'ne_qr_card'), 'poll NE_AUTH ends the QR immediately')
+    m.clock += 6000; m.calls = []; login_tick(m, tick)
+    expect(m.call(PSYMS['ne_api_step'], count=1_000_000) == 0 and len(m.site.reqs) == 2,
+           'poll NE_AUTH does not auto-retry')
+
+    # waiting states have deadlines so a lost result cannot leave Loading/Verifying forever
+    m = login_m([key_ok])
+    rr, tick = login_open(m)
+    expect(m.call(PSYMS['nelogin_state'], count=100000) == NL_KEY_LOADING and m.thread is not None,
+           'key request is pending before its deadline')
+    m.clock += 30000; m.calls = []; login_tick(m, tick)
+    expect(m.call(PSYMS['nelogin_state'], count=100000) == NL_ERROR and status_now(m) == 'Could not sign in'
+           and shows(m, 'ne_login_retry') and shows(m, 'ne_login_import')
+           and m.call(PSYMS['ne_api_step'], count=1_000_000) == 0,
+           'a lost QR key result times out instead of staying Loading forever')
+    m = login_m([key_ok, {'rc': 0, 'code': 200, 'body': b'{"code":801}'}])
+    rr, tick = login_open(m); login_step(m); login_tick(m, tick)
+    m.clock += 2000; login_tick(m, tick)
+    expect(m.call(PSYMS['nelogin_state'], count=100000) == NL_SHOW_QR, 'poll is pending before its deadline')
+    m.clock += 30000; m.calls = []; login_tick(m, tick)
+    expect(m.call(PSYMS['nelogin_state'], count=100000) == NL_SHOW_QR and shows(m, 'ne_qr_card')
+           and m.call(PSYMS['ne_api_step'], count=1_000_000) == 0,
+           'a lost poll result times out but keeps the QR')
+    m.clock += 4000; login_tick(m, tick); login_step(m); login_tick(m, tick)
+    expect(m.call(PSYMS['nelogin_state'], count=100000) == NL_SHOW_QR and len(m.site.reqs) == 2,
+           'after a poll timeout the QR polling retries')
+    ok803 = {'rc': 0, 'code': 200, 'body': b'{"code":803}', 'head': ['Set-Cookie: MUSIC_U=secret-u; Path=/']}
+    m = login_m([key_ok, ok803, prof])
+    rr, tick = login_open(m); login_step(m); login_tick(m, tick)
+    m.clock += 2000; login_tick(m, tick); login_step(m); login_tick(m, tick)
+    expect(m.call(PSYMS['nelogin_state'], count=100000) == NL_VERIFYING, 'verification is pending before its deadline')
+    m.clock += 30000; m.calls = []; login_tick(m, tick)
+    expect(m.call(PSYMS['nelogin_state'], count=100000) == NL_LOGGED_IN_VIEW
+           and shows(m, 'ne_login_logout') and shows(m, 'ne_login_retry')
+           and status_now(m) != 'Verifying…' and shows(m, 'ne_login_status')
+           and m.call(PSYMS['ne_api_step'], count=1_000_000) == 0,
+           f'a lost verification result times out into the account view ({status_now(m)})')
+    m = login_m([prof]); m.wifi = -1; rr, tick = login_open(m); m.wifi = 4; m.fs[NE_IMPORT] = imp_txt
+    m.click('ne_login_import')
+    expect(m.call(PSYMS['nelogin_state'], count=100000) == NL_VERIFYING and m.thread is not None,
+           'import is pending before its deadline')
+    m.clock += 30000; m.calls = []; login_tick(m, tick)
+    expect(m.call(PSYMS['nelogin_state'], count=100000) == NL_ERROR
+           and status_now(m).startswith('Import failed') and NE_IMPORT in m.fs
+           and shows(m, 'ne_login_retry') and m.call(PSYMS['ne_api_step'], count=1_000_000) == 0,
+           f'a lost import result times out instead of staying Verifying ({status_now(m)})')
+    m = login_m([prof, {'rc': 0, 'code': 200, 'body': b'{"code":200}'}], jar=JAR)
+    rr, tick = login_open(m); login_step(m); login_tick(m, tick)
+    m.confirm_yes = True; m.click('ne_login_logout')
+    m.clock += 30000; m.calls = []; login_tick(m, tick)
+    expect(m.call(PSYMS['nelogin_state'], count=100000) == NL_LOGGED_IN_VIEW
+           and status_now(m) == 'Failed' and shows(m, 'ne_login_logout') and shows(m, 'ne_login_retry')
+           and m.call(PSYMS['ne_api_logged_in'], count=1_000_000) == 1
+           and m.call(PSYMS['ne_api_step'], count=1_000_000) == 0,
+           'a lost logout result times out to a retryable account view')
 
 
 def _rows_buf(m, specs):
@@ -2606,13 +2851,13 @@ def cover_tests(ctx):
     # html content type and oversized bodies are refused; big cap is 2 MiB
     for label, ans, cap_path in (
         ('html', {'rc': 0, 'code': 200, 'body': b'<html>no</html>', 'ctype': 'TEXT/HTML; charset=utf-8'}, None),
-        ('thumb too big', {'rc': 0, 'code': 200, 'body': b'\xff\xd8' + b'z' * (512 * 1024 - 1), 'ctype': 'image/jpeg'}, None),
-        ('big too big', {'rc': 0, 'code': 200, 'body': b'\xff\xd8' + b'z' * (2 * 1024 * 1024 - 1), 'ctype': 'image/jpeg'}, 1)):
+        ('thumb too big', {'rc': 0, 'code': 200, 'body': b'\xff\xd8\xff\xe0' + b'z' * (512 * 1024 - 3), 'ctype': 'image/jpeg'}, None),
+        ('big too big', {'rc': 0, 'code': 200, 'body': b'\xff\xd8\xff\xe0' + b'z' * (2 * 1024 * 1024 - 3), 'ctype': 'image/jpeg'}, 1)):
         mm = api_m([ans]); pp = mm.alloc(128)
         mm.call(PSYMS['ne_cover_get'], a0=mm.cstr('https://p1.music.126.net/cap.jpg'), a1=cap_path or 0, a2=pp, a3=128, count=2_000_000)
         mm.call(mm.thread[0], a0=mm.thread[1], count=1 << 30)
         expect(mm.read_cstr(pp) not in mm.fs, f'{label}: not saved')
-    mp = api_m([{'rc': 0, 'code': 200, 'body': b'\xff\xd8' + b'z' * (2 * 1024 * 1024 - 2), 'ctype': 'image/jpeg'}]); pp = mp.alloc(128)
+    mp = api_m([{'rc': 0, 'code': 200, 'body': b'\xff\xd8\xff\xe0' + b'z' * (2 * 1024 * 1024 - 4), 'ctype': 'image/jpeg'}]); pp = mp.alloc(128)
     mp.call(PSYMS['ne_cover_get'], a0=mp.cstr('https://p1.music.126.net/big.jpg'), a1=1, a2=pp, a3=128, count=2_000_000)
     mp.call(mp.thread[0], a0=mp.thread[1], count=1 << 30)
     expect(mp.read_cstr(pp).endswith('-500.jpg') and mp.read_cstr(pp) in mp.fs and len(mp.fs[mp.read_cstr(pp)]) == 2 * 1024 * 1024, 'a big cover at the 2 MiB cap is saved')
@@ -2831,6 +3076,118 @@ def cover_tests(ctx):
     expect(len(mq.site.reqs) == 1 and mq.site.reqs[0]['url'] == curl + '?param=500y500'
            and mq.read_cstr(pg) not in mq.fs and mq.read_cstr(pc) in mq.fs,
            'ne_cover_cancel_queued drops unstarted general covers and keeps cached covers')
+
+    # network guard at enqueue and in the worker; cached covers still answer offline
+    gj = {'rc': 0, 'code': 200, 'body': b'\xff\xd8\xff\xe0' + b'g' * 64, 'ctype': 'image/jpeg'}
+    mg = api_m([gj]); gp = mg.alloc(128); gu = 'https://p1.music.126.net/guard.jpg'
+    mg.wifi = -1
+    expect(_s32(mg.call(PSYMS['ne_cover_get'], a0=mg.cstr(gu), a1=0, a2=gp, a3=128, count=2_000_000)) == -1
+           and mg.thread is None and not mg.site.reqs,
+           'no Wi-Fi refuses a new cover before queueing')
+    mg.wifi = 4; mg.wall = 1000
+    expect(_s32(mg.call(PSYMS['ne_cover_get'], a0=mg.cstr(gu), a1=0, a2=gp, a3=128, count=2_000_000)) == -1
+           and mg.thread is None and not mg.site.reqs, 'an unset clock refuses a new cover before queueing')
+    mg.wall = 1800000000; mg.present.discard(CA)
+    expect(_s32(mg.call(PSYMS['ne_cover_get'], a0=mg.cstr(gu), a1=0, a2=gp, a3=128, count=2_000_000)) == -1
+           and mg.thread is None and not mg.site.reqs, 'missing certificates refuse a new cover before queueing')
+    mg.present.add(CA); mg.present.add('/mnt/mmc/m1plus-off')
+    expect(_s32(mg.call(PSYMS['ne_cover_get'], a0=mg.cstr(gu), a1=0, a2=gp, a3=128, count=2_000_000)) == -1
+           and mg.thread is None and not mg.site.reqs, 'the kill switch refuses a new cover before queueing')
+    mg.present.discard('/mnt/mmc/m1plus-off')
+    expect(_s32(mg.call(PSYMS['ne_cover_get'], a0=mg.cstr(gu), a1=0, a2=gp, a3=128, count=2_000_000)) == 0
+           and mg.thread is not None, 'the guarded cover queues once the guard passes')
+    mg.wifi = -1
+    worker = mg.thread
+    mg.call(worker[0], a0=worker[1], count=1 << 30)
+    expect(not mg.site.reqs and mg.read_cstr(gp) not in mg.fs,
+           'the worker guard skips a queued cover when Wi-Fi drops before it runs')
+    mg.wifi = 4
+    expect(_s32(mg.call(PSYMS['ne_cover_get'], a0=mg.cstr(gu), a1=0, a2=gp, a3=128, count=2_000_000)) == 0
+           and mg.call(mg.thread[0], a0=mg.thread[1], count=1 << 30) is not None,
+           'requesting the same cover after the guard passes restarts the worker')
+    expect(len(mg.site.reqs) == 1 and mg.read_cstr(gp) in mg.fs, 'the queued cover downloads once the guard passes')
+    mg.wifi = -1
+    expect(_s32(mg.call(PSYMS['ne_cover_get'], a0=mg.cstr(gu), a1=0, a2=gp, a3=128, count=2_000_000)) == 1,
+           'a cached cover still answers offline')
+
+    # 200 responses must carry JPEG/PNG/WebP image magic; non-images back off instead of caching
+    for label, payload, ctype in (
+            ('png', b'\x89PNG\r\n\x1a\n' + b'p' * 32, 'image/png'),
+            ('webp', b'RIFF' + b'\0\0\0\0' + b'WEBP' + b'w' * 32, 'image/webp')):
+        mm = api_m([{'rc': 0, 'code': 200, 'body': payload, 'ctype': ctype}]); pp = mm.alloc(128)
+        mm.call(PSYMS['ne_cover_get'], a0=mm.cstr('https://p1.music.126.net/magic.jpg'), a1=0, a2=pp, a3=128, count=2_000_000)
+        mm.call(mm.thread[0], a0=mm.thread[1], count=1 << 30)
+        expect(mm.read_cstr(pp) in mm.fs and mm.fs[mm.read_cstr(pp)] == payload, f'a valid {label} cover is stored')
+    mb = api_m([{'rc': 0, 'code': 200, 'body': b'<html>not a picture</html>', 'ctype': 'image/jpeg'}])
+    pb = mb.alloc(128); ub = 'https://p1.music.126.net/fake-image.jpg'
+    expect(_s32(mb.call(PSYMS['ne_cover_get'], a0=mb.cstr(ub), a1=0, a2=pb, a3=128, count=2_000_000)) == 0, 'fake image cover queues')
+    mb.call(mb.thread[0], a0=mb.thread[1], count=1 << 30)
+    expect(mb.read_cstr(pb) not in mb.fs and len(mb.site.reqs) == 1,
+           'a 200 non-image body is rejected even with an image Content-Type')
+    expect(_s32(mb.call(PSYMS['ne_cover_get'], a0=mb.cstr(ub), a1=0, a2=pb, a3=128, count=2_000_000)) == -3
+           and len(mb.site.reqs) == 1, 'the rejected non-image enters backoff (-3)')
+
+    # trim removes leftover .jpg.tmp files in ne-art
+    tm = api_m([])
+    tm.listing[NE_ART_DIR] = [('keep.jpg', 8), ('dead1.jpg.tmp', 8), ('dead2.jpg.tmp', 8)]
+    tm.db = {f'{NE_ART_DIR}/keep.jpg': [1, 0, 100], f'{NE_ART_DIR}/dead1.jpg.tmp': [1, 0, 100],
+             f'{NE_ART_DIR}/dead2.jpg.tmp': [2, 0, 100]}
+    tm.call(PSYMS['ne_cover_trim'], count=10_000_000)
+    unlinked_tmp = sorted(c[1] for c in tm.calls if c[0] == 'unlink')
+    expect(unlinked_tmp == sorted([f'{NE_ART_DIR}/dead1.jpg.tmp', f'{NE_ART_DIR}/dead2.jpg.tmp'])
+           and [nm for nm, _ in tm.listing[NE_ART_DIR]] == ['keep.jpg'],
+           f'ne_cover_trim removes leftover .jpg.tmp files and keeps covers ({unlinked_tmp})')
+
+    # a directory fsync failure still counts as a stored cover (m1_card_write returns 1)
+    mf = api_m([{'rc': 0, 'code': 200, 'body': b'\xff\xd8\xff\xe0' + b'f' * 64, 'ctype': 'image/jpeg'}])
+    pf = mf.alloc(128); uf = 'https://p1.music.126.net/dir-fsync.jpg'
+    mf.fail.add(('fsync', NE_ART_DIR))
+    expect(_s32(mf.call(PSYMS['ne_cover_get'], a0=mf.cstr(uf), a1=0, a2=pf, a3=128, count=2_000_000)) == 0, 'dir-fsync cover queues')
+    mf.call(mf.thread[0], a0=mf.thread[1], count=1 << 30)
+    pthf = mf.read_cstr(pf)
+    expect(pthf in mf.fs, 'a cover whose directory fsync failed is still stored')
+    mf.fail.discard(('fsync', NE_ART_DIR))
+    mf.fs.pop(pthf, None); mf.present.discard(pthf)
+    expect(_s32(mf.call(PSYMS['ne_cover_get'], a0=mf.cstr(uf), a1=0, a2=pf, a3=128, count=2_000_000)) == 0,
+           'the store is not marked failed when only the directory fsync failed')
+
+    # cancel_queued and the kill switch abort an in-flight cover through the transfer callback
+    jg = {'rc': 0, 'code': 200, 'body': b'\xff\xd8\xff\xe0' + b'c' * 64, 'ctype': 'image/jpeg'}
+    ci = api_m([jg]); ui2 = 'https://p1.music.126.net/inflight-cancel-general.jpg'; pi2 = ci.alloc(128)
+    expect(_s32(ci.call(PSYMS['ne_cover_get'], a0=ci.cstr(ui2), a1=0, a2=pi2, a3=128, count=2_000_000)) == 0, 'general cover queues for inflight cancel')
+    fired = {'n': 0}; orig_ci = ci.site
+
+    def cancel_general_site(url, o):
+        if not fired['n']:
+            fired['n'] = 1
+            ci.nested(PSYMS['ne_cover_cancel_queued'])
+        return orig_ci(url, o)
+
+    ci.curl_site = cancel_general_site
+    worker = ci.thread
+    ci.call(worker[0], a0=worker[1], count=1 << 30)
+    expect(fired['n'] == 1 and len(ci.site.reqs) == 1 and ci.read_cstr(pi2) not in ci.fs
+           and any(c[0] == 'curl_perform' and c[2] == 42 for c in ci.calls),
+           'ne_cover_cancel_queued aborts the in-flight transfer callback')
+    expect(_s32(ci.call(PSYMS['ne_cover_get'], a0=ci.cstr(ui2), a1=0, a2=pi2, a3=128, count=2_000_000)) == 0,
+           'a canceled cover does not enter backoff')
+
+    ki = api_m([]); uk = 'https://p1.music.126.net/kill-inflight.jpg'; pk = ki.alloc(128)
+    expect(_s32(ki.call(PSYMS['ne_cover_get'], a0=ki.cstr(uk), a1=0, a2=pk, a3=128, count=2_000_000)) == 0, 'cover queues before the kill switch test')
+
+    def kill_cover_site(url, o):
+        ki.present.add('/mnt/mmc/m1plus-off')
+        return {'rc': 0, 'code': 200, 'body': b'\xff\xd8\xff\xe0' + b'k' * 64, 'ctype': 'image/jpeg'}
+
+    ki.curl_site = kill_cover_site
+    worker = ki.thread
+    ki.call(worker[0], a0=worker[1], count=1 << 30)
+    expect(any(c[0] == 'curl_perform' and c[1] == uk + '?param=250y250' and c[2] == 42 for c in ki.calls)
+           and ki.read_cstr(pk) not in ki.fs,
+           'the kill switch aborts an in-flight cover via the transfer callback')
+    ki.present.discard('/mnt/mmc/m1plus-off')
+    expect(_s32(ki.call(PSYMS['ne_cover_get'], a0=ki.cstr(uk), a1=0, a2=pk, a3=128, count=2_000_000)) == 0,
+           'after the kill switch is removed the canceled cover requests again')
 
 
 def queue_tests(ctx):
@@ -4718,13 +5075,13 @@ def review_fix_tests(ctx):
            and m.call(PSYMS['ne_auth_gen'], count=100000) == g0,
            f'a failed import save keeps the source file and old session ({r})')
 
-    # 6. the logged account view surfaces guard failures
+    # 6. the logged account view surfaces guard failures while keeping the account controls
     m = login_m([], jar=JAR); m.wifi = -1
     rr, tick = login_open(m)
-    expect(rr == 0 and m.call(PSYMS['nelogin_state'], count=100000) == NL_ERROR and status_now(m) == 'No Wi-Fi'
+    expect(rr == 0 and m.call(PSYMS['nelogin_state'], count=100000) == NL_LOGGED_IN_VIEW and status_now(m) == 'No Wi-Fi'
            and shows(m, 'ne_login_status') and shows(m, 'ne_login_retry') and shows(m, 'ne_login_import')
-           and not shows(m, 'ne_login_nick') and not shows(m, 'ne_login_logout'),
-           f'a guard failure while opening the account view shows the reason ({status_now(m)})')
+           and shows(m, 'ne_login_nick') and shows(m, 'ne_login_vip') and shows(m, 'ne_login_logout'),
+           f'a guard failure while opening the account view keeps the account controls and shows the reason ({status_now(m)})')
 
     # 7. failed covers and non-HTTPS cover URLs are not retried forever
     m = api_m([{'rc': 0, 'code': 500, 'body': b''}])
@@ -4732,8 +5089,8 @@ def review_fix_tests(ctx):
     u = 'https://p1.music.126.net/fail-cover.jpg'
     expect(_s32(m.call(PSYMS['ne_cover_get'], a0=m.cstr(u), a1=0, a2=pth, a3=128, count=2_000_000)) == 0, 'a missing cover queues once')
     m.call(m.thread[0], a0=m.thread[1], count=1 << 30)
-    expect(_s32(m.call(PSYMS['ne_cover_get'], a0=m.cstr(u), a1=0, a2=pth, a3=128, count=2_000_000)) == -2
-           and len(m.site.reqs) == 1, 'a failed cover reports busy (-2) and is not queued again')
+    expect(_s32(m.call(PSYMS['ne_cover_get'], a0=m.cstr(u), a1=0, a2=pth, a3=128, count=2_000_000)) == -3
+           and len(m.site.reqs) == 1, 'a failed cover reports backoff (-3) and is not queued again')
     m = api_m([]); pth = m.alloc(128)
     expect(_s32(m.call(PSYMS['ne_cover_get'], a0=m.cstr('http://p1.music.126.net/a.jpg'), a1=0, a2=pth, a3=128, count=2_000_000)) == -1
            and m.thread is None and not m.site.reqs, 'a non-HTTPS cover URL is refused before queueing')
@@ -4745,8 +5102,8 @@ def review_fix_tests(ctx):
     u = 'https://p1.music.126.net/fail-cached.jpg'
     expect(_s32(m.call(PSYMS['ne_cached_cover_get'], a0=m.cstr(u), a1=pc, a2=128, count=2_000_000)) == 0, 'a missing cached cover queues once')
     m.call(m.thread[0], a0=m.thread[1], count=1 << 30)
-    expect(_s32(m.call(PSYMS['ne_cached_cover_get'], a0=m.cstr(u), a1=pc, a2=128, count=2_000_000)) == -2 and len(m.site.reqs) == 1,
-           'a failed cached cover backs off busy and is not queued again')
+    expect(_s32(m.call(PSYMS['ne_cached_cover_get'], a0=m.cstr(u), a1=pc, a2=128, count=2_000_000)) == -3 and len(m.site.reqs) == 1,
+           'a failed cached cover backs off (-3) and is not queued again')
     expect(_s32(m.call(PSYMS['ne_cover_get'], a0=m.cstr(u), a1=0, a2=pg, a3=128, count=2_000_000)) == 0,
            'a failed cached cover does not suppress the general cover backoff')
     m.call(m.thread[0], a0=m.thread[1], count=1 << 30)
@@ -4757,8 +5114,8 @@ def review_fix_tests(ctx):
     v = 'https://p1.music.126.net/fail-general.jpg'
     expect(_s32(m.call(PSYMS['ne_cover_get'], a0=m.cstr(v), a1=0, a2=pg, a3=128, count=2_000_000)) == 0, 'a missing general cover queues once')
     m.call(m.thread[0], a0=m.thread[1], count=1 << 30)
-    expect(_s32(m.call(PSYMS['ne_cover_get'], a0=m.cstr(v), a1=0, a2=pg, a3=128, count=2_000_000)) == -2 and len(m.site.reqs) == 1,
-           'a failed general cover backs off busy and is not queued again')
+    expect(_s32(m.call(PSYMS['ne_cover_get'], a0=m.cstr(v), a1=0, a2=pg, a3=128, count=2_000_000)) == -3 and len(m.site.reqs) == 1,
+           'a failed general cover backs off (-3) and is not queued again')
     expect(_s32(m.call(PSYMS['ne_cached_cover_get'], a0=m.cstr(v), a1=pc, a2=128, count=2_000_000)) == 0,
            'a failed general cover does not suppress the cached cover backoff')
     m.call(m.thread[0], a0=m.thread[1], count=1 << 30)
@@ -7124,8 +7481,9 @@ def cache_tests(ctx):
     m.listing[NE_AUDIO_DIR] = [('1001.flac', 8), ('999.flac', 8), ('1001.flac.part', 8), ('index', 8)]
     m.u.mem_write(rows_out, bytes(ROWS_SIZE))
     n = s32(m.call(PSYMS['ne_cache_rows'], a0=rows_out, count=5_000_000))
-    expect(n == 0 and f'{NE_AUDIO_DIR}/1001.flac' not in m.fs and orphan not in m.fs and part not in m.fs,
-           'a corrupt index reads empty and removes orphan complete files and .part files')
+    expect(n == 0 and f'{NE_AUDIO_DIR}/1001.flac' in m.fs and orphan in m.fs and part in m.fs
+           and m.fs.get(NE_AUDIO_INDEX) == b'broken index\n',
+           'a corrupt index reads empty and preserves audio files and the original index')
     m.call(PSYMS['ne_rows_free'], a0=rows_out, count=1_000_000)
     # valid index keeps referenced files and removes only orphan files and leftover .part files
     m = _ne_cache_m(); rows_out = m.alloc(ROWS_SIZE)
@@ -7160,8 +7518,8 @@ def cache_tests(ctx):
         mm.listing[NE_AUDIO_DIR] = [('1001.flac', 8), ('index', 8)]
         mm.u.mem_write(out, bytes(ROWS_SIZE))
         n = s32(mm.call(PSYMS['ne_cache_rows'], a0=out, count=5_000_000))
-        expect(n == 0 and path not in mm.fs and mm.fs.get(NE_AUDIO_INDEX, b'').startswith(b'M1NA2 ') and len(mm.fs[NE_AUDIO_INDEX]) < 64,
-               f'{label}: the index reads empty, orphan audio is removed and a valid empty index is written')
+        expect(n == 0 and path in mm.fs and mm.fs.get(NE_AUDIO_INDEX) == raw,
+               f'{label}: the index reads empty and preserves audio and the original index')
         mm.call(PSYMS['ne_rows_free'], a0=out, count=1_000_000)
     # no card: cache reads as empty and neither drops entries in memory nor deletes files
     m = _ne_cache_m(); rows_out = m.alloc(ROWS_SIZE)
@@ -8476,6 +8834,11 @@ def list_cache_ui_tests(ctx):
     expect('Loading…' not in paint_text(mp, offb) and "Can't connect" not in paint_text(mp, offb),
            'offline paged cache shows no footer loading or error')
     mp.clock += 5000; mp.calls = []; page_tick(mp)
+    for _ in range(40):
+        mp.calls = []; page_tick(mp)
+    expect(len(mp.site.reqs) == nreqs and mp.fs[pp1] == praw,
+           'cached offline paging keeps the cache bytes and sends no request')
+    mp.calls = []; mp.clock += 5000; page_tick(mp)
     expect(not any(c[0] == 'get_wifisignal' for c in mp.calls) and len(mp.site.reqs) == nreqs,
            'cached offline paging does not retry every 5 s')
 

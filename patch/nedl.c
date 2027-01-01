@@ -39,6 +39,7 @@ typedef struct {
     volatile unsigned total;
     int full_reserved;
     unsigned long long stream_shrunk;
+    unsigned stream_old, stream_returned;
     char song_id[NE_ID];
     char url[NE_URL_MAX];
     char part[NE_AUDIO_PATH + 32];
@@ -143,16 +144,6 @@ static void dl_struct_bump(void) {
     if (!dl.struct_version) ++dl.struct_version;
 }
 
-static void dl_stream_restore(unsigned long long shrink, unsigned long long kept) {
-    if (shrink <= kept) return;
-    shrink -= kept;
-    ne_stream_budget_add(shrink > STREAMTAP_TOTAL_MAX ? STREAMTAP_TOTAL_MAX : (unsigned)shrink);
-}
-
-static unsigned long long dl_job_kept(const dl_job_t *j, unsigned part_sz) {
-    return part_sz > j->resume ? (unsigned long long)(part_sz - j->resume) : 0;
-}
-
 static int dl_recoverable(int code) { return code == NE_NOWIFI || code == NE_NOCLOCK || code == NE_NOCERT; }
 
 static int dl_bad_media_file(const char *path) {
@@ -183,6 +174,36 @@ static unsigned dl_file_size(const char *path) {
 /* Unlink one of the queue's files only while the card is mounted (never touch the internal flash under /mnt/mmc). */
 static void dl_unlink(const char *path) {
     if (m1_card_mounted()) unlink(path);
+}
+
+static void dl_stream_return(unsigned long long bytes) {
+    if (!bytes) return;
+    if (bytes > STREAMTAP_TOTAL_MAX) bytes = STREAMTAP_TOTAL_MAX;
+    ne_stream_budget_add((unsigned)bytes);
+}
+
+/* Bytes removed from a part are returned at once; finish settles the rest of the job's hold. */
+static void dl_part_truncated(dl_job_t *j, unsigned long long bytes) {
+    if (!j || !bytes) return;
+    dl_stream_return(bytes);
+    j->stream_returned += (unsigned)bytes;
+}
+
+static unsigned dl_part_drop(const char *part) {
+    unsigned sz = dl_file_size(part);
+    dl_unlink(part);
+    if (sz) dl_stream_return(sz);
+    return sz;
+}
+
+/* Keep the stream budget reduction equal to the bytes this download still occupies. */
+static void dl_job_budget_finish(dl_job_t *j, unsigned final_part) {
+    long long have = (long long)j->stream_old + (long long)j->stream_shrunk - (long long)j->stream_returned;
+    long long want = final_part;
+    if (have > want)
+        dl_stream_return((unsigned long long)(have - want));
+    else if (want > 0 && have < want)
+        (void)ne_stream_budget_shrink((unsigned long long)(want - have));
 }
 
 static int dl_find(const char *id) {
@@ -643,7 +664,7 @@ static void *dl_worker(void *arg) {
     long long offset = 0;
     if (j->cancel || j->pause) {
         if (j->cancel) {
-            dl_unlink(j->part);
+            j->stream_returned += dl_part_drop(j->part);
             dl_unlink(j->etag);
             j->got = 0;
             j->resume = 0;
@@ -669,9 +690,13 @@ static void *dl_worker(void *arg) {
         if (j->expected) j->cap = j->expected;
     }
     if (fd >= 0 && j->expected && (unsigned long long)offset > (unsigned long long)j->expected) {
-        if (offset > 0 && !j->full_reserved) ne_cache_reserve_sub((unsigned long long)offset);
+        unsigned long long old_offset = (unsigned long long)offset;
         close(fd);
         fd = open(j->part, O_RDWR | O_CREAT | O_TRUNC, 0644);
+        if (fd >= 0) {
+            if (!j->full_reserved) ne_cache_reserve_sub(old_offset);
+            dl_part_truncated(j, old_offset);
+        }
         dl_unlink(j->etag);
         offset = 0;
         if (j->expected) j->cap = j->expected;
@@ -694,22 +719,24 @@ static void *dl_worker(void *arg) {
     if (offset > 0) {
         if (!dl_resume_load(j->etag, j->song_id, etag) || !dl_etag_ok(etag)) {
             /* Without the identity/ETag record a partial cannot be safely spliced: restart from zero. */
-            if (!j->full_reserved) ne_cache_reserve_sub((unsigned long long)offset);
+            unsigned long long old_offset = (unsigned long long)offset;
             close(fd);
             fd = open(j->part, O_RDWR | O_CREAT | O_TRUNC, 0644);
-            dl_unlink(j->etag);
-            if (j->expected)
-                j->cap = j->expected;
-            else {
-                unsigned long long nc = (unsigned long long)j->cap + (unsigned long long)offset;
-                if (nc > NE_AUDIO_FILE_MAX) nc = NE_AUDIO_FILE_MAX;
-                j->cap = (unsigned)nc;
-            }
-            offset = 0;
             if (fd < 0) {
                 j->rc = NE_DL_ERR_STORAGE;
                 goto done;
             }
+            if (!j->full_reserved) ne_cache_reserve_sub(old_offset);
+            dl_part_truncated(j, old_offset);
+            dl_unlink(j->etag);
+            if (j->expected)
+                j->cap = j->expected;
+            else {
+                unsigned long long nc = (unsigned long long)j->cap + old_offset;
+                if (nc > NE_AUDIO_FILE_MAX) nc = NE_AUDIO_FILE_MAX;
+                j->cap = (unsigned)nc;
+            }
+            offset = 0;
         }
     } else
         dl_unlink(j->etag);
@@ -725,6 +752,7 @@ static void *dl_worker(void *arg) {
     int rc = dl_http(j, s, range);
     int http = s->head.status ? s->head.status : (int)j->http_code;
     if (offset > 0 && !j->cancel && !j->pause && (http == 200 || http == 416 || (http == 206 && !s->headers_ok))) {
+        unsigned long long old_offset = (unsigned long long)offset;
         if (s->file.fd >= 0) close(s->file.fd);
         s->file.fd = -1;
         dl_unlink(j->etag);
@@ -733,11 +761,12 @@ static void *dl_worker(void *arg) {
             j->rc = NE_DL_ERR_STORAGE;
             goto done;
         }
-        if (!j->full_reserved) ne_cache_reserve_sub((unsigned long long)offset);
+        if (!j->full_reserved) ne_cache_reserve_sub(old_offset);
+        dl_part_truncated(j, old_offset);
         if (j->expected)
             j->cap = j->expected;
         else {
-            unsigned long long nc = (unsigned long long)j->cap + (unsigned long long)offset;
+            unsigned long long nc = (unsigned long long)j->cap + old_offset;
             if (nc > NE_AUDIO_FILE_MAX) nc = NE_AUDIO_FILE_MAX;
             j->cap = (unsigned)nc;
         }
@@ -779,7 +808,7 @@ static void *dl_worker(void *arg) {
             s->file.fd = -1;
         }
         if (j->cancel) {
-            dl_unlink(j->part);
+            j->stream_returned += dl_part_drop(j->part);
             dl_unlink(j->etag);
             j->got = 0;
         } else {
@@ -804,7 +833,7 @@ static void *dl_worker(void *arg) {
         if (keep) {
             j->got = dl_file_size(j->part);
         } else {
-            dl_unlink(j->part);
+            j->stream_returned += dl_part_drop(j->part);
             dl_unlink(j->etag);
             j->got = 0;
         }
@@ -870,7 +899,7 @@ static void dl_complete_job(void) {
         char part[NE_AUDIO_PATH + 32], etag[NE_AUDIO_PATH + 40];
         dl_part_path(j->song_id, part, sizeof part);
         dl_etag_path(j->song_id, etag, sizeof etag);
-        dl_unlink(part);
+        j->stream_returned += dl_part_drop(part);
         dl_unlink(etag);
         if (e && e->state != NE_DL_CANCELLING) {
             /* The user cancelled and re-added the same song before the old worker ended: keep its new state. */
@@ -879,7 +908,7 @@ static void dl_complete_job(void) {
         } else if (e)
             dl_remove_entry(idx);
         dl.job = (dl_job_t *)0;
-        dl_stream_restore(j->stream_shrunk, 0);
+        dl_job_budget_finish(j, 0);
         dl_recalc_reserved();
         dl_save();
         dl_bump();
@@ -893,7 +922,7 @@ static void dl_complete_job(void) {
         e->state = NE_DL_PAUSED;
         e->error = 0;
         dl.job = (dl_job_t *)0;
-        dl_stream_restore(j->stream_shrunk, dl_job_kept(j, e->got));
+        dl_job_budget_finish(j, e->got);
         dl_recalc_reserved();
         dl_save();
         dl_bump();
@@ -905,7 +934,7 @@ static void dl_complete_job(void) {
         e->got = dl_file_size(part);
         e->error = 0;
         dl.job = (dl_job_t *)0;
-        dl_stream_restore(j->stream_shrunk, dl_job_kept(j, e->got));
+        dl_job_budget_finish(j, e->got);
         dl_recalc_reserved();
         dl_save();
         dl_bump();
@@ -929,17 +958,17 @@ static void dl_complete_job(void) {
         int adopted = ne_cache_adopt_download(&meta, part);
         dl.job = (dl_job_t *)0;
         if (adopted) {
-            dl_stream_restore(j->stream_shrunk, dl_job_kept(j, part_sz));
+            dl_job_budget_finish(j, part_sz);
             dl_remove_entry(idx);
             dl_recalc_reserved();
             dl_save();
             dl_bump();
         } else if (ne_cache_lookup(e->song_id, (ne_cache_ent_t *)0)) {
-            dl_stream_restore(j->stream_shrunk, 0);
             char etag[NE_AUDIO_PATH + 40];
             dl_etag_path(e->song_id, etag, sizeof etag);
-            dl_unlink(part);
+            j->stream_returned += dl_part_drop(part);
             dl_unlink(etag);
+            dl_job_budget_finish(j, 0);
             dl_remove_entry(idx);
             dl_recalc_reserved();
             dl_save();
@@ -949,14 +978,14 @@ static void dl_complete_job(void) {
             if (bad) {
                 char etag[NE_AUDIO_PATH + 40];
                 dl_etag_path(e->song_id, etag, sizeof etag);
-                dl_unlink(part);
+                j->stream_returned += dl_part_drop(part);
                 dl_unlink(etag);
                 e->got = e->total = 0;
-                dl_stream_restore(j->stream_shrunk, 0);
+                dl_job_budget_finish(j, 0);
                 dl_fail_entry(e, NE_DL_ERR_NOTMEDIA);
             } else {
                 e->got = part_sz;
-                dl_stream_restore(j->stream_shrunk, dl_job_kept(j, part_sz));
+                dl_job_budget_finish(j, part_sz);
                 dl_fail_entry(e, NE_DL_ERR_SPACE);
             }
             dl_recalc_reserved();
@@ -966,8 +995,9 @@ static void dl_complete_job(void) {
         free(j);
         return;
     }
+    unsigned final_part = dl_file_size(part);
     if (e) {
-        e->got = dl_file_size(part);
+        e->got = final_part;
         if (e->state == NE_DL_PAUSED) {
             e->state = NE_DL_PAUSED;
             e->error = 0;
@@ -975,7 +1005,7 @@ static void dl_complete_job(void) {
             dl_fail_entry(e, j->rc ? j->rc : NE_DL_ERR_NET);
     }
     dl.job = (dl_job_t *)0;
-    dl_stream_restore(j->stream_shrunk, dl_job_kept(j, dl_file_size(part)));
+    dl_job_budget_finish(j, e ? final_part : 0);
     dl_recalc_reserved();
     dl_save();
     dl_bump();
@@ -1016,7 +1046,7 @@ static void dl_start_transfer(dl_ent_t *e, const ne_url_t *u) {
     dl_copy(old_type, sizeof old_type, e->type);
     if ((old_size && u->size && old_size != u->size) || (old_type[0] && u->type[0] && !dl_same(old_type, u->type))) {
         /* Quality/type or expected size changed: the old bytes do not belong to this file. */
-        dl_unlink(part);
+        (void)dl_part_drop(part);
         dl_unlink(etag);
     }
     dl_copy(e->type, sizeof e->type, u->type);
@@ -1025,12 +1055,12 @@ static void dl_start_transfer(dl_ent_t *e, const ne_url_t *u) {
     e->total = e->size;
     unsigned got = dl_file_size(part);
     if ((e->size && got > e->size) || got > NE_AUDIO_FILE_MAX) {
-        dl_unlink(part);
+        (void)dl_part_drop(part);
         dl_unlink(etag);
         got = 0;
     }
     if (ne_cache_lookup(e->song_id, (ne_cache_ent_t *)0)) {
-        dl_unlink(part);
+        (void)dl_part_drop(part);
         dl_unlink(etag);
         int idx = dl_find(e->song_id);
         if (idx >= 0) dl_remove_entry(idx);
@@ -1080,6 +1110,7 @@ static void dl_start_transfer(dl_ent_t *e, const ne_url_t *u) {
     j->cap = (unsigned)cap;
     j->got = got;
     j->resume = got;
+    j->stream_old = got;
     j->total = e->size ? e->size : 0;
     j->full_reserved = known ? 1 : 0;
     dl.job = j;
@@ -1097,7 +1128,7 @@ static void dl_start_transfer(dl_ent_t *e, const ne_url_t *u) {
     j->stream_shrunk = shrink;
     unsigned long th = 0;
     if (pthread_create(&th, (const void *)0, dl_worker, j) != 0) {
-        if (shrink) ne_stream_budget_add(shrink > STREAMTAP_TOTAL_MAX ? STREAMTAP_TOTAL_MAX : (unsigned)shrink);
+        if (shrink) dl_stream_return(shrink);
         if (known && !complete && need) ne_cache_reserve_sub(need);
         free(j);
         dl_start_failed(e, NE_DL_ERR_IO);
@@ -1377,8 +1408,7 @@ int ne_dl_cancel(const char *song_id) {
         dl.req_busy = 0;
         dl.req_gen = 0;
     }
-    unsigned psz = dl_file_size(part);
-    dl_unlink(part);
+    unsigned psz = dl_part_drop(part);
     dl_unlink(etag);
     dl_remove_entry(i);
     if (psz) ne_cache_reserve_sub(psz);
@@ -1477,9 +1507,13 @@ void ne_dl_clear(void) {
     }
     for (int i = 0; i < dl.n; ++i) {
         char part[NE_AUDIO_PATH + 32], etag[NE_AUDIO_PATH + 40];
+        int active = dl.job && dl_same(dl.job->song_id, dl.e[i].song_id);
         dl_part_path(dl.e[i].song_id, part, sizeof part);
         dl_etag_path(dl.e[i].song_id, etag, sizeof etag);
-        dl_unlink(part);
+        if (active)
+            dl_unlink(part); /* the worker's cancel completion returns this part's budget */
+        else
+            (void)dl_part_drop(part);
         dl_unlink(etag);
     }
     if (dl.job) {

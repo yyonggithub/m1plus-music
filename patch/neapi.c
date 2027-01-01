@@ -424,6 +424,7 @@ typedef struct {
 
 static int ne_xfer_cb(void *user, long long dltotal, long long dlnow, long long ultotal, long long ulnow) {
     ne_cancel_t *c = (ne_cancel_t *)user;
+    if (home_off()) return 1;
     return c && *(volatile unsigned *)&ne.cancel_seq != c->mark;
 }
 
@@ -519,25 +520,36 @@ static int ne_form_plain(char *out, unsigned cap, const char *text) {
     return 1;
 }
 
+static int ne_id_ok(const char *s, unsigned max);
+
 static int ne_build_c_form(const char (*ids)[NE_ID], int n, char *form, unsigned fcap) {
+    if (!ids || !form || !fcap || n <= 0 || n > NE_BATCH) return 0;
     char json[NE_BATCH * (NE_ID + 12) + 16];
-    json[0] = 0;
-    ne_append(json, sizeof json, "[");
+    unsigned at = 0;
+    if (at + 2 > sizeof json) return 0;
+    json[at++] = '[';
+    json[at] = 0;
     for (int i = 0; i < n; ++i) {
-        if (i) ne_append(json, sizeof json, ",");
-        ne_append(json, sizeof json, "{\"id\":");
-        ne_append(json, sizeof json, ids[i]);
-        ne_append(json, sizeof json, "}");
+        if (!ne_id_ok(ids[i], NE_ID)) return 0;
+        unsigned il = ne_strlen(ids[i]);
+        unsigned need = (i ? 1 : 0) + 7 + il;
+        if (at + need + 2 > sizeof json) return 0;
+        if (i) json[at++] = ',';
+        memcpy(json + at, "{\"id\":", 6), at += 6;
+        memcpy(json + at, ids[i], il), at += il;
+        json[at++] = '}';
+        json[at] = 0;
     }
-    ne_append(json, sizeof json, "]");
+    if (at + 2 > sizeof json) return 0;
+    json[at++] = ']';
+    json[at] = 0;
     char enc[NE_BATCH * (NE_ID + 12) * 3 + 16];
     unsigned m = m1_urlenc(enc, sizeof enc, 0, json);
-    if (!m && json[0]) return 0;
+    if (!m || m >= sizeof enc) return 0;
     enc[m] = 0;
-    form[0] = 0;
-    ne_append(form, fcap, "c=");
-    ne_append(form, fcap, enc);
-    return ne_strlen(form) + 1 <= fcap;
+    if (m + 3 > fcap) return 0;
+    form[0] = 'c', form[1] = '=', memcpy(form + 2, enc, m + 1);
+    return 1;
 }
 
 static int ne_same(const char *a, const char *b) {
@@ -547,13 +559,13 @@ static int ne_same(const char *a, const char *b) {
     return a[i] == b[i];
 }
 
+/* NetEase ids are positive integers without signs, leading zeros or separators (also keeps JSON unescaped). */
 static int ne_id_ok(const char *s, unsigned max) {
-    if (!s || !s[0]) return 0;
+    if (!s || !s[0] || s[0] < '1' || s[0] > '9') return 0;
     for (unsigned i = 0; s[i]; ++i) {
         unsigned char c = (unsigned char)s[i];
         if (i + 1 >= max) return 0;
-        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '-'))
-            return 0;
+        if (c < '0' || c > '9') return 0;
     }
     return 1;
 }
@@ -1077,16 +1089,19 @@ static int ne_run_import(ne_job_t *job, ne_result_t *res) {
     return NE_OK;
 }
 
+static int ne_remove_file(const char *path) {
+    if (access(path, F_OK) != 0) return 1;
+    return unlink(path) == 0;
+}
+
 static int ne_run_logout(ne_job_t *job, ne_result_t *res) {
     (void)res;
-    char *body = (char *)0;
-    unsigned len = 0;
-    int e = ne_fetch(job, "/api/logout", "", (const char *)0, 0, (char *)0, 0, &body, &len);
-    if (body) free(body);
-    (void)e;
+    char jar[NE_COOKIE_MAX];
+    ne_cookie_snapshot(jar, sizeof jar);
     if (!m1_card_mounted()) return NE_ERR;
-    if (access(NE_COOKIE_FILE, F_OK) == 0 && unlink(NE_COOKIE_FILE) != 0) return NE_ERR;
-    if (access(NE_COOKIE_FILE ".tmp", F_OK) == 0 && unlink(NE_COOKIE_FILE ".tmp") != 0) return NE_ERR;
+    /* Remove the temp and import files before the cookie so a failure leaves the session file and view intact. */
+    if (!ne_remove_file(NE_COOKIE_FILE ".tmp") || !ne_remove_file(NE_COOKIE_IMPORT) || !ne_remove_file(NE_COOKIE_FILE))
+        return NE_ERR;
     pthread_mutex_lock(ne_mu);
     ne_init_locked();
     ne_build_base(ne.jar, sizeof ne.jar);
@@ -1095,6 +1110,11 @@ static int ne_run_logout(ne_job_t *job, ne_result_t *res) {
     ne.base_ready = 1;
     pthread_mutex_unlock(ne_mu);
     ne_list_clear();
+    char *body = (char *)0;
+    unsigned len = 0;
+    int e = ne_fetch(job, "/api/logout", "", jar, 0, (char *)0, 0, &body, &len);
+    if (body) free(body);
+    (void)e;
     return NE_OK;
 }
 
@@ -1587,8 +1607,13 @@ int ne_api_import(unsigned gen) {
 }
 
 int ne_api_logout(unsigned gen) {
+    if (home_off()) return NE_ERR;
     ne_job_t j;
     ne_make_job(&j, NE_KIND_LOGOUT, gen);
+    pthread_mutex_lock(ne_mu);
+    ne_clear_jobs_locked();
+    ne.cancel_seq++;
+    pthread_mutex_unlock(ne_mu);
     return ne_enqueue(&j, 0);
 }
 

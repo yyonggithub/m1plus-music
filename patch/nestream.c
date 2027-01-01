@@ -54,7 +54,12 @@ void ne_stream_disable(void) {
 int ne_stream_enable(void) {
     unsigned kb = 0;
     if (ne_cache_mode() != NE_CACHE_BACKGROUND || home_off() || !m1_card_mounted() || rd_running() ||
-        get_wifisignal() <= 0 || ne_api_guard() != NE_OK || ne_cache_index_unreadable()) {
+        get_wifisignal() <= 0 || ne_api_guard() != NE_OK) {
+        ne_stream_disable();
+        return 0;
+    }
+    unsigned long long cache_total = ne_cache_total() + ne_cache_reserved();
+    if (ne_cache_index_unreadable()) {
         ne_stream_disable();
         return 0;
     }
@@ -64,7 +69,6 @@ int ne_stream_enable(void) {
         ne_stream_disable();
         return 0;
     }
-    unsigned long long cache_total = ne_cache_total() + ne_cache_reserved();
     unsigned long long room = cache_total < NE_AUDIO_MAX ? (unsigned long long)NE_AUDIO_MAX - cache_total : 0;
     unsigned long long budget = room < STREAMTAP_TOTAL_MAX ? room : STREAMTAP_TOTAL_MAX;
     unsigned long long free_bytes = (unsigned long long)kb * 1024ull;

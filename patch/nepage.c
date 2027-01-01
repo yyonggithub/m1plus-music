@@ -4425,7 +4425,7 @@ static int np_on_scan(void *ctx, void *e) {
 static int np_on_import(void *ctx, void *e) {
     (void)ctx;
     (void)e;
-    nelogin_open();
+    nelogin_open_import();
     return RET_OK;
 }
 

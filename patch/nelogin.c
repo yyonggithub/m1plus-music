@@ -15,6 +15,9 @@
 
 #define NL_TICK_MS 250
 #define NL_POLL_MS 2000
+#define NL_POLL_RETRY_MS 4000
+#define NL_POLL_RETRY_MAX_MS 30000
+#define NL_WAIT_MS 30000
 #define NL_QR_TIMEOUT_MS 180000
 
 static struct {
@@ -23,19 +26,22 @@ static struct {
     unsigned timer, timer_ms, gen;
     int state, waiting_kind;
     const char *status_key;
-    unsigned qr_start, next_poll;
-    int qr_ok, logout_pending;
+    unsigned qr_start, next_poll, wait_start;
+    int qr_ok, logout_pending, logout_failed, status_import, poll_fails;
     unsigned char qr_bits[NEQR_BYTES];
     char unikey[64], nick[96], uid[NE_ID];
     int vip;
 } nl __attribute__((section(".scratch")));
-/* Confirmed logout waiting for an active export to cancel and clean up (persists if the sign-in page closes). */
+/* Confirmed logout state that persists while the sign-in page is closed (waiting for an export or a worker result). */
 static struct {
-    int pending;
-    unsigned gen;
+    int pending, inflight, failed;
+    unsigned gen, inflight_gen;
 } nllog __attribute__((section(".scratch")));
 
 static void nl_logout_step(void);
+static void nl_logout_go(void);
+static void nl_start_import(void);
+static void nl_fetch_account(void);
 
 int nelogin_state(void) { return nl.state; }
 
@@ -58,6 +64,17 @@ static const char *nl_guard_key(int code) {
     return "Could not sign in";
 }
 
+static void nl_set_status(const char *key) {
+    if (!nl.status || !key) return;
+    if (nl.status_import) {
+        char buf[192];
+        snprintf(buf, sizeof buf, "%s\n%s", TR(key), NE_COOKIE_IMPORT);
+        widget_set_text_utf8(nl.status, buf);
+    } else {
+        widget_set_tr_text(nl.status, key);
+    }
+}
+
 static void nl_update(void) {
     if (!nl.win) return;
     int logged = nl.state == NL_LOGGED_IN_VIEW;
@@ -68,9 +85,9 @@ static void nl_update(void) {
     if (logged) {
         int err = nl.status_key != 0;
         nl_show_view(nl.status, err);
-        nl_show_view(nl.nick_w, !err);
-        nl_show_view(nl.vip_w, !err);
-        if (err && nl.status) widget_set_tr_text(nl.status, nl.status_key);
+        nl_show_view(nl.nick_w, 1);
+        nl_show_view(nl.vip_w, 1);
+        if (err && nl.status) nl_set_status(nl.status_key);
         if (nl.nick_w) widget_set_text_utf8(nl.nick_w, nl.nick[0] ? nl.nick : TR("Account"));
         if (nl.vip_w) widget_set_tr_text(nl.vip_w, nl.vip ? "VIP member" : "Standard");
     } else {
@@ -94,20 +111,28 @@ static void nl_update(void) {
             else
                 key = "Could not sign in";
         }
-        if (nl.status) widget_set_tr_text(nl.status, key);
+        if (nl.status) nl_set_status(key);
     }
     int busy = nl.state == NL_KEY_LOADING || nl.state == NL_VERIFYING || nl.logout_pending || nllog.pending;
     nl_show_btn(nl.retry, !busy);
     nl_show_btn(nl.import, !busy);
     nl_show_btn(nl.logout, logged && !busy);
-    if (nl.retry) widget_set_tr_text(nl.retry, logged ? "Scan Again" : "Refresh QR Code");
+    if (nl.retry) {
+        const char *label = "Refresh QR Code";
+        if (logged) label = (nl.status_key && !nl.logout_pending) ? "Retry" : "Scan Again";
+        widget_set_tr_text(nl.retry, label);
+    }
     if (nl.qr_code && nl.qr_ok) widget_invalidate_force(nl.qr_code, (void *)0);
 }
 
 static int nl_fail(int code) {
     nl.waiting_kind = 0;
+    nl.wait_start = 0;
+    nl.poll_fails = 0;
+    nl.logout_failed = 0;
     nl.state = (code == NE_BLOCKED) ? NL_BLOCKED : NL_ERROR;
     nl.status_key = nl_guard_key(code);
+    nl.status_import = (code == NE_BLOCKED);
     nl_update();
     return RET_OK;
 }
@@ -116,8 +141,11 @@ static void nl_verify(void) {
     int r = ne_api_verify(nl.gen);
     if (r == NE_OK) {
         nl.waiting_kind = NE_KIND_VERIFY;
+        nl.wait_start = time_now_ms();
         nl.state = NL_VERIFYING;
         nl.status_key = 0;
+        nl.status_import = 0;
+        nl.logout_failed = 0;
         nl_update();
     } else {
         nl_fail(r);
@@ -128,6 +156,22 @@ static void nl_drop_wait(void) {
     if (nl.waiting_kind == NE_KIND_LOGOUT) return;
     if (nl.waiting_kind && nl.gen) ne_api_drop(nl.waiting_kind, nl.gen);
     nl.waiting_kind = 0;
+    nl.wait_start = 0;
+}
+
+static unsigned nl_poll_wait_ms(void) {
+    unsigned ms = NL_POLL_RETRY_MS;
+    for (int i = 1; i < nl.poll_fails && ms < NL_POLL_RETRY_MAX_MS; ++i) ms *= 2;
+    return ms > NL_POLL_RETRY_MAX_MS ? NL_POLL_RETRY_MAX_MS : ms;
+}
+
+static void nl_poll_defer(void) {
+    nl.poll_fails++;
+    nl.next_poll = time_now_ms() + nl_poll_wait_ms();
+    nl.waiting_kind = 0;
+    nl.wait_start = 0;
+    if (nl.state == NL_SHOW_QR || nl.state == NL_SCANNED) nl.status_key = 0;
+    nl_update();
 }
 
 static void nl_start_key(void) {
@@ -135,6 +179,9 @@ static void nl_start_key(void) {
     nl_drop_wait();
     nl.gen++;
     nl.status_key = 0;
+    nl.status_import = 0;
+    nl.logout_failed = 0;
+    nl.poll_fails = 0;
     nl.qr_ok = 0;
     nl.qr_start = nl.next_poll = 0;
     nl.unikey[0] = 0;
@@ -151,6 +198,7 @@ static void nl_start_key(void) {
         return;
     }
     nl.waiting_kind = NE_KIND_KEY;
+    nl.wait_start = time_now_ms();
     nl_update();
 }
 
@@ -159,16 +207,20 @@ static void nl_start_import(void) {
     nl_drop_wait();
     nl.gen++;
     nl.status_key = 0;
+    nl.status_import = 0;
+    nl.logout_failed = 0;
     nl.state = NL_VERIFYING;
     nl_update();
     int r = ne_api_import(nl.gen);
     if (r != NE_OK) {
-        nl.state = NL_ERROR;
+        nl.state = ne_api_logged_in() ? NL_LOGGED_IN_VIEW : NL_ERROR;
         nl.status_key = r == NE_ERR ? "Import failed" : nl_guard_key(r);
+        nl.status_import = (r == NE_ERR || r == NE_BLOCKED);
         nl_update();
         return;
     }
     nl.waiting_kind = NE_KIND_IMPORT;
+    nl.wait_start = time_now_ms();
 }
 
 static void nl_start_logout(void) {
@@ -176,13 +228,23 @@ static void nl_start_logout(void) {
     nl_drop_wait();
     nl.gen++;
     nl.status_key = 0;
+    nl.status_import = 0;
     int r = ne_api_logout(nl.gen);
     if (r != NE_OK) {
-        nl_fail(r);
+        nl.logout_pending = 0;
+        nl.logout_failed = 1;
+        nllog.failed = 1;
+        nl.state = NL_LOGGED_IN_VIEW;
+        nl.status_key = "Failed";
+        nl.status_import = 0;
+        nl_update();
         return;
     }
     nl.waiting_kind = NE_KIND_LOGOUT;
+    nl.wait_start = time_now_ms();
     nl.logout_pending = 1;
+    nl.logout_failed = 0;
+    nllog.failed = 0;
     nl.status_key = "Loading…";
     nl_update();
 }
@@ -191,10 +253,20 @@ static void nl_logout_go(void) {
     if (ne_playing_ours()) stop_player();
     ne_play_stop();
     ne_dl_clear();
-    if (nl.win)
+    if (nl.win) {
         nl_start_logout();
-    else
-        (void)ne_api_logout(++nllog.gen);
+    } else {
+        ++nllog.gen;
+        nllog.inflight = 0;
+        int r = ne_api_logout(nllog.gen);
+        if (r != NE_OK) {
+            nllog.failed = 1;
+        } else {
+            nllog.failed = 0;
+            nllog.inflight = 1;
+            nllog.inflight_gen = nllog.gen;
+        }
+    }
 }
 
 static void nl_logout_step(void) {
@@ -209,6 +281,17 @@ static int nl_on_retry(void *ctx, void *e) {
     (void)ctx;
     (void)e;
     if (!nl.win) return RET_OK;
+    if (nl.state == NL_LOGGED_IN_VIEW && !nl.logout_pending) {
+        if (nl.logout_failed) {
+            nl.logout_failed = 0;
+            nl_logout_go();
+            return RET_OK;
+        }
+        if (nl.status_key) {
+            nl_fetch_account();
+            return RET_OK;
+        }
+    }
     nl_start_key();
     return RET_OK;
 }
@@ -242,6 +325,7 @@ static int nl_on_logout(void *ctx, void *e) {
 static void nl_handle(ne_result_t *r) {
     if (!nl.win || r->gen != nl.gen || r->kind != nl.waiting_kind) return;
     nl.waiting_kind = 0;
+    nl.wait_start = 0;
     if (r->kind == NE_KIND_KEY) {
         if (r->code != NE_OK) {
             nl_fail(r->code);
@@ -254,6 +338,7 @@ static void nl_handle(ne_result_t *r) {
             return;
         }
         nl.qr_ok = 1;
+        nl.poll_fails = 0;
         unsigned i = 0;
         while (r->unikey[i] && i + 1 < sizeof nl.unikey) nl.unikey[i] = r->unikey[i], ++i;
         nl.unikey[i] = 0;
@@ -271,25 +356,34 @@ static void nl_handle(ne_result_t *r) {
             return;
         }
         if (r->code != NE_OK) {
-            nl_fail(r->code);
+            if (r->code == NE_AUTH || r->login_code == 803) {
+                nl_fail(r->code == NE_AUTH ? NE_AUTH : NE_ERR);
+                return;
+            }
+            nl_poll_defer();
             return;
         }
         if (r->login_code == 803) {
+            nl.poll_fails = 0;
             nl.state = NL_VERIFYING;
             nl.status_key = 0;
+            nl.status_import = 0;
             nl_update();
             nl_verify();
         } else if (r->login_code == 801) {
+            nl.poll_fails = 0;
             nl.state = NL_SHOW_QR;
             nl.status_key = 0;
             nl.next_poll = time_now_ms() + NL_POLL_MS;
             nl_update();
         } else if (r->login_code == 802) {
+            nl.poll_fails = 0;
             nl.state = NL_SCANNED;
             nl.status_key = 0;
             nl.next_poll = time_now_ms() + NL_POLL_MS;
             nl_update();
         } else if (r->login_code == 800) {
+            nl.poll_fails = 0;
             nl.state = NL_EXPIRED;
             nl.status_key = 0;
             nl.qr_ok = 0;
@@ -305,6 +399,8 @@ static void nl_handle(ne_result_t *r) {
         } else if (ne_api_logged_in()) {
             nl.state = NL_LOGGED_IN_VIEW;
             nl.status_key = nl_guard_key(r->code);
+            nl.status_import = (r->code == NE_BLOCKED);
+            nl.logout_failed = 0;
             nl_update();
         } else {
             nl_fail(r->code);
@@ -315,9 +411,11 @@ static void nl_handle(ne_result_t *r) {
         if (r->code == NE_OK) {
             navigator_back();
         } else {
-            nl.waiting_kind = 0;
-            nl.state = r->code == NE_BLOCKED ? NL_BLOCKED : NL_ERROR;
+            int logged = ne_api_logged_in();
+            nl.state = logged ? NL_LOGGED_IN_VIEW : (r->code == NE_BLOCKED ? NL_BLOCKED : NL_ERROR);
             nl.status_key = r->code == NE_BLOCKED ? nl_guard_key(r->code) : "Import failed";
+            nl.status_import = 1;
+            nl.logout_failed = 0;
             nl_update();
         }
         return;
@@ -331,20 +429,31 @@ static void nl_handle(ne_result_t *r) {
             nl.uid[i] = 0;
             nl.vip = r->vip;
             nl.status_key = 0;
+            nl.status_import = 0;
+            nl.logout_failed = 0;
             nl_update();
         } else if (nl.state == NL_LOGGED_IN_VIEW) {
             nl.status_key = nl_guard_key(r->code);
+            nl.status_import = (r->code == NE_BLOCKED);
             nl_update();
         }
         return;
     }
     if (r->kind == NE_KIND_LOGOUT) {
         nl.logout_pending = 0;
+        nllog.inflight = 0;
+        nllog.inflight_gen = 0;
         if (r->code != NE_OK) {
-            nl.status_key = nl_guard_key(r->code);
+            nl.logout_failed = 1;
+            nllog.failed = 1;
+            nl.state = NL_LOGGED_IN_VIEW;
+            nl.status_key = "Failed";
+            nl.status_import = 0;
             nl_update();
             return;
         }
+        nl.logout_failed = 0;
+        nllog.failed = 0;
         nl.nick[0] = 0;
         nl.vip = 0;
         ne_dl_clear();
@@ -389,6 +498,69 @@ static int nl_arm(void) {
     return nl.timer != 0;
 }
 
+static void nl_wait_timeout(unsigned now) {
+    int kind = nl.waiting_kind;
+    if (!kind || !nl.wait_start || now - nl.wait_start < NL_WAIT_MS) return;
+    if (kind == NE_KIND_POLL) {
+        nl_drop_wait();
+        nl_poll_defer();
+        return;
+    }
+    if (kind == NE_KIND_LOGOUT) {
+        ne_api_drop(NE_KIND_LOGOUT, nl.gen);
+        nl.waiting_kind = 0;
+        nl.wait_start = 0;
+        nl.logout_pending = 0;
+        if (ne_api_logged_in()) {
+            nl.state = NL_LOGGED_IN_VIEW;
+            nl.logout_failed = 1;
+            nl.status_key = "Failed";
+            nl.status_import = 0;
+            nl_update();
+        } else {
+            nl.logout_failed = 0;
+            nl.nick[0] = 0;
+            nl.vip = 0;
+            ne_dl_clear();
+            navigator_back();
+        }
+        return;
+    }
+    nl_drop_wait();
+    if (kind == NE_KIND_KEY) {
+        nl.gen++;
+        nl_fail(NE_ERR);
+    } else if (kind == NE_KIND_IMPORT) {
+        nl.gen++;
+        nl.state = ne_api_logged_in() ? NL_LOGGED_IN_VIEW : NL_ERROR;
+        nl.status_key = "Import failed";
+        nl.status_import = 1;
+        nl.logout_failed = 0;
+        nl_update();
+    } else if (kind == NE_KIND_VERIFY) {
+        nl.gen++;
+        if (ne_api_logged_in()) {
+            nl.state = NL_LOGGED_IN_VIEW;
+            nl.status_key = "Could not sign in";
+            nl.status_import = 0;
+            nl.logout_failed = 0;
+            nl_update();
+        } else {
+            nl_fail(NE_ERR);
+        }
+    } else if (kind == NE_KIND_ACCOUNT || kind == NE_KIND_ACCOUNT_LOGIN) {
+        if (nl.state == NL_LOGGED_IN_VIEW) {
+            nl.status_key = "Could not sign in";
+            nl.status_import = 0;
+            nl_update();
+        } else {
+            nl_fail(NE_ERR);
+        }
+    } else {
+        nl_fail(NE_ERR);
+    }
+}
+
 static int nl_tick(const void *timer) {
     (void)timer;
     if (!nl.win) return RET_OK;
@@ -408,6 +580,8 @@ static int nl_tick(const void *timer) {
     }
     if (!nl.win) return RET_OK;
     unsigned now = time_now_ms();
+    if (nl.waiting_kind) nl_wait_timeout(now);
+    if (!nl.win) return RET_OK;
     if ((nl.state == NL_SHOW_QR || nl.state == NL_SCANNED) && nl.qr_start &&
         (unsigned)(now - nl.qr_start) >= NL_QR_TIMEOUT_MS) {
         nl_drop_wait();
@@ -423,9 +597,14 @@ static int nl_tick(const void *timer) {
         int r = ne_api_poll_qr(nl.unikey, nl.gen);
         if (r == NE_OK) {
             nl.waiting_kind = NE_KIND_POLL;
+            nl.wait_start = now;
             nl.next_poll = now + NL_POLL_MS;
-        } else {
+        } else if (r == NE_AUTH || r == NE_BLOCKED) {
             nl_fail(r);
+        } else {
+            nl.poll_fails++;
+            nl.next_poll = now + nl_poll_wait_ms();
+            nl_update();
         }
     }
     return RET_REPEAT;
@@ -455,7 +634,12 @@ static int nl_on_destroy(void *ctx, void *e) {
     if (ctx != nl.win) return RET_OK;
     /* A confirmed logout must still clear the session even if its page is closed while the request
      * runs; other pending requests are safe to cancel with the page. */
-    if (nl.waiting_kind != NE_KIND_LOGOUT) nl_drop_wait();
+    if (nl.waiting_kind == NE_KIND_LOGOUT) {
+        nllog.inflight = 1;
+        nllog.inflight_gen = nl.gen;
+    } else {
+        nl_drop_wait();
+    }
     m1_timer_stop(&nl.timer);
     memset(&nl, 0, sizeof nl);
     return RET_OK;
@@ -464,8 +648,16 @@ static int nl_on_destroy(void *ctx, void *e) {
 static void nl_fetch_account(void) {
     int g = ne_api_guard();
     if (g != NE_OK) {
-        nl.state = NL_ERROR;
-        nl.status_key = nl_guard_key(g);
+        nl.waiting_kind = 0;
+        nl.wait_start = 0;
+        if (nl.state == NL_LOGGED_IN_VIEW) {
+            nl.status_key = nl_guard_key(g);
+            nl.status_import = (g == NE_BLOCKED);
+        } else {
+            nl.state = NL_ERROR;
+            nl.status_key = nl_guard_key(g);
+            nl.status_import = (g == NE_BLOCKED);
+        }
         nl_update();
         return;
     }
@@ -473,16 +665,26 @@ static void nl_fetch_account(void) {
     int r = ne_api_account_login(nl.gen);
     if (r == NE_OK) {
         nl.waiting_kind = NE_KIND_ACCOUNT_LOGIN;
+        nl.wait_start = time_now_ms();
     } else {
-        nl.state = NL_ERROR;
-        nl.status_key = nl_guard_key(r);
+        nl.waiting_kind = 0;
+        nl.wait_start = 0;
+        if (nl.state == NL_LOGGED_IN_VIEW) {
+            nl.status_key = nl_guard_key(r);
+            nl.status_import = (r == NE_BLOCKED);
+        } else {
+            nl.state = NL_ERROR;
+            nl.status_key = nl_guard_key(r);
+            nl.status_import = (r == NE_BLOCKED);
+        }
         nl_update();
     }
 }
 
-int nelogin_open(void) {
+static int nl_open_page(int import) {
     if (nl.win) {
         m1_restack_window("m1plus_nelogin_page");
+        if (import && !nl.logout_pending && !nllog.pending) nl_start_import();
         return 0;
     }
     if (m1_restack_window("m1plus_nelogin_page")) return 0;
@@ -518,15 +720,53 @@ int nelogin_open(void) {
         navigator_back();
         return -1;
     }
+    if (nllog.inflight) {
+        ne_result_t r;
+        if (ne_api_take_match(NE_KIND_LOGOUT, nllog.inflight_gen, &r)) {
+            int code = r.code;
+            ne_result_free(&r);
+            nllog.inflight = 0;
+            nllog.inflight_gen = 0;
+            nllog.failed = code != NE_OK;
+        } else {
+            nl.waiting_kind = NE_KIND_LOGOUT;
+            nl.gen = nllog.inflight_gen;
+            nl.logout_pending = 1;
+            nl.state = NL_LOGGED_IN_VIEW;
+            nl.status_key = "Loading…";
+            nl.wait_start = time_now_ms();
+            nl_update();
+            nllog.inflight = 0;
+            nllog.inflight_gen = 0;
+            return 0;
+        }
+    }
+    if (nllog.failed) {
+        nllog.failed = 0;
+        if (ne_api_logged_in()) {
+            nl.state = NL_LOGGED_IN_VIEW;
+            nl.logout_failed = 1;
+            nl.status_key = "Failed";
+            nl.status_import = 0;
+            nl_update();
+            return 0;
+        }
+    }
     nl_logout_step();
     if (nl.logout_pending) return 0;
     if (nllog.pending) {
         nl_update();
         return 0;
     }
+    if (import) {
+        nl_start_import();
+        return 0;
+    }
     if (ne_api_logged_in()) {
         nl.state = NL_LOGGED_IN_VIEW;
         nl.status_key = 0;
+        nl.status_import = 0;
+        nl.logout_failed = 0;
         nl_update();
         nl_fetch_account();
     } else {
@@ -534,3 +774,7 @@ int nelogin_open(void) {
     }
     return 0;
 }
+
+int nelogin_open(void) { return nl_open_page(0); }
+
+int nelogin_open_import(void) { return nl_open_page(1); }

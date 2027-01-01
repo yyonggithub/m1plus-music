@@ -14,6 +14,7 @@
 
 #define STREAM_READ 0x4a6014u
 #define STREAMTAP_SLOTS 4
+#define STREAMTAP_COMPLETED 16
 #define STREAMTAP_RECHECK_MS 1000
 
 static unsigned long long tap_mutex[8] __attribute__((section(".data")));
@@ -35,6 +36,13 @@ typedef struct {
 } tap_slot;
 
 static tap_slot slots[STREAMTAP_SLOTS] __attribute__((section(".data")));
+
+/* Completed .done files stay reserved in used_total until demo adopts or removes them. */
+typedef struct {
+    unsigned hash, gen, size;
+} tap_done;
+static tap_done completed[STREAMTAP_COMPLETED] __attribute__((section(".data")));
+static int ncompleted __attribute__((section(".data")));
 
 static long long now_ms(void) {
     struct {
@@ -122,18 +130,59 @@ static int url_host_ok(const char *url, const char *host) {
     return 0;
 }
 
+static void used_release_locked(unsigned bytes) {
+    if (ctl.used_total >= bytes)
+        ctl.used_total -= bytes;
+    else
+        ctl.used_total = 0;
+}
+
+static void completed_clear_locked(void) {
+    ncompleted = 0;
+    memset(completed, 0, sizeof completed);
+}
+
+static void completed_reconcile_locked(void) {
+    int i = 0;
+    while (i < ncompleted) {
+        char path[128];
+        void *f = 0;
+        if (completed[i].gen == ctl.gen && st_stream_path(path, sizeof path, completed[i].hash, completed[i].gen, 1)) {
+            f = fopen(path, "rb");
+            if (f) fclose(f);
+        }
+        if (f) {
+            ++i;
+            continue;
+        }
+        used_release_locked(completed[i].size);
+        {
+            int k;
+            for (k = i; k + 1 < ncompleted; ++k) completed[k] = completed[k + 1];
+        }
+        --ncompleted;
+        memset(&completed[ncompleted], 0, sizeof completed[0]);
+    }
+}
+
+static void completed_add_locked(unsigned hash, unsigned gen, unsigned size) {
+    int i;
+    for (i = 0; i < ncompleted; ++i)
+        if (completed[i].hash == hash && completed[i].gen == gen) return;
+    if (ncompleted >= STREAMTAP_COMPLETED) return;
+    completed[ncompleted].hash = hash;
+    completed[ncompleted].gen = gen;
+    completed[ncompleted].size = size;
+    ++ncompleted;
+}
+
 static void slot_drop_locked(tap_slot *slot, int unlink_part, int free_bytes) {
     char path[128];
     void *f = slot->file;
     slot->file = 0;
     if (f) fclose(f);
     if (unlink_part && slot->active && st_stream_path(path, sizeof path, slot->hash, slot->gen, 0)) unlink(path);
-    if (free_bytes && slot->active) {
-        if (ctl.used_total >= slot->expected)
-            ctl.used_total -= slot->expected;
-        else
-            ctl.used_total = 0;
-    }
+    if (free_bytes && slot->active) used_release_locked(slot->expected);
     memset(slot, 0, sizeof *slot);
 }
 
@@ -144,6 +193,7 @@ static void ctl_invalid_locked(void) {
     for (i = 0; i < STREAMTAP_SLOTS; ++i)
         if (slots[i].active) slot_abort_locked(&slots[i]);
     ctl.used_total = 0;
+    completed_clear_locked();
     ctl.valid = 0;
     ctl.gen = 0;
     ctl.max_file = 0;
@@ -208,6 +258,7 @@ static void ctl_load_locked(int force) {
     for (i = 0; i < STREAMTAP_SLOTS; ++i)
         if (slots[i].active) slot_abort_locked(&slots[i]);
     ctl.used_total = 0;
+    completed_clear_locked();
     ctl.valid = 1;
     ctl.gen = c.gen;
     ctl.max_file = c.max_file;
@@ -240,10 +291,13 @@ static void slot_finish_locked(tap_slot *slot, void *s) {
     char part[128], done[128];
     streamtap_done_t d;
     void *f, *df;
-    unsigned written;
+    unsigned written, hash, gen, size;
     int fail = 0;
     (void)s;
     if (!slot || !slot->active) return;
+    hash = slot->hash;
+    gen = slot->gen;
+    size = slot->expected;
     if (!st_stream_path(part, sizeof part, slot->hash, slot->gen, 0) ||
         !st_stream_path(done, sizeof done, slot->hash, slot->gen, 1)) {
         slot_abort_locked(slot);
@@ -273,6 +327,7 @@ static void slot_finish_locked(tap_slot *slot, void *s) {
         slot_drop_locked(slot, 1, 1);
     } else {
         slot_drop_locked(slot, 0, 0);
+        completed_add_locked(hash, gen, size);
     }
 }
 
@@ -290,6 +345,7 @@ static void tee(void *s, const char *buf, int ret, unsigned long long pos0) {
     slot = find_slot_locked(s);
     ctl_load_locked(slot ? 0 : (pos0 == 0));
     slot = find_slot_locked(s);
+    if (pos0 == 0) completed_reconcile_locked();
     if (slot) {
         if (pos0 == 0) {
             url = stream_url(s);
@@ -304,10 +360,7 @@ static void tee(void *s, const char *buf, int ret, unsigned long long pos0) {
                 void *oldf = slot->file;
                 slot->file = 0;
                 if (oldf) fclose(oldf);
-                if (ctl.used_total >= slot->expected)
-                    ctl.used_total -= slot->expected;
-                else
-                    ctl.used_total = 0;
+                used_release_locked(slot->expected);
                 slot->expected = 0;
                 if (!st_stream_path(path, sizeof path, slot->hash, slot->gen, 0)) {
                     slot_abort_locked(slot);
@@ -433,6 +486,7 @@ static void tap_eof(void *s, int ret) {
         tap_unlock();
         return;
     }
+    completed_reconcile_locked();
     if (ret == 0 && stream_eof(s) && slot->expected > 0)
         slot_finish_locked(slot, s);
     else if (ret < 0 || (ret == 0 && stream_eof(s)))

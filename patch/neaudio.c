@@ -371,13 +371,11 @@ static void cache_load(void) {
     if (!ce_map) ce_map = (int *)calloc(NE_CACHE_MAP, sizeof *ce_map);
     cn = 0;
     next_seq = 1;
-    cloaded = 1;
-    cs.load_failed = 0;
-    cs.load_retry_at = 0;
-    int dirty = 0;
+    int dirty = 0, parse_bad = 0;
     if (buf) {
-        dirty = n == 0 || n >= NE_AUDIO_INDEX_MAX;
-        if (!dirty) {
+        if (n == 0 || n >= NE_AUDIO_INDEX_MAX) {
+            parse_bad = 1;
+        } else {
             char *p = buf, *end = buf + n;
             char *nl = p;
             while (nl < end && *nl != '\n') ++nl;
@@ -398,9 +396,9 @@ static void cache_load(void) {
                 }
                 if (header_ok && ns > next_seq) next_seq = ns;
             }
-            if (!header_ok)
-                dirty = 1;
-            else {
+            if (!header_ok) {
+                parse_bad = 1;
+            } else {
                 int bad = 0;
                 p = nl + 1;
                 while (p < end) {
@@ -420,11 +418,30 @@ static void cache_load(void) {
                     }
                     p = nl < end ? nl + 1 : end;
                 }
-                dirty = bad || v1;
+                if (bad)
+                    parse_bad = 1;
+                else
+                    dirty = v1;
             }
         }
     }
+    if (parse_bad) {
+        /* A damaged index is not a reason to delete audio or overwrite the only copy: treat it like an
+         * unreadable index (which also stops stream adoption/enable) and retry after the backoff. */
+        free(ce);
+        ce = (ne_cache_ent_t *)0;
+        if (ce_map) memset(ce_map, 0, NE_CACHE_MAP * sizeof *ce_map);
+        cn = 0;
+        next_seq = 1;
+        cs.load_failed = 1;
+        cs.load_retry_at = now + 5000;
+        if (buf) free(buf);
+        return;
+    }
     if (buf) free(buf);
+    cloaded = 1;
+    cs.load_failed = 0;
+    cs.load_retry_at = 0;
     cache_cleanup_orphans();
     cache_prune_covers();
     if (dirty) cache_save();
@@ -981,7 +998,7 @@ int ne_cache_adopt_stream(const ne_cache_ent_t *meta, const char *url, const str
         (meta->size && meta->size != done->size))
         goto fail;
     if (ne_cache_lookup(meta->song_id, (ne_cache_ent_t *)0)) goto fail;
-    if (ne_cache_index_unreadable()) return 0;
+    if (ne_cache_index_unreadable()) goto fail;
     if (!cache_media_head_ok(part_path)) goto fail;
     int pfd = open(part_path, O_RDONLY, 0);
     long actual = pfd >= 0 ? lseek(pfd, 0, 2) : -1;

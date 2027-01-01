@@ -20,6 +20,7 @@
 #define XE_COVER_WAIT_MAX 600u
 #define XE_CHUNK 65536u
 #define XE_ENOSPC 28
+#define XE_EDQUOT 1133
 #define XE_EEXIST 17
 
 static int xe_space(unsigned char c) {
@@ -198,6 +199,9 @@ int ne_export_paths(const char *root, const char *artist, const char *album, con
     char ar[NE_EXPORT_NAME], al[NE_EXPORT_NAME], ti[NE_EXPORT_NAME];
     const char *ext = xe_type(type);
     unsigned rl, alen, all, tlen;
+    if (audio && cap) audio[0] = 0;
+    if (lrc && cap) lrc[0] = 0;
+    if (cover && cap) cover[0] = 0;
     if (!audio || !lrc || !cover || !cap || !ext || !xe_root_ok(root, &rl)) return 0;
     ne_export_component(artist, ar, sizeof ar);
     ne_export_component(album, al, sizeof al);
@@ -851,7 +855,10 @@ static int xe_timer_cb(const void *unused) {
 
 /* -------------------------------------------------------------------------------------------------------------------------------------------- worker */
 
-static int xe_errno_code(void) { return *__errno_location() == XE_ENOSPC ? NE_XE_CARD : NE_XE_IO; }
+static int xe_errno_code(void) {
+    int e = *__errno_location();
+    return e == XE_ENOSPC || e == XE_EDQUOT ? NE_XE_CARD : NE_XE_IO;
+}
 
 static int xe_mkdirs(const char *file) {
     char dir[NE_EXPORT_PATH];
@@ -882,7 +889,7 @@ static int xe_reserve(const char *dst) {
     int fd = open(dst, O_WRONLY | O_CREAT | O_EXCL, 0644);
     if (fd < 0) {
         int e = *__errno_location();
-        return e == XE_EEXIST ? NE_XE_EXISTS : e == XE_ENOSPC ? NE_XE_CARD : NE_XE_IO;
+        return e == XE_EEXIST ? NE_XE_EXISTS : e == XE_ENOSPC || e == XE_EDQUOT ? NE_XE_CARD : NE_XE_IO;
     }
     if (close(fd) != 0) {
         int rc = xe_errno_code();

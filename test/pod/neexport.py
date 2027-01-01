@@ -913,6 +913,9 @@ def path_tests(ctx):
            and paths('/mnt/mmc/../x', 'A', 'B', 'C', 'mp3')[0] == 0, 'a root with a .. component is refused')
     expect(paths('/mnt/mmc', 'A', 'B', 'C', 'ogg')[0] == 0
            and paths('/mnt/mmc', 'A', 'B', 'C', '')[0] == 0, 'an unknown audio type is refused')
+    r_bad, out_bad = paths('/mnt/mmc', 'A', 'B', 'C', 'ogg')
+    expect(r_bad == 0 and all(x == b'' for x in out_bad),
+           f'a refused path request clears every output buffer ({out_bad})')
     expect(paths('/mnt/mmc', 'A', 'B', 'C', 'mp3', cap=16)[0] == 0,
            'outputs that do not fit cap are refused')
     expect(paths('/mnt/mmc/' + 'a' * 510, 'A', 'B', 'C', 'mp3')[0] == 0,
@@ -2581,4 +2584,176 @@ def ui_flow_tests(ctx):
            f'once cleanup finishes the deferred auth reset clears the session list and resets NetEase ({finish_calls})')
 
 
-SECTIONS = [tag_tests, protect_tests, api_export_tests, move_picker_tests, path_tests, flow_tests, cached_select_tests, ui_flow_tests]
+
+def storage_tests(ctx):
+    """Storage safety: corrupt cache index preservation and recovery, stream tap guard ordering,
+    adoption cleanup on an unreadable index, download part budget returns and card-full mapping."""
+    expect = ctx.expect
+    NE = sibling('netease')
+
+    # corrupt indexes must not orphan-clean audio, overwrite the original index, or let the stream tap enable; retry recovers once repaired
+    valid_line = b'1\t1\t4\t1000\t1001\tKept\tArtist\tAlbum\thttps://p1.music.126.net/a\tlossless\tflac\t0\n'
+    corrupt_cases = [
+        ('bad header', b'M1NA9 1\n' + valid_line),
+        ('bad line', b'M1NA2 1\n' + valid_line + b'1\t1\t4\t0\t1002\tBroken\n'),
+        ('oversized', b'M1NA2 1\n' + valid_line + b'x' * ((2 << 20) + 16)),
+        ('zero size entry', b'M1NA2 1\n' + valid_line + b'1\t1\t0\t0\t1002\tZero\tA\tB\thttps://a\tlossless\tflac\t0\n'),
+    ]
+    for label, raw in corrupt_cases:
+        m = NE._stream_m()
+        p1 = NE._cache_file(m, '1001', 'flac', b'fLaC')
+        p2 = NE._cache_file(m, '1002', 'mp3', b'ID3')
+        p3 = NE._cache_file(m, '999', 'flac', b'orph')
+        part = f'{NE.NE_AUDIO_DIR}/1001.flac.part'
+        m.fs[part] = b'partial'; m.present.add(part)
+        m.listing[NE.NE_AUDIO_DIR] = [('1001.flac', 8), ('1002.mp3', 8), ('999.flac', 8),
+                                      ('1001.flac.part', 8), ('index', 8)]
+        m.fs[NE.NE_AUDIO_INDEX] = raw; m.present.add(NE.NE_AUDIO_INDEX)
+        r_enable = s32(m.call(PSYMS['ne_stream_enable'], count=5_000_000))
+        expect(r_enable == 0 and NE.NE_STREAM_CTL not in m.fs,
+               f'{label}: stream tap enable is refused for a corrupt cache index')
+        rows = m.alloc(NE.ROWS_SIZE); m.u.mem_write(rows, bytes(NE.ROWS_SIZE))
+        n = s32(m.call(PSYMS['ne_cache_rows'], a0=rows, count=5_000_000))
+        expect(n == 0 and p1 in m.fs and p2 in m.fs and p3 in m.fs and part in m.fs
+               and m.fs.get(NE.NE_AUDIO_INDEX) == raw
+               and s32(m.call(PSYMS['ne_cache_index_unreadable'], count=1_000_000)) == 1,
+               f'{label}: corrupt index preserves every audio file and the original index bytes ({n})')
+        NE._cache_index(m, [{'id': '1001', 'title': 'Recovered', 'size': 4, 'last': 1, 'saved': 1}], next_seq=2)
+        m.clock += 6000
+        m.u.mem_write(rows, bytes(NE.ROWS_SIZE))
+        n = s32(m.call(PSYMS['ne_cache_rows'], a0=rows, count=5_000_000))
+        expect(n == 1, f'{label}: the retry path recovers once the index is valid ({n})')
+        m.call(PSYMS['ne_rows_free'], a0=rows, count=1_000_000)
+
+    # an unreadable index during stream adoption still cleans the part and done marker
+    m = NE._stream_m()
+    url = 'https://m7.music.126.net/stream/82001.flac'
+    data = b'fLaC' + bytes(range(60))
+    part, done_path = NE._stream_paths(url, 7)
+    NE._stream_put(m, part, data); NE._stream_put(m, done_path, b'done')
+    raw = b'broken index\n'
+    m.fs[NE.NE_AUDIO_INDEX] = raw; m.present.add(NE.NE_AUDIO_INDEX)
+    done = NE._stream_done(m, url, 7, len(data))
+    meta = NE._cache_ent(m, '82001', 'Unreadable', 'Artist', 'Album', '', 'lossless', 'flac', len(data), 1000)
+    expect(NE._adopt_stream(m, meta, url, done, part, done_path) == 0
+           and part not in m.fs and done_path not in m.fs and m.fs.get(NE.NE_AUDIO_INDEX) == raw
+           and f'{NE.NE_AUDIO_DIR}/82001.flac' not in m.fs,
+           'adoption with an unreadable cache index removes part and done without touching the index')
+
+    def dl_machine(st):
+        m = NE._stream_m()
+        m.free_mb = 1024
+        m.site = NE.ApiSite(m, [NE._dl_site(m, st)])
+        m.curl_site = m.site
+        return m
+
+    def enable_tap(m):
+        expect(s32(m.call(PSYMS['ne_stream_enable'], count=5_000_000)) == 1, 'test setup enables the stream tap')
+        return NE._stream_ctl(m)[3]
+
+    def dl_start(m, sid, now=1000):
+        rows = NE._rows_buf(m, NE._specs([sid], art='https://p1.music.126.net/dl'))
+        expect(s32(m.call(PSYMS['ne_dl_add'], a0=rows, a1=1, count=10_000_000)) == 1,
+               f'download {sid} queues')
+        m.call(PSYMS['ne_dl_step'], a0=now, count=80_000_000)
+        m.call(PSYMS['ne_api_step'], count=200_000_000)
+        m.call(PSYMS['ne_dl_step'], a0=now + 1, count=80_000_000)
+        expect(m.thread is not None, f'download {sid} starts its worker')
+
+    def dl_pause_at(m, st, sid, chunk=64, now=1100):
+        sidp = m.cstr(sid)
+        st['xfer'] = lambda u, sent, total: m.nested(PSYMS['ne_dl_pause'], sidp) if sent >= chunk else None
+        NE._dl_worker(m)
+        m.call(PSYMS['ne_dl_step'], a0=now, count=80_000_000)
+        st.pop('xfer', None)
+
+    def ctl_total(m):
+        return NE._stream_ctl(m)[3]
+
+    def reserved(m):
+        return m.call(PSYMS['ne_cache_reserved'], count=1_000_000)
+
+    audio = b'fLaC' + bytes(range(200))  # 204 bytes
+
+    # cancel of a paused part returns its stream budget and cache reservation
+    st = {'audio': audio, 'extra': {'8101': {'size': len(audio)}}, 'chunk': 64}
+    m = dl_machine(st)
+    base = enable_tap(m)
+    dl_start(m, '8101')
+    part = f'{NE.NE_DL_DIR}/8101.part'
+    dl_pause_at(m, st, '8101')
+    expect(s32(m.call(PSYMS['ne_dl_state'], a0=m.cstr('8101'), count=1_000_000)) == NE.NE_DL_PAUSED
+           and m.fs.get(part) == audio[:64] and ctl_total(m) == base - 64 and reserved(m) == 64,
+           f'a paused download keeps 64 part bytes reserved ({ctl_total(m)}/{base}, {reserved(m)})')
+    expect(s32(m.call(PSYMS['ne_dl_cancel'], a0=m.cstr('8101'), count=1_000_000)) == 1
+           and part not in m.fs and ctl_total(m) == base and reserved(m) == 0,
+           f'cancelling a paused download returns its stream budget ({ctl_total(m)}/{base}, {reserved(m)})')
+
+    # a changed expected size unlinks the old part and returns its budget before the new reservation
+    st = {'audio': audio, 'extra': {'8102': {'size': len(audio)}}, 'chunk': 64}
+    m = dl_machine(st)
+    base = enable_tap(m)
+    dl_start(m, '8102')
+    dl_pause_at(m, st, '8102')
+    part = f'{NE.NE_DL_DIR}/8102.part'
+    new_size = len(audio) + 40
+    st['extra']['8102']['size'] = new_size
+    expect(s32(m.call(PSYMS['ne_dl_resume'], a0=m.cstr('8102'), count=1_000_000)) == 1, 'paused download resumes')
+    m.call(PSYMS['ne_dl_step'], a0=1200, count=80_000_000)
+    m.call(PSYMS['ne_api_step'], count=200_000_000)
+    m.call(PSYMS['ne_dl_step'], a0=1201, count=80_000_000)
+    expect(m.call(PSYMS['ne_dl_state'], a0=m.cstr('8102'), count=1_000_000) == NE.NE_DL_ACTIVE
+           and part not in m.fs and ctl_total(m) == base - new_size and reserved(m) == new_size,
+           f'a changed download size returns the old part budget before reserving the new size ({ctl_total(m)}/{base}, {reserved(m)})')
+    expect(s32(m.call(PSYMS['ne_dl_cancel'], a0=m.cstr('8102'), count=1_000_000)) == 1, 'active download cancels')
+    NE._dl_worker(m)
+    m.call(PSYMS['ne_dl_step'], a0=1300, count=80_000_000)
+    expect(ctl_total(m) == base and reserved(m) == 0,
+           f'cancelling an active download returns the new reservation ({ctl_total(m)}/{base}, {reserved(m)})')
+
+    # a server ignoring Range truncates the part; old bytes return budget and only the kept bytes stay held
+    st = {'audio': audio, 'extra': {'8103': {'size': len(audio)}}, 'chunk': 64}
+    m = dl_machine(st)
+    base = enable_tap(m)
+    dl_start(m, '8103')
+    dl_pause_at(m, st, '8103')
+    st['honour'] = False
+    st['partial_fail'] = 20
+    expect(s32(m.call(PSYMS['ne_dl_resume'], a0=m.cstr('8103'), count=1_000_000)) == 1, 'paused download resumes')
+    m.call(PSYMS['ne_dl_step'], a0=1200, count=80_000_000)
+    m.call(PSYMS['ne_api_step'], count=200_000_000)
+    m.call(PSYMS['ne_dl_step'], a0=1201, count=80_000_000)
+    NE._dl_worker(m)
+    m.call(PSYMS['ne_dl_step'], a0=1300, count=80_000_000)
+    part = f'{NE.NE_DL_DIR}/8103.part'
+    expect(s32(m.call(PSYMS['ne_dl_state'], a0=m.cstr('8103'), count=1_000_000)) == NE.NE_DL_FAILED
+           and m.fs.get(part) == audio[:20] and ctl_total(m) == base - 20 and reserved(m) == 20,
+           f'a truncated restart returns the removed bytes and keeps only the new part budget ({ctl_total(m)}/{base}, {reserved(m)})')
+    expect(s32(m.call(PSYMS['ne_dl_cancel'], a0=m.cstr('8103'), count=1_000_000)) == 1
+           and part not in m.fs and ctl_total(m) == base and reserved(m) == 0,
+           f'cancelling the failed truncated download restores the stream budget ({ctl_total(m)}/{base}, {reserved(m)})')
+
+    # a card write failing with ENOSPC or EDQUOT maps to Card is full and keeps the partial bytes
+    for code, label, sid in ((28, 'ENOSPC', '8104'), (1133, 'EDQUOT', '8105')):
+        st = {'audio': audio, 'extra': {sid: {'size': len(audio)}}, 'chunk': 64}
+        m = dl_machine(st)
+        base = enable_tap(m)
+        dl_start(m, sid)
+        part = f'{NE.NE_DL_DIR}/{sid}.part'
+        def inject(u, sent, total, _m=m, _st=st, _part=part, _code=code):
+            if sent >= 64 and not _st.get('injected'):
+                _st['injected'] = True
+                _m.fail.add(('write', _part))
+                _m.set_errno(_code)
+        st['xfer'] = inject
+        NE._dl_worker(m)
+        m.call(PSYMS['ne_dl_step'], a0=1100, count=80_000_000)
+        expect(s32(m.call(PSYMS['ne_dl_state'], a0=m.cstr(sid), count=1_000_000)) == NE.NE_DL_FAILED
+               and s32(m.call(PSYMS['ne_dl_error'], a0=m.cstr(sid), count=1_000_000)) == 100
+               and m.fs.get(part) == audio[:64] and ctl_total(m) == base - 64,
+               f'{label} on a card write maps to Card is full and keeps the partial bytes')
+        expect(s32(m.call(PSYMS['ne_dl_cancel'], a0=m.cstr(sid), count=1_000_000)) == 1
+               and part not in m.fs and ctl_total(m) == base and reserved(m) == 0,
+               f'{label}: cancelling the failed download returns its part budget')
+
+SECTIONS = [tag_tests, protect_tests, api_export_tests, move_picker_tests, path_tests, flow_tests, cached_select_tests, ui_flow_tests, storage_tests]

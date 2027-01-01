@@ -8,11 +8,12 @@
 
 /* FNV-1a 32-bit of the original URL. */
 unsigned ne_cover_hash(const char *url);
-/* 1 cached, 0 queued or downloading, -2 temporary busy/backoff, -1 no URL/card/invalid URL. The file is NE_ART_DIR/<hash8>-250.jpg or -500.jpg. */
+/* 1 cached, 0 queued or downloading, -2 temporary busy (queue full), -3 failure backoff cooldown,
+ * -1 no URL/card/invalid URL/guard refusal. The file is NE_ART_DIR/<hash8>-250.jpg or -500.jpg. */
 int ne_cover_get(const char *url, int big, char *path, unsigned cap);
-/* Remove the oldest half of the cache when the folder is over 32 MiB. */
+/* Remove the oldest half of the cache when the folder is over 32 MiB, and leftover .jpg.tmp files. */
 void ne_cover_trim(void);
-/* Drop queued general covers not started yet (cached covers stay); the in-flight fetch is left to finish. */
+/* Drop queued general covers not started yet (cached covers stay) and abort an in-flight general fetch. */
 void ne_cover_cancel_queued(void);
 /* Cached song covers: same return values as ne_cover_get, one 500 px file NE_CACHE_ART_DIR/<hash8>.jpg, no 32 MiB trim. */
 int ne_cached_cover_get(const char *url, char *path, unsigned cap);
