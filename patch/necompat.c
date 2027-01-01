@@ -1,4 +1,4 @@
-/* AWTK compatibility helpers for the NetEase, row-sheet, view-sort and folder-picker windows (patch/nepage.c, nelogin.c,
+/* AWTK compatibility helpers for the NetEase, row-sheet, view-sort and folder-picker windows (patch/lvne.c, nelogin.c,
  * lupick.c, nerowmenu.c, viewsort.c, lift.c): the shared grid/azlist/selmode helpers these AWTK pages need. */
 #include "offsets.inc"
 #include "stock.h"

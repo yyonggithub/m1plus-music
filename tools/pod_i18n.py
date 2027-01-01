@@ -1586,6 +1586,8 @@ TEXT = dict([
        'Nueva lista', 'Nuova playlist', 'เพลย์ลิสต์ใหม่', 'Nowa lista odtwarzania', 'Новый плейлист', 'Новий плейлист'),
     _t('Import', '导入', '匯入', 'インポート', '가져오기', 'Importer', 'Importieren',
        'Importar', 'Importa', 'นำเข้า', 'Importuj', 'Импорт', 'Імпорт'),
+    _t('Scan', '扫码', '掃碼', 'スキャン', '스캔', 'Scanner', 'Scannen',
+       'Escanear', 'Scansiona', 'สแกน', 'Skanuj', 'Сканировать', 'Сканувати'),
     _t('Export', '导出', '匯出', 'エクスポート', '내보내기', 'Exporter', 'Exportieren',
        'Exportar', 'Esporta', 'ส่งออก', 'Eksportuj', 'Экспорт', 'Експорт'),
     _t('Grid', '网格', '網格', 'グリッド', '격자', 'Grille', 'Raster',
@@ -2541,8 +2543,6 @@ TEXT.update([
        'TARJETA DE MÚSICA', 'SCHEDA MUSICA', 'การ์ดเพลง', 'KARTA MUZYCZNA', 'КАРТА С МУЗЫКОЙ', 'КАРТКА З МУЗИКОЮ'),
     _t('Move Here', '移到这里', '移到此處', 'ここに移動', '여기로 이동', 'Déplacer ici', 'Hierher verschieben',
        'Mover aquí', 'Sposta qui', 'ย้ายมาที่นี่', 'Przenieś tutaj', 'Переместить сюда', 'Перемістити сюди'),
-    _t('Move to Folder', '移到文件夹', '移至資料夾', 'フォルダに移動', '폴더로 이동', 'Déplacer vers le dossier', 'In Ordner verschieben',
-       'Mover a carpeta', 'Sposta nella cartella', 'ย้ายไปยังโฟลเดอร์', 'Przenieś do folderu', 'Переместить в папку', 'Перемістити до папки'),
     _t('You can choose up to 256 folders.', '最多可选择 256 个文件夹。', '最多可選擇 256 個資料夾。', '選択できるフォルダは 256 個までです。', '폴더는 최대 256개까지 선택할 수 있습니다.',
        'Vous pouvez choisir 256 dossiers au maximum.', 'Es sind höchstens 256 Ordner wählbar.', 'Puedes elegir hasta 256 carpetas.', 'Puoi scegliere fino a 256 cartelle.',
        'เลือกได้สูงสุด 256 โฟลเดอร์', 'Można wybrać do 256 folderów.', 'Можно выбрать не более 256 папок.', 'Можна вибрати не більше 256 папок.'),
@@ -2723,7 +2723,7 @@ TEXT.update([
        'เพลย์ลิสต์ที่บันทึก', 'Zapisane playlisty', 'Сохранённые плейлисты', 'Збережені плейлисти'),
     _t('Play Now', '立即播放', '立即播放', '今すぐ再生', '지금 재생', 'Lire maintenant', 'Jetzt abspielen', 'Reproducir ahora', 'Riproduci ora', 'เล่นเลย', 'Odtwórz teraz',
        'Воспроизвести', 'Відтворити зараз'),
-    # NetEase artist browsing (patch/nepage.c, docs/modules/netease.md "Browsing"): the area/type filter chips and the artist L1 rows
+    # NetEase artist browsing (patch/lvne.c, docs/modules/netease.md "Browsing"): the area/type filter chips and the artist L1 rows
     _t('Chinese', '华语', '華語', '中華', '중화', 'Chinois', 'China', 'Chino', 'Cinese', 'จีน', 'Chiński', 'Китай', 'Китай'),
     _t('Western', '欧美', '歐美', '洋楽', '서양', 'Ouest', 'Westlich', 'Oeste', 'Ovest', 'ตะวันตก', 'Zachodni', 'Запад', 'Захід'),
     _t('Japanese', '日本', '日本', '日本', '일본', 'Japonais', 'Japanisch', 'Japonés', 'Giappone', 'ญี่ปุ่น', 'Japoński', 'Япония', 'Японія'),
@@ -2747,7 +2747,7 @@ TEXT.update([
     _t('Remove', '移除', '移除', '削除', '제거', 'Retirer', 'Entfernen', 'Eliminar', 'Rimuovi', 'นำออก', 'Usuń', 'Удалить', 'Видалити'),
     _t('Clear All', '全部清除', '全部清除', 'すべて消去', '모두 지우기', 'Tout effacer', 'Alle löschen', 'Borrar todo', 'Cancella tutto', 'ล้างทั้งหมด', 'Wyczyść wszystko',
        'Очистить всё', 'Очистити все'),
-    # Cache export / move progress (patch/nepage.c NP_MOVE, patch/neexport.c): the frame title, per-row progress and
+    # Cache export / move progress (patch/lvne.c NP_MOVE, patch/neexport.c): the frame title, per-row progress and
     # error words, and the completion toast with its failure/warning counts (singular count keys by n == 1).
     _t('Exporting...', '导出中...', '匯出中...', '書き出し中...', '내보내는 중...', 'Exportation...', 'Exportieren...',
        'Exportando...', 'Esportazione...', 'กำลังส่งออก...', 'Eksportowanie...', 'Экспорт...', 'Експорт...'),

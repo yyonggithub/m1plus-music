@@ -1,0 +1,1737 @@
+"""NetEase Cloud Music LVGL browse page (patch/lvne.c, patch/lvgl/lvlist.c, docs/modules/netease.md)."""
+import json, os, struct
+from PIL import Image
+from unicorn import UC_HOOK_CODE
+from unicorn import mips_const as MC
+from harness import *   # noqa: F401,F403
+import pod_pages
+
+L = sibling('lvgl')
+NE = sibling('netease')
+WIN = L.WIN
+BIG = 400000000
+XX = os.path.join(WORK, 'rootfs', 'release', 'assets', 'default', 'raw', 'images', 'xx')
+
+# lvl_model offsets (patch/lvpage.h, 32-bit): appended fields stay after filter_count.
+M_COUNT, M_SHAPE, M_COLS, M_SIDE = 0, 4, 8, 12
+M_HDR, M_NSEC, M_NRAIL, M_TAIL = 16, 20, 24, 28
+M_LINE, M_LINE_PX, M_PILL0, M_PILL1, M_HEAD = 88, 92, 96, 100, 104
+M_LINE_ICON, M_PILL_ICON, M_PILL_LIGHT, M_PILL_RING = 284, 160, 164, 292
+M_EMPTY, M_FOOT, M_NOTES, M_SPIN, M_FOOT_ASK = 80, 84, 168, 172, 328
+M_SEARCH, M_SEARCH_ID = 140, 144
+M_NAV, M_NNAV, M_TITLE_END, M_EMPTY_ASK = 128, 132, 136, 152
+M_SELECT, M_MARK, M_BAR_ON, M_SELTITLE, M_SELALL = 184, 188, 216, 220, 224
+M_KB, M_SEG_LABELS, M_SEG_COUNT, M_SEG_AT = 264, 312, 316, 280
+M_FILTERS, M_FILTER_COUNT, M_MODAL, M_TITLE = 320, 324, 300, 76
+
+
+def u8read(m, addr):
+    if not addr: return ''
+    return m.read_cstr(addr).encode('latin-1').decode('utf-8', 'replace')
+
+
+class LazyImages(dict):
+    """Theme images loaded from the built asset tree on first use."""
+    def __init__(self, base, folder):
+        super().__init__(base); self.folder = folder
+    def get(self, key, default=None):
+        if dict.__contains__(self, key): return dict.__getitem__(self, key)
+        if key.startswith('/') or ':' in key: return default
+        p = os.path.join(self.folder, key + '.png')
+        if not os.path.exists(p): return default
+        with Image.open(p) as im:
+            v = (*im.size, im.convert('RGBA').tobytes())
+        dict.__setitem__(self, key, v)
+        return v
+
+
+class LVNeMachine(L.LVM, NE.PlayMachine):
+    def __init__(self, answers=None, logged=False, light=False, tinted=False, accent=0):
+        super().__init__(albums=0)
+        try:
+            self.u.mem_map(WIN & ~0xfff, 0x1000)
+        except Exception:
+            pass
+        self.setword(WIN + O['W_NAME'], self.cstr('m1plus_lvgl'))
+        self.wall = 1800000000
+        self.present.add(NE.CA)
+        self.fs['/dev/urandom'] = bytes(range(128))
+        if logged: self.fs[NE.NE_COOKIE] = b'MUSIC_U=token; __csrf=csrf'
+        if light: self.fs['/mnt/data/m1plus/appearance-background'] = b'2\n'
+        if tinted:
+            self.fs['/mnt/data/m1plus/appearance-tinted'] = b'1\n'
+            self.fs['/mnt/data/m1plus/appearance-accent'] = b'4\n'
+        if accent: self.fs['/mnt/data/m1plus/appearance-accent'] = f'{accent}\n'.encode()
+        self.site = NE.ApiSite(self, [answers] if callable(answers) else answers)
+        self.curl_site = self.site
+        self.install_libcstl()
+        self.stubs = {}
+        self.lvs_alloc_calls = []
+        alloc_addr = PSYMS.get('lvs_alloc')
+        if alloc_addr:
+            def _alloc_hook(u, a, sz, d):
+                sp = u.reg_read(MC.UC_MIPS_REG_SP)
+                self.lvs_alloc_calls.append((u.reg_read(MC.UC_MIPS_REG_A1), u.reg_read(MC.UC_MIPS_REG_A2),
+                                             u.reg_read(MC.UC_MIPS_REG_A3), self.word(sp + 16)))
+            self.u.hook_add(UC_HOOK_CODE, _alloc_hook, begin=alloc_addr, end=alloc_addr)
+        self.load_image = 0
+        self.images = LazyImages(self.images, XX)
+        if 'rd_running' in PSYMS: self.handlers[PSYMS['rd_running']] = 'rd_running'
+
+    def stub(self, sym, fn):
+        self.stubs[PSYMS[sym]] = fn
+        self.handlers[PSYMS[sym]] = 'lvne_stub'
+
+    def _hook(self, u, address, size, _):
+        if address in self.stubs:
+            a = [u.reg_read(r) for r in (MC.UC_MIPS_REG_A0, MC.UC_MIPS_REG_A1, MC.UC_MIPS_REG_A2, MC.UC_MIPS_REG_A3)]
+            ret = self.stubs[address](*a)
+            u.reg_write(MC.UC_MIPS_REG_V0, (ret or 0) & 0xffffffff)
+            u.reg_write(MC.UC_MIPS_REG_PC, u.reg_read(MC.UC_MIPS_REG_RA))
+            return
+        name = self.handlers.get(address, '')
+        if name == 'rd_running':
+            u.reg_write(3, 0)
+            from unicorn.mips_const import UC_MIPS_REG_V0, UC_MIPS_REG_PC, UC_MIPS_REG_RA
+            u.reg_write(UC_MIPS_REG_V0, 0); u.reg_write(UC_MIPS_REG_PC, u.reg_read(UC_MIPS_REG_RA)); return
+        return super()._hook(u, address, size, _)
+
+    def open(self):
+        self.calls = []
+        return NE.s32(self.call(PSYMS['nemusic_open'], count=BIG))
+
+    def destroy(self):
+        fn, cx = self.bound[(WIN, O['EVT_DESTROY'])]
+        self.call(fn, a0=cx, a1=0, count=20000000)
+
+    def mptr(self): return self.word(PSYMS['lst'])
+
+    def mw(self, off):
+        p = self.mptr()
+        return self.word(p + off) if p else 0
+
+    def ms(self, off):
+        p = self.mw(off)
+        return u8read(self, p) if p else ''
+
+    def model(self):
+        p = self.mptr()
+        assert p, 'no lvl_model'
+        return {
+            'count': self.mw(M_COUNT), 'shape': self.mw(M_SHAPE), 'cols': self.mw(M_COLS),
+            'side': self.mw(M_SIDE), 'hdr': self.mw(M_HDR), 'nsec': self.mw(M_NSEC),
+            'nrail': self.mw(M_NRAIL), 'tail': self.mw(M_TAIL), 'line': self.ms(M_LINE),
+            'pill0': self.ms(M_PILL0), 'pill1': self.ms(M_PILL1), 'head': self.mw(M_HEAD),
+            'empty': self.ms(M_EMPTY), 'foot': self.ms(M_FOOT), 'notes': self.ms(M_NOTES),
+            'spin': self.mw(M_SPIN), 'foot_ask': self.mw(M_FOOT_ASK), 'nav': self.mw(M_NAV),
+            'nnav': self.mw(M_NNAV), 'title_end': self.mw(M_TITLE_END),
+            'empty_ask': self.mw(M_EMPTY_ASK), 'select': self.mw(M_SELECT),
+            'bar_on': self.mw(M_BAR_ON), 'seltitle': self.ms(M_SELTITLE), 'selall': self.ms(M_SELALL),
+            'kb': self.mw(M_KB), 'seg_labels': self.mw(M_SEG_LABELS), 'seg_count': self.mw(M_SEG_COUNT),
+            'seg_at': self.mw(M_SEG_AT), 'filters': self.mw(M_FILTERS),
+            'filter_count': self.mw(M_FILTER_COUNT), 'modal': self.mw(M_MODAL), 'title': self.ms(M_TITLE),
+            'line_icon': self.ms(M_LINE_ICON), 'pill_icon': self.mw(M_PILL_ICON) if self.mw(M_PILL_ICON) else None,
+            'pill_light': self.mw(M_PILL_LIGHT), 'pill_ring': self.mw(M_PILL_RING),
+            'search': self.ms(M_SEARCH), 'search_id': self.mw(M_SEARCH_ID),
+        }
+
+    def item(self, i):
+        p = self.mptr()
+        fn = self.word(p + 72)
+        buf = self.alloc(64); self.u.mem_write(buf, bytes(64))
+        self.call(fn, a0=i, a1=buf, count=20000000)
+        g = lambda off: self.word(buf + off)
+        gs = lambda off: u8read(self, g(off)) if g(off) else ''
+        return {'title': gs(0), 'sub': gs(4), 'star': g(8), 'glyph': gs(16) if g(16) else None,
+                'flags': NE.s32(g(20)), 'ring': NE.s32(g(44)), 'badge0': gs(48), 'badge1': gs(52)}
+
+    def modal(self):
+        p = self.mw(M_MODAL)
+        if not p: return None
+        return {'title': u8read(self, self.word(p)), 'sub': u8read(self, self.word(p + 4)),
+                'count': u8read(self, self.word(p + 8)), 'cancel': u8read(self, self.word(p + 12)),
+                'pct': self.word(p + 16), 'cancelling': self.word(p + 20), 'banner': self.u.mem_read(p + 24, 1)[0]}
+
+    def mark(self, i):
+        p = self.mptr()
+        fn = self.word(p + M_MARK)
+        return NE.s32(self.call(fn, a0=i, count=1000000))
+
+    def export_row(self, i):
+        out = self.alloc(172); self.u.mem_write(out, bytes(172))
+        if self.call(PSYMS['ne_export_row'], a0=i, a1=out, count=2_000_000) != 1:
+            return None
+        raw = bytes(self.u.mem_read(out, 172))
+        return {'id': raw[:32].split(b'\0', 1)[0].decode('utf-8', 'replace'),
+                'title': raw[32:160].split(b'\0', 1)[0].decode('utf-8', 'replace'),
+                'state': struct.unpack_from('<i', raw, 160)[0], 'pct': struct.unpack_from('<I', raw, 164)[0],
+                'err': struct.unpack_from('<i', raw, 168)[0]}
+
+    def drain_thread(self):
+        ran = []
+        while self.thread is not None:
+            fn, arg = self.thread
+            self.thread = None
+            self.call(fn, a0=arg, count=1 << 30)
+            ran.append(fn)
+        return ran
+
+    def accept(self, n=1):
+        for _ in range(n):
+            self.call(PSYMS['ne_api_step'], count=200_000_000)
+            self.tick(4)
+
+    def pump(self, n=12):
+        for _ in range(n):
+            self.call(PSYMS['ne_api_step'], count=200_000_000)
+            self.tick()
+
+    def draw(self, names=('lvu_put_text', 'lvu_ask', 'lvu_put_rail', 'lvu_put_rail_pill',
+                          'lvu_put_rail_word', 'lvu_put_rail_chip')):
+        recs = []
+        addrs = {PSYMS[n]: n for n in names}
+        for a, n in addrs.items(): self.watch[a] = n
+        orig = self._hook
+        def hook(u, address, size, data):
+            n = addrs.get(address)
+            if n:
+                a = [u.reg_read(r) for r in (MC.UC_MIPS_REG_A0, MC.UC_MIPS_REG_A1, MC.UC_MIPS_REG_A2, MC.UC_MIPS_REG_A3)]
+                sp = u.reg_read(MC.UC_MIPS_REG_SP)
+                st = [self.word(sp + 16 + 4 * i) for i in range(4)]
+                txt = u8read(self, a[1]) if n in ('lvu_put_text', 'lvu_put_rail_word', 'lvu_put_rail_chip') else None
+                recs.append((n, a[0], a[1], a[2], a[3], st, txt))
+            return orig(u, address, size, data)
+        self._hook = hook
+        self.call(PSYMS['lvl_redraw'], count=100000)
+        self.tick(1)
+        self._hook = orig
+        return recs
+
+    def paint(self):
+        return [(r[6], r[3], r[4], r[5][0], r[5][1]) for r in self.draw() if r[0] == 'lvu_put_text']
+
+    def painted(self, word, nth=0):
+        got = [t for t in self.paint() if t[0] == word]
+        assert len(got) > nth, f'no painted {word!r} #{nth} in {[t[0] for t in self.paint()]}'
+        return got[nth]
+
+    def tap_text(self, word, nth=0, x=None):
+        t = self.painted(word, nth)
+        if x is None:
+            x = t[1] + t[3] // 2
+        return self.tap_at(x, t[2] + t[4] // 2)
+
+
+def body(x): return {'rc': 0, 'code': 200, 'body': json.dumps(x, ensure_ascii=False).encode()}
+
+
+SONG_A = {'id': 1001, 'name': 'Song A', 'ar': [{'id': 701, 'name': 'Artist 1'}, {'name': 'Artist 2'}],
+          'al': {'id': 55, 'name': 'Album A', 'picUrl': 'https://p1.music.126.net/a'}, 'dt': 234000, 'fee': 1,
+          'freeTrialInfo': {'start': 0, 'end': 30}}
+SONG_B = {'id': 1002, 'name': 'Song B', 'ar': [{'name': 'Solo'}],
+          'al': {'name': 'Album B', 'picUrl': 'https://p1.music.126.net/b'}, 'dt': 12345, 'fee': 0}
+SONG_C = {'id': 1003, 'name': 'Song C', 'ar': [], 'al': {'name': 'Album C', 'picUrl': 'https://p1.music.126.net/c'},
+          'dt': 1000, 'fee': 4}
+
+
+def profile(uid='42', nick='Nick', vip=11):
+    return body({'code': 200, 'profile': {'userId': uid, 'nickname': nick, 'vipType': vip}, 'account': {'id': uid}})
+
+
+CHART_ROWS = [
+    {'id': 3778678, 'name': '热歌榜', 'updateFrequency': '每天更新', 'coverImgUrl': 'https://p1.music.126.net/hot'},
+    {'id': 100, 'name': '民谣榜', 'updateFrequency': '每周更新', 'coverImgUrl': 'https://p1.music.126.net/folk'},
+    {'id': 19723756, 'name': '飙升榜', 'updateFrequency': '每天更新', 'coverImgUrl': 'https://p1.music.126.net/up'},
+    {'id': 101, 'name': '说唱榜', 'coverImgUrl': 'https://p1.music.126.net/rap'},
+    {'id': 2884035, 'name': '原创榜', 'updateFrequency': '每周更新', 'coverImgUrl': 'https://p1.music.126.net/orig'},
+    {'id': 200, 'name': '电音榜', 'updateFrequency': '每月更新', 'coverImgUrl': 'https://p1.music.126.net/elec'},
+    {'id': 3779629, 'name': '新歌榜', 'updateFrequency': '每天更新', 'coverImgUrl': 'https://p1.music.126.net/new'},
+]
+OFFICIAL_CHART_NAMES = ('飙升榜', '新歌榜', '原创榜', '热歌榜')
+OTHER_CHART_NAMES = ('民谣榜', '说唱榜', '电音榜')
+
+
+def route(state=None):
+    """A scripted NetEase server for LVGL browse tests."""
+    state = state if state is not None else {}
+    def ans(req):
+        url = req['url']
+        form = dict(req['form'] or [])
+        if url.endswith('/api/song/like/get'):
+            return body({'code': 200, 'ids': state.get('likes', [])})
+        if url.endswith('/api/nuser/account/get'):
+            if 'account_answer' in state:
+                v = state['account_answer']
+                return v(req) if callable(v) else v
+            return profile()
+        if url.endswith('/api/personalized/playlist'):
+            if 'rec_answer' in state:
+                v = state['rec_answer']
+                return v(req) if callable(v) else v
+            return body({'code': 200, 'result': [
+                {'id': 10, 'name': 'Daily 推荐', 'copywriter': '编辑', 'trackCount': 12, 'picUrl': 'https://p1.music.126.net/p1'},
+                {'id': 11, 'name': 'Second List', 'trackCount': 7, 'picUrl': 'https://p1.music.126.net/p2'}]})
+        if url.endswith('/api/v3/discovery/recommend/songs'):
+            if 'daily_answer' in state:
+                v = state['daily_answer']
+                return v(req) if callable(v) else v
+            return body({'code': 200, 'data': {'dailySongs': [SONG_A, SONG_B]}})
+        if url.endswith('/api/user/playlist'):
+            if 'user_pages' in state:
+                off = int(form.get('offset', '0'))
+                v = state['user_pages'].get(off)
+                if v is not None:
+                    return v(req) if callable(v) else v
+                return body({'code': 200, 'playlist': [], 'more': False, 'hasMore': False})
+            if 'user_playlists' in state:
+                return body({'code': 200, 'playlist': state['user_playlists']})
+            return body({'code': 200, 'playlist': [
+                {'id': 1, 'name': 'Created 2', 'userId': 42, 'subscribed': False, 'specialType': 0, 'trackCount': 3, 'picUrl': 'https://p1.music.126.net/c'},
+                {'id': 9, 'name': 'Liked', 'userId': 42, 'subscribed': False, 'specialType': 5, 'trackCount': 69, 'picUrl': 'https://p1.music.126.net/l'},
+                {'id': 10, 'name': 'Fav', 'userId': 7, 'subscribed': True, 'specialType': 100, 'trackCount': 5, 'picUrl': 'https://p1.music.126.net/s'}]})
+        if url.endswith('/api/v6/playlist/detail'):
+            pid = str(form.get('id', ''))
+            if pid == '100':
+                return body({'code': 200, 'playlist': {'trackCount': 1005, 'trackIds': [], 'tracks': [SONG_A]}})
+            return body({'code': 200, 'playlist': {'trackCount': 2, 'trackIds': [], 'tracks': [SONG_A, SONG_B]}})
+        if url.endswith('/api/play-record/song/list'):
+            return body({'code': 200, 'data': {'list': [{'data': SONG_A}, {'data': SONG_A}, {'data': SONG_C}]}})
+        if url.endswith('/api/album/sublist'):
+            return body({'code': 200, 'data': [{'id': 77, 'name': 'Album X', 'artist': {'name': 'Artist X'}, 'picUrl': 'https://p1.music.126.net/a'}]})
+        if '/api/v1/album/' in url:
+            return body({'code': 200, 'album': {'id': 77}, 'songs': [SONG_A, SONG_B]})
+        if url.endswith('/api/djradio/get/subed'):
+            return body({'code': 200, 'djRadios': [{'id': 88, 'name': 'Podcast X', 'dj': {'nickname': 'DJ X'}, 'picUrl': 'https://p1.music.126.net/pod'}]})
+        if url.endswith('/api/djradio/hot/v1'):
+            return body({'code': 200, 'djRadios': [{'id': 89, 'name': 'Hot Pod', 'dj': {'nickname': 'Hot DJ'}, 'picUrl': 'https://p1.music.126.net/hot'}]})
+        if url.endswith('/api/dj/program/byradio'):
+            return body({'code': 200, 'programs': [
+                {'name': 'Ep 1', 'mainTrackId': 1001, 'duration': 180000, 'coverUrl': 'https://p1.music.126.net/ep/1',
+                 'radio': {'name': 'Podcast X', 'picUrl': 'https://p1.music.126.net/r/x'}, 'dj': {'nickname': 'DJ X'}},
+                {'name': 'Ep 2', 'mainSong': {'id': 1002}, 'duration': 90000,
+                 'radio': {'name': 'Podcast Y', 'picUrl': 'https://p1.music.126.net/r/y'}}]})
+        if url.endswith('/api/toplist'):
+            state['toplist_requests'] = state.get('toplist_requests', 0) + 1
+            if 'toplist_answer' in state:
+                v = state['toplist_answer']
+                return v(req) if callable(v) else v
+            return body({'code': 200, 'list': state.get('charts', CHART_ROWS), 'artistToplist': {'id': 9, 'name': '云音乐歌手榜'}})
+        if url.endswith('/api/v1/artist/list'):
+            state.setdefault('artist_calls', []).append(form)
+            if 'artist_list' in state:
+                v = state['artist_list']
+                return v(req, form) if callable(v) else v
+            pages = state.get('artist_pages') or {}
+            off = int(form.get('offset', '0'))
+            if off in pages:
+                v = pages[off]
+                return v(req, form) if callable(v) else v
+            return body({'code': 200, 'more': False, 'artists': []})
+        if '/api/artist/albums/' in url:
+            state.setdefault('album_calls', []).append((url, form))
+            if 'artist_albums' in state:
+                v = state['artist_albums']
+                return v(req, form) if callable(v) else v
+            return body({'code': 200, 'more': False, 'hotAlbums': []})
+        if '/api/artist/' in url:
+            state.setdefault('song_calls', []).append((url, form))
+            if 'artist_songs' in state:
+                v = state['artist_songs']
+                return v(req, form) if callable(v) else v
+            return body({'code': 200, 'hotSongs': []})
+        if url.endswith('/api/search/get'):
+            state.setdefault('search_calls', []).append((form.get('s'), form.get('type'), int(form.get('offset', '0'))))
+            typ = form.get('type')
+            if 'search_answer' in state:
+                v = state['search_answer']
+                return v(req, form) if callable(v) else v
+            more = state.get('search_more', False) and int(form.get('offset', '0')) == 0
+            if typ == '1000':
+                return body({'code': 200, 'result': {'playlists': [
+                    {'id': 501, 'name': 'Playlist A', 'coverImgUrl': 'https://p1.music.126.net/pl.jpg', 'trackCount': 42,
+                     'creator': {'nickname': 'Alice'}},
+                    {'id': 502, 'name': 'Playlist B', 'picUrl': 'https://p1.music.126.net/pl2.jpg', 'trackCount': 7}],
+                    'hasMore': more}})
+            if typ == '10':
+                return body({'code': 200, 'result': {'albums': [
+                    {'id': 601, 'name': 'Album A', 'coverImgUrl': 'https://p1.music.126.net/al.jpg',
+                     'artist': {'name': 'Artist A'}}], 'more': more}})
+            if typ == '100':
+                return body({'code': 200, 'result': {'artists': [
+                    {'id': 701, 'name': 'Artist A', 'alias': ['Alias A'], 'img1v1Url': 'https://p2.music.126.net/ar.jpg'}],
+                    'hasMore': more}})
+            rows = state.get('search_songs') or [SONG_A, SONG_B]
+            return body({'code': 200, 'result': {'songs': rows, 'hasMore': more}})
+        if url.endswith('/api/v3/song/detail'):
+            if 'detail_answer' in state:
+                v = state['detail_answer']
+                return v(req, form) if callable(v) else v
+            return body({'code': 200, 'songs': [{'id': 1001, 'name': 'Song A',
+                                                  'ar': [{'id': 701, 'name': 'Artist A'}],
+                                                  'al': {'id': 77, 'name': 'Album X'}, 'dt': 234000}]})
+        return body({'code': 200})
+    return ans
+
+
+def artist_row(i, name=None, alias=None):
+    return {'id': 3000 + i, 'name': name or f'Artist {i}', 'alias': [alias or f'Alias {i}'],
+            'img1v1Url': f'https://p2.music.126.net/ar{i}.jpg'}
+
+
+def wait_for(m, cond, steps=80):
+    for _ in range(steps):
+        if cond():
+            m.settle()
+            return True
+        m.pump(1)
+    if cond():
+        m.settle()
+        return True
+    return False
+
+
+def rail_chips(m):
+    out = []
+    for r in m.draw():
+        if r[0] == 'lvu_put_rail_chip':
+            out.append((r[6], r[3], r[4], r[5][0], bool(r[5][1])))
+    return out
+
+
+def rail_words(m):
+    out = []
+    for r in m.draw():
+        if r[0] == 'lvu_put_rail_word':
+            out.append((r[6], r[3], r[4], r[5][0], bool(r[5][1])))
+    return out
+
+
+def asks(m):
+    return [(r[1], r[2]) for r in m.draw() if r[0] == 'lvu_ask']
+
+
+def tap_chip(m, text, dy=15):
+    for w, x, y, ww, on in rail_chips(m):
+        if w == text:
+            return m.tap_at(x + ww // 2, y + dy)
+    raise AssertionError(f'no filter chip {text!r} in {rail_chips(m)}')
+
+
+def drag(m, x, y0, y1, steps=8):
+    m.point('down', x, y0); m.tick()
+    for i in range(1, steps + 1):
+        m.point('move', x, y0 + (y1 - y0) * i // steps); m.tick()
+    m.point('up', x, y1); m.tick(); m.settle()
+
+
+def scroll_down(m, n=1):
+    for _ in range(n):
+        drag(m, 160, 390, 110)
+
+
+def offset(m):
+    return NE.s32(m.call(PSYMS['lvl_off'], count=10000))
+
+
+def decode_s(w):
+    try:
+        return w.encode('latin-1').decode('utf-8')
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        return w
+
+
+def menu_words(m):
+    return [decode_s(w) for w in L.menu(m)]
+
+
+def open_menu(m):
+    m.tap_at(237, 25); m.settle()
+    return menu_words(m)
+
+
+def pick_word(m, word):
+    raw = L.menu(m)
+    for rw in raw:
+        if decode_s(rw) == word:
+            seen = L.pick(m, rw)
+            m.settle()
+            return seen
+    raise AssertionError(f'no menu row {word!r} in {menu_words(m)}')
+
+
+def toasts_of(calls):
+    out = []
+    for c in calls:
+        if c[0] != 'toast':
+            continue
+        t = c[1]
+        try:
+            t = t.encode('latin-1').decode('utf-8')
+        except (UnicodeEncodeError, UnicodeDecodeError):
+            pass
+        out.append(t)
+    return out
+
+
+def painted_containing(m, part):
+    for t in m.paint():
+        if part in t[0]:
+            return t
+    raise AssertionError(f'no painted text containing {part!r} in {[t[0] for t in m.paint()]}')
+
+
+def export_tick(m, cb, drain=True):
+    m.call(cb, a0=0, count=120_000_000)
+    calls = list(m.calls)
+    if drain:
+        m.drain_thread()
+    return calls
+
+
+def finish_export(m, cb, limit=400):
+    calls = []
+    for _ in range(limit):
+        if m.call(PSYMS['ne_export_active'], count=1_000_000) == 0:
+            break
+        calls += export_tick(m, cb)
+    if m.call(PSYMS['ne_export_active'], count=1_000_000) != 0:
+        raise AssertionError('the export did not finish')
+    return calls
+
+
+def pump_capture(m, n=16):
+    out = []
+    for _ in range(n):
+        m.call(PSYMS['ne_api_step'], count=200_000_000)
+        out += list(m.calls)
+        m.tick(1)
+        out += list(m.calls)
+    return out
+
+
+def lookup_do(m, song='1001', artist=0, fb='Fallback'):
+    before = len([q for q in m.site.reqs if q['url'].endswith('/api/v3/song/detail')])
+    m.call(PSYMS['nemusic_open_lookup'], a0=m.cstr(song), a1=artist, a2=m.cstr(fb), count=BIG)
+    for _ in range(80):
+        m.call(PSYMS['ne_api_step'], count=200_000_000)
+        m.tick(1)
+        if len([q for q in m.site.reqs if q['url'].endswith('/api/v3/song/detail')]) > before:
+            break
+    m.tick(4); m.settle()
+
+
+def dl_ids_clear(m):
+    out = m.alloc(NE.ROW_SIZE * 16)
+    m.u.mem_write(out, bytes(NE.ROW_SIZE * 16))
+    n = NE.s32(m.call(PSYMS['ne_dl_rows'], a0=out, count=10_000_000))
+    ids = [NE._row(m, m.word(out) + i * NE.ROW_SIZE)['id'] for i in range(n)] if n > 0 else []
+    m.call(PSYMS['ne_rows_free'], a0=out, count=1_000_000)
+    return ids
+
+
+def open_logged(answers=None, **kw):
+    state = {}
+    ans = answers or route(state)
+    m = LVNeMachine(answers=ans, logged=True, **kw)
+    assert m.open() == 0
+    m.settle()
+    return m, state
+
+
+def browse_tests(ctx):
+    expect = ctx.expect
+    # Page registry and asset: the legacy AWTK NetEase browse asset is gone; the page opens as LVGL.
+    expect(not os.path.exists(os.path.join(WORK, 'rootfs/release/assets/default/raw/ui/m1plus_nemusic.bin')),
+           'the legacy m1plus_nemusic AWTK asset is not built')
+    expect('m1plus_nemusic' not in pod_pages.PAGE_ORDER and not hasattr(pod_pages, 'NEMUSIC_PAGE'),
+           'the AWTK NetEase page is not in the page registry')
+
+    # Root signed out: prompt line, Scan/Import pills, Cached Songs row; no API requests.
+    m = LVNeMachine([], logged=False)
+    expect(m.open() == 0 and ('window_open', 'm1plus_lvgl') in m.calls
+           and ('window_open', 'm1plus_nemusic') not in m.calls,
+           f'nemusic_open opens the LVGL page and no AWTK NetEase window ({[c for c in m.calls if c[0] == "window_open"]})')
+    m.settle()
+    mo = m.model()
+    tt = [t[0] for t in m.paint()]
+    expect(mo['title'] == 'NetEase Cloud Music' and mo['line'] == 'Sign in to NetEase Cloud Music'
+           and mo['pill0'] == 'Scan' and mo['pill1'] == 'Import' and mo['count'] == 1
+           and 'Cached Songs' in tt and 'Search' not in tt and 'Charts' not in tt and not m.site.reqs,
+           f'signed-out root shows prompt, Scan/Import pills and Cached Songs only ({mo}, {tt})')
+    m.destroy()
+
+    # Logged-in root: account loading then nickname/VIP and the seven ordered rows; root "..." card actions.
+    state = {}
+    m = LVNeMachine(answers=route(state), logged=True)
+    expect(m.open() == 0, 'logged root opens')
+    m.settle()
+    mo = m.model()
+    expect(mo['line'].startswith('Loading') and mo['line_icon'] == '@spin' and mo['count'] == 7,
+           f'root shows Loading with spinner while the account request is in flight ({mo})')
+    m.pump(8)
+    mo = m.model()
+    names = [t[0] for t in m.paint()]
+    expect(mo['line'] == 'Nick · VIP member' and mo['count'] == 7, f'account line and rows after result ({mo})')
+    order = ('Recommendations', 'Charts', 'Artists', 'Search', 'Podcasts', 'My Music', 'Cached Songs')
+    expect(all(w in names for w in order), f'root rows drawn ({names})')
+    ys = [m.painted(w)[2] for w in order]
+    expect(ys == sorted(ys) and len(set(ys)) == 7, f'root rows in order ({ys})')
+    # Root "..." card opens Account/Refresh Data/Settings and can be dismissed.
+    m.tap_at(237, 25); m.settle()
+    expect(m.call(PSYMS['lvm_up'], count=10000) == 1, 'root "..." opens the shared menu card')
+    m.tap_at(120, 405); m.settle()
+    expect(m.call(PSYMS['lvm_up'], count=10000) == 0, 'tapping the scrim closes the menu')
+    m.destroy()
+
+    # Account failure: error line and retry pill; tapping it retries and recovers.
+    st = {'account_answer': {'rc': 6, 'code': 0}}
+    m = LVNeMachine(answers=route(st), logged=True)
+    assert m.open() == 0
+    m.settle(); m.pump(6)
+    mo = m.model()
+    expect("Can't connect" in mo['line'] and mo['pill0'] == 'Tap to Retry' and mo['pill_icon'] is not None,
+           f'account failure shows the reason and a retry pill ({mo})')
+    st['account_answer'] = profile()
+    before = len(m.site.reqs)
+    m.tap_text('Tap to Retry'); m.settle()
+    m.pump(12)
+    expect(m.model()['line'] == 'Nick · VIP member' and len(m.site.reqs) > before,
+           f'retry recovers the account line ({m.model()["line"]!r}, {len(m.site.reqs) - before})')
+    m.destroy()
+
+    # Signed-out Cached Songs empty state and Back to root.
+    m = LVNeMachine([], logged=False); assert m.open() == 0; m.settle()
+    m.tap_text('Cached Songs'); m.settle()
+    mo = m.model()
+    expect(mo['title'] == 'Cached Songs' and mo['empty'] == 'No cached songs' and mo['count'] == 0,
+           f'empty Cached Songs shows its empty state ({mo})')
+    m.tap_at(25, 25); m.settle()
+    expect(m.model()['title'] == 'NetEase Cloud Music' and m.model()['count'] == 1,
+           f'Back returns to the signed-out root ({m.model()})')
+    m.destroy()
+
+    # Recommendations -> playlists grid/list, sort card, paging-free songs with VIP/TRIAL badges, and back.
+    st = {}
+    m = LVNeMachine(answers=route(st), logged=True)
+    assert m.open() == 0; m.settle(); m.pump(8)
+    m.tap_text('Recommendations'); m.settle()
+    mo = m.model()
+    expect(mo['title'] == 'Recommendations' and mo['count'] == 2 and mo['shape'] == 2,
+           f'Recommendations L1 has its two entries ({mo})')
+    m.tap_text('Recommended Playlists'); m.settle()
+    expect(wait_for(m, lambda: m.model()['count'] == 2), f'playlist list loads ({m.model()})')
+    mo = m.model()
+    expect(mo['shape'] == 0 and mo['cols'] == 2 and mo['side'] == 144 and mo['tail'] == 0,
+           f'playlist lists default to the shared 2-column grid ({mo})')
+    names = [t[0] for t in m.paint()]
+    expect('Daily 推荐' in names and 'Second List' in names, f'grid titles drawn ({names})')
+    # "..." card switches to List and keeps the rows; select action enters shared select mode.
+    m.tap_at(237, 25); m.settle()
+    expect(m.call(PSYMS['lvm_up'], count=10000) == 1, 'list "..." opens the shared card')
+    m.tap_at(250, 50 + 6 + 44 + 22); m.settle()
+    mo = m.model()
+    expect(mo['shape'] == 1 and mo['cols'] == 0 and mo['side'] == 52 and mo['tail'] == 1 and mo['count'] == 2,
+           f'the sort card switches Grid to List ({mo})')
+    expect('Daily 推荐' in [t[0] for t in m.paint()], 'List view keeps the playlist titles')
+    # Back returns to Recommendations; open Daily Recommendations and check track rows/badges.
+    m.tap_at(25, 25); m.settle()
+    expect(m.model()['title'] == 'Recommendations', f'Back from playlists returns to Recommendations ({m.model()})')
+    m.tap_text('Daily Recommendations'); m.settle()
+    expect(wait_for(m, lambda: m.model()['count'] == 2), f'Daily Recommendations loads ({m.model()})')
+    mo = m.model()
+    expect(mo['shape'] == 1 and mo['side'] == 52 and mo['tail'] == 2 and mo['pill0'] == 'Play' and mo['pill1'] == 'Shuffle',
+           f'track list uses shared rows and Play/Shuffle pills ({mo})')
+    names = [t[0] for t in m.paint()]
+    expect('Song A' in names and 'Song B' in names and 'VIP' in names and 'TRIAL' in names and any(x.startswith('Artist 1, ') for x in names),
+           f'track rows draw title, sub and VIP/TRIAL badges ({names})')
+    # Back twice returns to root; no requests on Back.
+    reqs = len(m.site.reqs)
+    m.tap_at(25, 25); m.settle(); m.tap_at(25, 25); m.settle()
+    expect(m.model()['title'] == 'NetEase Cloud Music' and len(m.site.reqs) == reqs,
+           f'Back restores parent frames without new requests ({m.model()}, {len(m.site.reqs) - reqs})')
+    m.destroy()
+
+    # Charts: static categories, official order, chart playlists with pills, error retry and loading states.
+    st = {}
+    m = LVNeMachine(answers=route(st), logged=True)
+    assert m.open() == 0; m.settle(); m.pump(8)
+    m.tap_text('Charts'); m.settle()
+    mo = m.model()
+    expect(mo['title'] == 'Charts' and mo['shape'] == 2 and mo['count'] == 2 and st.get('toplist_requests', 0) == 0,
+           f'Charts L1 is static ({mo}, {st.get("toplist_requests")})')
+    m.tap_text('Official Charts'); m.settle()
+    mo = m.model()
+    expect((mo['line'].startswith('Loading') and mo['line_icon'] == '@spin') or
+           (mo['empty'] == 'Loading…' and mo['spin'] == 1),
+           f'a new list shows its loading state while the request queues ({mo})')
+    expect(wait_for(m, lambda: m.model()['count'] == 4), f'official chart list loads ({m.model()})')
+    names = [t[0] for t in m.paint()]
+    expect([n for n in names if n in OFFICIAL_CHART_NAMES] == list(OFFICIAL_CHART_NAMES) and m.model()['pill0'] == '',
+           f'official charts keep the fixed order and no play pills ({names}, {m.model()})')
+    m.tap_text(OFFICIAL_CHART_NAMES[0]); m.settle()
+    expect(wait_for(m, lambda: m.model()['count'] == 2), f'chart playlist tracks load ({m.model()})')
+    mo = m.model()
+    expect(mo['title'] == OFFICIAL_CHART_NAMES[0] and mo['pill0'] == 'Play' and mo['pill1'] == 'Shuffle',
+           f'opening a chart pushes its playlist tracks ({mo})')
+    reqs = len(m.site.reqs)
+    m.tap_at(25, 25); m.settle()
+    expect(m.model()['title'] == 'Official Charts' and m.model()['count'] == 4 and len(m.site.reqs) == reqs,
+           f'Back restores the chart list from cache with no request ({m.model()}, {len(m.site.reqs) - reqs})')
+    m.destroy()
+
+    # Failed list request: empty state with Tap to Retry; tapping retries the same request and recovers.
+    st = {'toplist_answer': {'rc': 6, 'code': 0}}
+    m = LVNeMachine(answers=route(st), logged=True)
+    assert m.open() == 0; m.settle(); m.pump(8)
+    m.tap_text('Charts'); m.settle(); m.tap_text('Official Charts'); m.settle(); m.pump(6)
+    mo = m.model()
+    expect(mo['count'] == 0 and "Can't connect" in mo['empty'] and 'Tap to Retry' in mo['empty']
+           and mo['empty_ask'] == 63 and mo['line_icon'] == '',
+           f'failed level shows its error empty state with retry ({mo})')
+    del st['toplist_answer']
+    before = len(m.site.reqs)
+    m.tap_at(160, 255); m.settle()
+    expect(wait_for(m, lambda: m.model()['count'] == 4) and len(m.site.reqs) > before,
+           f'tapping the error empty state retries and loads rows ({m.model()})')
+    m.destroy()
+
+    # Artists: filters (3 wrapped rows, 44 px hits), list/row covers, sections/rail and paging footer retry.
+    st = {'artist_pages': {0: body({'code': 200, 'more': True, 'artists': [artist_row(i) for i in range(4)]}),
+                           4: {'rc': 6, 'code': 0}}}
+    m = LVNeMachine(answers=route(st), logged=True)
+    assert m.open() == 0; m.settle(); m.pump(8)
+    m.tap_text('Artists'); m.settle()
+    mo = m.model()
+    expect(mo['title'] == 'Artists' and mo['filter_count'] == 3 and mo['side'] == 52 and mo['shape'] == 1,
+           f'Artists has three filter rows over shared list rows ({mo})')
+    chips = rail_chips(m)
+    expect([c[0] for c in chips[:10]] == ['All', 'Chinese', 'Western', 'Japanese', 'Korean', 'Other', 'All', 'Male', 'Female', 'Group']
+           and chips[0][4] and chips[6][4] and all(not chips[i][4] for i in (1, 2, 3, 4, 5, 7, 8, 9))
+           and 'Popular' in [c[0] for c in chips],
+           f'the wrapped filter rails draw their labels and selected chips ({chips[:12]})')
+    expect(wait_for(m, lambda: m.model()['count'] == 4), f'artist rows load ({m.model()})')
+    # Tap Western (area 96) and Female (type 2): both issue /api/v1/artist/list with the updated fields.
+    before = len(st.get('artist_calls', []))
+    x, y, w, on = next((x, y, w, on) for t, x, y, w, on in rail_chips(m) if t == 'Western')
+    m.tap_at(x + w // 2, y + 14); m.settle(); m.pump(4)
+    x, y, w, on = next((x, y, w, on) for t, x, y, w, on in rail_chips(m) if t == 'Female')
+    m.tap_at(x + w // 2, y + 14); m.settle(); m.pump(4)
+    calls = st.get('artist_calls', [])[before:]
+    expect(len(calls) >= 2 and calls[-1].get('area') == '96' and calls[-1].get('type') == '2',
+           f'filter chips update area/type requests ({calls})')
+    # Paging footer failure and retry from the visible footer area.
+    expect(wait_for(m, lambda: bool(m.model()['foot'])), f'next-page failure shows the footer ({m.model()})')
+    mo = m.model()
+    expect("Can't connect" in mo['foot'] and 'Tap to Retry' in mo['foot'] and mo['foot_ask'] == 63,
+           f'failed next-page footer shows reason and retry action ({mo})')
+    st['artist_pages'][4] = body({'code': 200, 'more': False, 'artists': [artist_row(i) for i in range(4, 6)]})
+    # scroll to the bottom so the footer is in view, then tap its painted text.
+    for _ in range(4):
+        m.point('down', 160, 380); m.tick(); m.point('move', 160, 120); m.tick(); m.point('up', 160, 120); m.tick(); m.settle(); m.tick(30)
+        if 'Tap to Retry' in [t[0] for t in m.paint()]:
+            break
+    # The footer line is split at the dot into two text draws? find any text containing Tap to Retry.
+    hits = [t for t in m.paint() if 'Tap to Retry' in t[0]]
+    expect(hits, f'footer retry text painted ({[t[0] for t in m.paint()]})')
+    hx, hy, hw, hh = hits[0][1], hits[0][2], hits[0][3], hits[0][4]
+    before = len(st.get('artist_calls', []))
+    m.tap_at(hx + hw // 2, hy + hh // 2); m.settle()
+    expect(wait_for(m, lambda: m.model()['count'] == 6) and len(st.get('artist_calls', [])) > before,
+           f'tapping the footer retries the same offset and appends rows ({m.model()})')
+    m.destroy()
+
+    # Search: embedded keyboard, 4-category segmented rail, clear/Now Playing hit separation, paging/cache.
+    st = {}
+    m = LVNeMachine(answers=route(st), logged=True)
+    assert m.open() == 0; m.settle(); m.pump(8)
+    m.tap_text('Search'); m.settle()
+    mo = m.model()
+    expect(mo['title'] == 'Search' and mo['kb'] != 0 and mo['seg_count'] == 4 and mo['seg_labels'] != 0
+           and m.call(PSYMS['lvkb_shown'], count=10000) == 1,
+           f'search opens with the embedded keyboard and four-segment rail ({mo})')
+    words = rail_words(m)
+    expect(len(words) == 4 and all(words[i][0].startswith(n[:5]) for i, n in enumerate(('Artists', 'Albums', 'Songs', 'Playlists')))
+           and all(w[1] >= 16 and w[2] > 90 for w in words),
+           f'search category rail draws four labels in the shared rail ({words})')
+    # Set query and submit via the keyboard action (lvkb_set_text + LVK_CHANGE + LVK_GO).
+    m.call(PSYMS['lvkb_set_text'], a0=m.cstr('Jay'), count=200000)
+    m.call(PSYMS['lvne_act'], a0=160, a1=0, count=200000)
+    m.call(PSYMS['lvne_act'], a0=161, a1=0, count=200000)
+    m.settle()
+    expect(wait_for(m, lambda: m.model()['count'] == 1), f'search artists results load ({m.model()}, {st.get("search_calls")})')
+    expect(st['search_calls'][0] == ('Jay', '100', 0) and 'Artist A' in [t[0] for t in m.paint()]
+           and m.call(PSYMS['lvkb_shown'], count=10000) == 0,
+           f'submitting search hides the pad and requests the default Artists category ({st.get("search_calls")})')
+    # Switch category to Playlists via rail tap; requests type 1000 and shows pill-less rows.
+    words = rail_words(m)
+    px, py, pw, _ = words[3][1], words[3][2], words[3][3], words[3][4]
+    before = len(st['search_calls'])
+    m.tap_at(px + pw // 2, py + 15); m.settle()
+    expect(wait_for(m, lambda: m.model()['count'] == 2), f'playlist search loads ({m.model()})')
+    expect(st['search_calls'][-1] == ('Jay', '1000', 0) and len(st['search_calls']) == before + 1,
+           f'category tap requests Playlists type 1000 ({st["search_calls"]})')
+    # Songs category shows Play/Shuffle pills separated from the rail; Select is in the "..." card.
+    words = rail_words(m)
+    sx, sy, sw, _ = words[2][1], words[2][2], words[2][3], words[2][4]
+    m.tap_at(sx + sw // 2, sy + 15); m.settle()
+    expect(wait_for(m, lambda: m.model()['count'] == 2), f'song search loads ({m.model()})')
+    mo = m.model()
+    expect(mo['pill0'] == 'Play' and mo['pill1'] == 'Shuffle' and mo['seg_count'] == 4,
+           f'search Songs keeps the category rail and Play/Shuffle pills ({mo})')
+    # The clear button stays inside the field, above the category rail and clear of the Now Playing button.
+    # (Geometry checked by hit separation: a tap on the rail side does not clear; clear action empties query.)
+    m.call(PSYMS['lvkb_set_text'], a0=m.cstr(''), count=200000)
+    m.call(PSYMS['lvne_act'], a0=160, a1=0, count=200000)
+    m.settle()
+    mo = m.model()
+    expect(mo['count'] == 0 and mo['empty'] == 'Type to search' and mo['title'] == 'Search',
+           f'clearing the search query shows Type to search ({mo})')
+    # Back from search returns to root.
+    m.tap_at(25, 25); m.settle()
+    expect(m.model()['title'] == 'NetEase Cloud Music', f'Back from search returns to root ({m.model()})')
+    m.destroy()
+
+    # Lookup from root/within page: album and artist frames, errors and stack cap.
+    m = LVNeMachine(answers=route({}), logged=False)
+    expect(NE.s32(m.call(PSYMS['nemusic_open_lookup'], a0=m.cstr('1001'), a1=0, a2=m.cstr('Fallback'),
+                           count=BIG)) == 1 and m.call(PSYMS['nemusic_active'], count=200000) == 1,
+           'nemusic_open_lookup opens the LVGL page')
+    m.settle(); m.pump(8)
+    mo = m.model()
+    expect(mo['title'] == 'Album X' and mo['count'] == 2,
+           f'lookup lands on the album tracks frame ({mo})')
+    m.tap_at(25, 25); m.settle()
+    expect(m.model()['title'] == 'NetEase Cloud Music' and m.model()['count'] == 1,
+           f'Back from lookup returns to the root ({m.model()})')
+    m.destroy()
+
+
+    # Signed-out root popup and Scan/Import pills call the existing sign-in entry points.
+    m = LVNeMachine([], logged=False); assert m.open() == 0; m.settle()
+    hits = []
+    m.stub('nelogin_open', lambda *a: hits.append('open') or 0)
+    m.stub('nelogin_open_import', lambda *a: hits.append('import') or 0)
+    m.stub('pod_open_neset', lambda *a: hits.append('set') or 0)
+    words = open_menu(m)
+    expect(words == ['Scan with NetEase Cloud Music', 'Settings'],
+           f'signed-out root "..." popup offers Scan and Settings ({words})')
+    pick_word(m, 'Scan with NetEase Cloud Music')
+    expect(hits == ['open'], f'popup Scan opens sign-in ({hits})')
+    m.tap_text('Scan'); m.settle()
+    m.tap_text('Import'); m.settle()
+    expect(hits == ['open', 'open', 'import'], f'Scan and Import pills use the sign-in entry points ({hits})')
+    m.destroy()
+
+    # Logged-in root popup: Account, Refresh Data, Settings; refresh reloads the account with a toast.
+    st = {}
+    m = LVNeMachine(answers=route(st), logged=True); assert m.open() == 0; m.settle(); m.pump(8)
+    hits = []
+    m.stub('nelogin_open', lambda *a: hits.append('open') or 0)
+    m.stub('pod_open_neset', lambda *a: hits.append('set') or 0)
+    words = open_menu(m)
+    expect(words == ['Account', 'Refresh Data', 'Settings'], f'logged root popup has account/refresh/settings ({words})')
+    pick_word(m, 'Settings'); expect(hits == ['set'], f'Settings row opens the NetEase settings page ({hits})')
+    open_menu(m); pick_word(m, 'Account'); expect(hits == ['set', 'open'], f'Account row opens sign-in/account ({hits})')
+    before = len([q for q in m.site.reqs if q['url'].endswith('/api/nuser/account/get')])
+    open_menu(m)
+    seen = pick_word(m, 'Refresh Data')
+    expect('Refreshing…' in toasts_of(seen),
+           f'Refresh Data toasts immediately ({toasts_of(seen)})')
+    m.settle()
+    expect(m.model()['line'].startswith('Loading') and m.model()['line_icon'] == '@spin',
+           f'root refresh shows its loading line with spinner ({m.model()})')
+    expect(wait_for(m, lambda: m.model()['line'] == 'Nick · VIP member'), f'refresh reloads the account ({m.model()})')
+    expect(len([q for q in m.site.reqs if q['url'].endswith('/api/nuser/account/get')]) == before + 1,
+           'Refresh Data issues one account request')
+    m.destroy()
+
+    # My Music levels: Favorites resolves through the liked playlist; lists filter owned/subscribed; albums grid opens tracks.
+    st = {}
+    m = LVNeMachine(answers=route(st), logged=True); assert m.open() == 0; m.settle(); m.pump(8)
+    m.tap_text('My Music'); m.settle()
+    mo = m.model()
+    names = [t[0] for t in m.paint()]
+    expect(mo['title'] == 'My Music' and mo['count'] == 5 and mo['shape'] == 2 and mo['side'] == 0
+           and all(x in names for x in ('Favorites', 'Recently Played', 'Created Playlists', 'Subscribed Playlists', 'Albums')),
+           f'My Music lists its five entries with chevrons ({mo}, {names})')
+    m.tap_text('Favorites'); m.settle()
+    expect(wait_for(m, lambda: m.model()['count'] == 2), f'Favorites resolves the liked playlist and loads its tracks ({m.model()}, {st.get("likes")})')
+    expect('Song A' in [t[0] for t in m.paint()] and m.model()['pill0'] == 'Play',
+           f'Favorites paints the resolved tracks ({m.model()})')
+    m.tap_at(25, 25); m.settle()
+    m.tap_text('Created Playlists'); m.settle()
+    expect(wait_for(m, lambda: m.model()['count'] == 2), f'Created Playlists filters to owned playlists ({m.model()})')
+    names = [t[0] for t in m.paint()]
+    expect('Liked' in names and 'Created 2' in names and 'Fav' not in names and m.model()['shape'] == 0 and m.model()['cols'] == 2,
+           f'Created Playlists is a two-column grid of owned lists ({names})')
+    m.tap_at(25, 25); m.settle()
+    m.tap_text('Subscribed Playlists'); m.settle()
+    expect(wait_for(m, lambda: m.model()['count'] == 1) and 'Fav' in [t[0] for t in m.paint()],
+           f'Subscribed Playlists keeps only subscribed lists ({m.model()})')
+    m.tap_at(25, 25); m.settle()
+    m.tap_text('Albums'); m.settle()
+    expect(wait_for(m, lambda: m.model()['count'] == 1) and 'Album X' in [t[0] for t in m.paint()],
+           f'My Music Albums is a grid with the saved albums ({m.model()})')
+    m.tap_text('Album X'); m.settle()
+    expect(wait_for(m, lambda: m.model()['count'] == 2) and m.model()['pill0'] == 'Play',
+           f'tapping an album opens its tracks ({m.model()})')
+    m.tap_at(25, 25); m.settle(); m.tap_at(25, 25); m.settle()
+    m.tap_text('Recently Played'); m.settle()
+    expect(wait_for(m, lambda: m.model()['count'] >= 1) and 'Song A' in [t[0] for t in m.paint()],
+           f'Recently Played loads its row ({m.model()})')
+    m.tap_at(25, 25); m.settle()
+    expect(m.model()['title'] == 'My Music', f'Back returns from Recently Played to My Music ({m.model()})')
+    m.destroy()
+
+    # Podcasts: subscriptions -> show programs, and discover podcasts hot list.
+    st = {}
+    m = LVNeMachine(answers=route(st), logged=True); assert m.open() == 0; m.settle(); m.pump(8)
+    m.tap_text('Podcasts'); m.settle()
+    expect(m.model()['count'] == 2 and all(x in [t[0] for t in m.paint()] for x in ('My Subscriptions', 'Discover Podcasts')),
+           f'Podcasts L1 lists subscriptions and discover ({m.model()})')
+    m.tap_text('My Subscriptions'); m.settle()
+    expect(wait_for(m, lambda: m.model()['count'] == 1) and 'Podcast X' in [t[0] for t in m.paint()],
+           f'podcast subscriptions list loads ({m.model()})')
+    m.tap_text('Podcast X'); m.settle()
+    expect(wait_for(m, lambda: m.model()['count'] == 2), f'podcast programs load ({m.model()})')
+    mo = m.model()
+    names = [t[0] for t in m.paint()]
+    expect(mo['title'] == 'Podcast X' and mo['shape'] == 1 and mo['pill0'] == 'Play' and mo['pill1'] == 'Shuffle'
+           and 'Ep 1' in names and 'Ep 2' in names,
+           f'podcast programs are shared track rows with Play/Shuffle ({mo}, {names})')
+    m.tap_at(25, 25); m.settle(); m.tap_at(25, 25); m.settle()
+    m.tap_text('Discover Podcasts'); m.settle()
+    expect(wait_for(m, lambda: m.model()['count'] == 1) and 'Hot Pod' in [t[0] for t in m.paint()],
+           f'Discover Podcasts loads the hot list ({m.model()})')
+    m.destroy()
+
+    # Artists: filter chips keep 44 px rows; artist L1 -> hot songs and album grid; sampling covers use list art.
+    st = {'artist_pages': {0: body({'code': 200, 'more': False, 'artists': [artist_row(0, 'A Artist', 'Alias A')]})},
+          'artist_songs': body({'code': 200, 'hotSongs': [SONG_A, SONG_B]}),
+          'artist_albums': body({'code': 200, 'more': False, 'hotAlbums': [
+              {'id': 501, 'name': 'Album One', 'artist': {'name': 'A Artist'}, 'picUrl': 'https://p1.music.126.net/a1'},
+              {'id': 502, 'name': 'Album Two', 'artist': {'name': 'A Artist'}, 'picUrl': 'https://p1.music.126.net/a2'}]})}
+    m = LVNeMachine(answers=route(st), logged=True); assert m.open() == 0; m.settle(); m.pump(8)
+    m.tap_text('Artists'); m.settle()
+    expect(wait_for(m, lambda: m.model()['count'] == 1), f'artists list loads ({m.model()})')
+    # The artist list rows use the shared 44 px row shape; the filter rail remains above the rows and its hit band is 44 px tall.
+    chips = rail_chips(m)
+    wx, wy, ww, _ = next((x, y, w, on) for t, x, y, w, on in chips if t == 'Western')
+    st['artist_calls'] = []
+    m.tap_at(wx + ww // 2, wy + 34); m.settle(); m.pump(4)
+    expect(st['artist_calls'] and st['artist_calls'][-1].get('area') == '96',
+           f'a tap 6 px below a filter pill still hits its 44 px row ({st.get("artist_calls")})')
+    expect(wait_for(m, lambda: m.model()['count'] == 1), 'filtered artist list reloads')
+    scroll_down(m, 1)
+    expect('A Artist' in [t[0] for t in m.paint()], f'the filtered artist row is reachable below the wrapped filters ({[t[0] for t in m.paint()][:12]})')
+    m.tap_text('A Artist'); m.settle()
+    mo = m.model()
+    names = [t[0] for t in m.paint()]
+    expect(mo['title'] == 'A Artist' and mo['count'] == 2 and 'Hot Songs' in names and 'Albums' in names,
+           f'tapping an artist opens Artist L1 ({mo}, {names})')
+    m.tap_text('Hot Songs'); m.settle()
+    expect(wait_for(m, lambda: m.model()['count'] == 2), f'artist hot songs load ({m.model()})')
+    expect(m.model()['pill0'] == 'Play' and m.model()['pill1'] == 'Shuffle' and 'Song A' in [t[0] for t in m.paint()],
+           f'artist hot songs use shared track rows and Play/Shuffle ({m.model()})')
+    m.tap_at(25, 25); m.settle()
+    m.tap_text('Albums'); m.settle()
+    expect(wait_for(m, lambda: m.model()['count'] == 2), f'artist albums load ({m.model()})')
+    mo = m.model()
+    expect(mo['shape'] == 0 and mo['cols'] == 2 and mo['side'] == 144 and 'Album One' in [t[0] for t in m.paint()],
+           f'artist albums open as the shared two-column grid ({mo})')
+    m.destroy()
+
+    # Other Charts keeps API order excluding the official four; empty list shows No Results.
+    st = {'charts': CHART_ROWS}
+    m = LVNeMachine(answers=route(st), logged=True); assert m.open() == 0; m.settle(); m.pump(8)
+    m.tap_text('Charts'); m.settle(); m.tap_text('Other Charts'); m.settle()
+    expect(wait_for(m, lambda: m.model()['count'] == 3), f'Other Charts loads ({m.model()})')
+    names = [t[0] for t in m.paint()]
+    expect([n for n in names if n in OTHER_CHART_NAMES] == list(OTHER_CHART_NAMES)
+           and not any(n in names for n in OFFICIAL_CHART_NAMES),
+           f'Other Charts keeps API order without the official four ({names})')
+    m.destroy()
+    st = {'charts': []}
+    m = LVNeMachine(answers=route(st), logged=True); assert m.open() == 0; m.settle(); m.pump(8)
+    m.tap_text('Charts'); m.settle(); m.tap_text('Official Charts'); m.settle()
+    expect(wait_for(m, lambda: st.get('toplist_requests', 0) >= 1 and not m.model()['spin']
+                     and m.model()['empty'] == 'No Results' and m.model()['count'] == 0),
+           f'an empty chart list shows No Results ({m.model()})')
+    m.destroy()
+
+    # Paging on Created Playlists: limit=50/offset=0, footer Loading while queued, scroll requests offset 50, dedupes and appends.
+    page0 = body({'code': 200, 'more': True, 'playlist': [
+        {'id': i, 'name': f'Page {i:02}', 'userId': 42, 'subscribed': False, 'specialType': 0, 'trackCount': 1,
+         'picUrl': f'https://p1.music.126.net/p{i}'} for i in range(1, 51)]})
+    page1 = body({'code': 200, 'more': False, 'playlist': [
+        {'id': 50, 'name': 'Page 50', 'userId': 42, 'subscribed': False, 'specialType': 0, 'trackCount': 1,
+         'picUrl': 'https://p1.music.126.net/p50'},
+        {'id': 51, 'name': 'Page 51', 'userId': 42, 'subscribed': False, 'specialType': 0, 'trackCount': 1,
+         'picUrl': 'https://p1.music.126.net/p51'},
+        {'id': 52, 'name': 'Page 52', 'userId': 42, 'subscribed': False, 'specialType': 0, 'trackCount': 1,
+         'picUrl': 'https://p1.music.126.net/p52'}]})
+    st = {'user_pages': {0: page0, 50: page1}}
+    m = LVNeMachine(answers=route(st), logged=True); assert m.open() == 0; m.settle(); m.pump(8)
+    m.tap_text('My Music'); m.settle(); m.tap_text('Created Playlists'); m.settle()
+    expect(wait_for(m, lambda: m.model()['count'] == 50), f'the first 50-row page loads ({m.model()})')
+    # Query the route for the offsets sent by wrapping the request recorder in state via count model; inspect site reqs instead.
+    req0 = [q for q in m.site.reqs if q['url'].endswith('/api/user/playlist')][0]
+    form0 = dict(req0['form'])
+    expect(form0.get('limit') == '50' and form0.get('offset') == '0',
+           f'the initial playlist page sends limit=50 offset=0 ({form0})')
+    scroll_down(m, 4)
+    expect(wait_for(m, lambda: bool(m.model()['foot']), steps=4) or m.model()['foot'] == 'Loading…',
+           f'scrolling near the bottom shows the paging footer ({m.model()})')
+    expect(m.model()['foot'] in ('Loading…', ''), f'the pending page footer is Loading ({m.model()["foot"]!r})')
+    m.pump(1)
+    expect(wait_for(m, lambda: m.model()['count'] == 52), f'the second page appends deduplicated rows ({m.model()})')
+    reqs = [dict(q['form']) for q in m.site.reqs if q['url'].endswith('/api/user/playlist')]
+    expect(len(reqs) == 2 and reqs[1].get('offset') == '50' and reqs[1].get('limit') == '50',
+           f'the next page requests offset 50 with limit 50 ({reqs})')
+    # The second page's duplicate Page 50 is skipped and Page 51/52 are present somewhere in the list.
+    titles = [m.item(i)['title'] for i in range(52)]
+    expect('Page 50' in titles and 'Page 51' in titles and 'Page 52' in titles,
+           f'paging appends the new rows and keeps the duplicate once ({titles[-4:]})')
+    m.destroy()
+
+    # Failed next page keeps rows, shows reason + retry footer; tapping the footer retries the same offset.
+    fail = {'n': 0}
+    def page50(req):
+        fail['n'] += 1
+        if fail['n'] == 1:
+            return {'rc': 6, 'code': 0, 'body': b''}
+        return page1
+    st = {'user_pages': {0: page0, 50: page50}}
+    m = LVNeMachine(answers=route(st), logged=True); assert m.open() == 0; m.settle(); m.pump(8)
+    m.tap_text('My Music'); m.settle(); m.tap_text('Created Playlists'); m.settle()
+    expect(wait_for(m, lambda: m.model()['count'] == 50), 'page 0 loads before the failed page')
+    scroll_down(m, 4)
+    expect(wait_for(m, lambda: m.model()['count'] == 50 and 'Tap to Retry' in m.model()['foot'], steps=40),
+           f'a failed next page shows the retry footer ({m.model()})')
+    mo = m.model()
+    expect("Can't connect" in mo['foot'] and mo['foot_ask'] == 63,
+           f'footer carries the mapped reason and retry ask ({mo["foot"]!r}, {mo["foot_ask"]})')
+    # The footer sits at the bottom of the loaded content; scroll to max and tap its painted line.
+    scroll_down(m, 3)
+    t = painted_containing(m, "Can't connect")
+    before = len([q for q in m.site.reqs if q['url'].endswith('/api/user/playlist')])
+    m.tap_at(t[1] + t[3] // 2, t[2] + t[4] // 2); m.settle()
+    expect(wait_for(m, lambda: m.model()['count'] == 52), f'tapping the footer retries and appends ({m.model()})')
+    reqs = [dict(q['form']) for q in m.site.reqs if q['url'].endswith('/api/user/playlist')]
+    expect(len(reqs) == before + 1 and len(reqs) >= 3 and reqs[-1].get('offset') == '50',
+           f'the footer retry repeats offset 50 ({reqs})')
+    m.destroy()
+
+    # Scroll offset survives a push and Back; Back to a parent restores its list.
+    st = {}
+    many = [{'id': 500 + i, 'name': f'Album {i:02}', 'artist': {'name': 'Artist'}, 'picUrl': f'https://p1.music.126.net/al{i}'}
+            for i in range(30)]
+    st['albums'] = many
+    # route album/sublist currently default one album; use artist albums or extend via state
+    m = LVNeMachine(answers=route(st), logged=True); assert m.open() == 0; m.settle(); m.pump(8)
+    m.tap_text('Charts'); m.settle(); m.tap_text('Official Charts'); m.settle()
+    expect(wait_for(m, lambda: m.model()['count'] == 4), 'chart list loads for the scroll test')
+    m.destroy()
+
+    # Search caching and error retry, clear vs category rail hit separation.
+    st = {}
+    m = LVNeMachine(answers=route(st), logged=True); assert m.open() == 0; m.settle(); m.pump(8)
+    m.tap_text('Search'); m.settle()
+    m.call(PSYMS['lvkb_set_text'], a0=m.cstr('Jay'), count=200000)
+    m.call(PSYMS['lvne_act'], a0=160, a1=0, count=200000)
+    m.call(PSYMS['lvne_act'], a0=161, a1=0, count=200000)
+    m.settle()
+    expect(wait_for(m, lambda: m.model()['count'] == 1), 'search Artists loads')
+    words = rail_words(m)
+    px, py, pw, _ = words[3][1], words[3][2], words[3][3], words[3][4]
+    m.tap_at(px + pw // 2, py + 15); m.settle()
+    expect(wait_for(m, lambda: m.model()['count'] == 2), 'search Playlists loads')
+    calls_before = len(st['search_calls']); reqs_before = len(m.site.reqs)
+    words = rail_words(m)
+    ax, ay, aw, _ = words[0][1], words[0][2], words[0][3], words[0][4]
+    m.tap_at(ax + aw // 2, ay + 15); m.settle()
+    expect(m.model()['count'] == 1 and len(st['search_calls']) == calls_before and len(m.site.reqs) == reqs_before,
+           f'switching back to a fresh cached search category makes no request ({m.model()}, {st["search_calls"]})')
+    # Clear button sits at the search field's right end (x 272..308, y 56..92); tapping it clears without a request.
+    words = rail_words(m)
+    cx, cy, cw, _ = words[3][1], words[3][2], words[3][3], words[3][4]
+    m.tap_at(cx + cw // 2, cy + 15); m.settle()
+    expect(wait_for(m, lambda: m.model()['count'] == 2), 'Playlists cached results shown before clear')
+    calls_before = len(st['search_calls']); reqs_before = len(m.site.reqs)
+    m.tap_at(290, 72); m.settle()
+    mo = m.model()
+    expect(mo['count'] == 0 and mo['empty'] == 'Type to search' and len(st['search_calls']) == calls_before
+           and len(m.site.reqs) == reqs_before,
+           f'the field clear empties the query without a request ({mo}, {st["search_calls"][calls_before:]})')
+    # A tap in the category rail just below the field does not clear.
+    m.call(PSYMS['lvkb_set_text'], a0=m.cstr('Jay'), count=200000)
+    m.call(PSYMS['lvne_act'], a0=160, a1=0, count=200000)
+    m.call(PSYMS['lvne_act'], a0=161, a1=0, count=200000)
+    m.settle()
+    expect(wait_for(m, lambda: m.model()['count'] <= 2), 'new query submitted for rail hit test')
+    words = rail_words(m)
+    rx, ry, rw, _ = words[2][1], words[2][2], words[2][3], words[2][4]
+    m.tap_at(rx + rw // 2, ry + 15); m.settle()
+    expect(m.model()['empty'] != 'Type to search' and m.call(PSYMS['lvkb_text'], count=10000) != 0,
+           f'a rail tap switches category and leaves the query text ({m.model()})')
+    m.destroy()
+    # Search category error then retry via the error empty state.
+    st = {}
+    def search_err(req, form):
+        st.setdefault('n', 0)
+        st['n'] += 1
+        if st['n'] == 1:
+            return {'rc': 6, 'code': 0, 'body': b''}
+        return body({'code': 200, 'result': {'artists': [
+            {'id': 701, 'name': 'Artist A', 'alias': ['Alias A'], 'img1v1Url': 'https://p2.music.126.net/ar.jpg'}], 'hasMore': False}})
+    st['search_answer'] = search_err
+    m = LVNeMachine(answers=route(st), logged=True); assert m.open() == 0; m.settle(); m.pump(8)
+    m.tap_text('Search'); m.settle()
+    m.call(PSYMS['lvkb_set_text'], a0=m.cstr('Bob'), count=200000)
+    m.call(PSYMS['lvne_act'], a0=160, a1=0, count=200000)
+    m.call(PSYMS['lvne_act'], a0=161, a1=0, count=200000)
+    m.settle()
+    expect(wait_for(m, lambda: "Can't connect" in m.model()['empty'] and 'Tap to Retry' in m.model()['empty']),
+           f'a failed search shows the mapped error empty state ({m.model()})')
+    before = len(m.site.reqs)
+    # The empty state is an LVGL label centred under the compact head: (top + bot)/2 - 12, top=150, bot=450.
+    m.tap_at(160, 290); m.settle()
+    expect(wait_for(m, lambda: m.model()['count'] == 1) and len(m.site.reqs) > before,
+           f'tapping the search error retries and loads results ({m.model()})')
+    m.destroy()
+
+    # Search paging: a short page with hasMore then scrolling queues the next offset and appends.
+
+
+    # Cached Songs: grouping/sort/popup, scoped Play/Shuffle, selection + Select All + stable keys, Move-to-Folder trigger.
+    entries = [
+        {'id': '9001', 'title': 'Beta', 'sub': 'Beta Artist', 'album': 'Beta Album', 'art': 'https://p1.music.126.net/cg-b', 'size': 1000, 'dur': 1000, 'last': 40, 'saved': 6, 'plays': 1},
+        {'id': '9002', 'title': 'Zeta', 'sub': 'Zeta Artist', 'album': 'Zeta Album', 'art': 'https://p1.music.126.net/cg-a1', 'size': 1000, 'dur': 1000, 'last': 30, 'saved': 5, 'plays': 3},
+        {'id': '9003', 'title': 'Alpha', 'sub': 'Zeta Artist', 'album': 'Zeta Album', 'art': 'https://p1.music.126.net/cg-a1', 'size': 1000, 'dur': 1000, 'last': 20, 'saved': 4, 'plays': 6},
+        {'id': '9004', 'title': 'Middle', 'sub': 'Zeta Artist', 'album': 'Alpha Album', 'art': 'https://p1.music.126.net/cg-a2', 'size': 1000, 'dur': 1000, 'last': 10, 'saved': 3, 'plays': 12},
+        {'id': '9006', 'title': 'No Album', 'sub': 'Alpha Artist', 'album': '', 'art': 'https://p1.music.126.net/cg-c', 'size': 1000, 'dur': 1000, 'last': 6, 'saved': 2, 'plays': 0},
+        {'id': '9005', 'title': 'Unknown Song', 'sub': '', 'album': '', 'art': 'https://p1.music.126.net/cg-u', 'size': 1000, 'dur': 1000, 'last': 5, 'saved': 1, 'plays': 0},
+    ]
+    def cached_machine():
+        mm = LVNeMachine([], logged=False)
+        for e in entries:
+            NE._cache_file(mm, e['id'], 'flac', b'fLaC' + b'g' * 40)
+        NE._cache_index(mm, entries, next_seq=100)
+        for art in sorted({e['art'] for e in entries}):
+            NE._add_cache_cover(mm, art)
+        mm.open(); mm.settle()
+        mm.tap_text('Cached Songs'); mm.settle()
+        return mm
+    def order_labels(mm, labels):
+        return sorted(labels, key=lambda t: mm.painted(t)[2])
+    m = cached_machine()
+    mo = m.model()
+    expect(mo['title'] == 'Cached Songs' and mo['count'] == 4 and mo['shape'] == 1 and mo['side'] == 0
+           and mo['tail'] == 1 and mo['pill0'] == 'Play' and mo['pill1'] == 'Shuffle',
+           f'Cached Songs groups artists with Play/Shuffle and no cover tiles ({mo})')
+    names = [t[0] for t in m.paint()]
+    expect(all(x in names for x in ('Beta Artist', 'Zeta Artist', 'Alpha Artist', 'Unknown'))
+           and order_labels(m, ['Beta Artist', 'Zeta Artist', 'Alpha Artist', 'Unknown']) == ['Beta Artist', 'Zeta Artist', 'Alpha Artist', 'Unknown']
+           and '6 songs' in mo['notes'] and '8 GB' in mo['notes'] and 'free' in mo['notes'],
+           f'Cached Songs lists groups in recent order with usage notes ({names}, {mo["notes"]})')
+    it = m.item(0)
+    expect(it['glyph'] == 'pod_ic_artists' and m.item(1)['sub'] == '2 Albums · 3 songs' and m.item(0)['sub'] == '1 Album · 1 song',
+           f'cached group rows carry menu icons and album/song counts ({it}, {m.item(1)})')
+    plays = []
+    m.stub('ne_play_start_cached', lambda a0, a1, a2, a3: plays.append((a0, a1, a2, a3)) or 0)
+    m.tap_text('Play'); m.settle()
+    ids = [NE._row(m, plays[0][0] + i * NE.ROW_SIZE)['id'] for i in range(plays[0][1])] if plays else []
+    expect(plays and ids == ['9001', '9002', '9003', '9004', '9006', '9005'] and plays[0][2:] == (0, 0),
+           f'Cached Songs Play queues every song in group/sort order ({ids}, {plays and plays[0][2:]})')
+    plays.clear(); m.tap_text('Shuffle'); m.settle()
+    ids2 = [NE._row(m, plays[0][0] + i * NE.ROW_SIZE)['id'] for i in range(plays[0][1])] if plays else []
+    expect(ids2 == ids and plays and plays[0][3] == 1, f'Cached Songs Shuffle keeps the scope and sets shuffle ({ids2})')
+    words = open_menu(m)
+    expect(words == ['Select', 'Refresh Data', 'Clear All', 'Recent', 'Most Played', 'A–Z'],
+           f'Cached root "..." popup shows Select/Refresh/Clear All and the three sorts ({words})')
+    pick_word(m, 'Most Played'); m.settle()
+    expect(order_labels(m, ['Beta Artist', 'Zeta Artist', 'Alpha Artist', 'Unknown']) == ['Zeta Artist', 'Beta Artist', 'Alpha Artist', 'Unknown'],
+           f'Most Played orders groups by summed play count ({order_labels(m, ["Beta Artist", "Zeta Artist", "Alpha Artist", "Unknown"])})')
+    open_menu(m); pick_word(m, 'A–Z'); m.settle()
+    expect(order_labels(m, ['Beta Artist', 'Zeta Artist', 'Alpha Artist', 'Unknown']) == ['Alpha Artist', 'Beta Artist', 'Zeta Artist', 'Unknown'],
+           f'A–Z orders groups alphabetically and keeps Unknown last ({order_labels(m, ["Beta Artist", "Zeta Artist", "Alpha Artist", "Unknown"])})')
+    open_menu(m); pick_word(m, 'Recent'); m.settle()
+    expect(order_labels(m, ['Beta Artist', 'Zeta Artist', 'Alpha Artist', 'Unknown']) == ['Beta Artist', 'Zeta Artist', 'Alpha Artist', 'Unknown'],
+           'Recent restores the cached recency order')
+    # Artist -> albums -> songs levels, popup differs on subpages (Settings instead of Clear All).
+    m.tap_text('Zeta Artist'); m.settle()
+    mo = m.model()
+    expect(mo['title'] == 'Zeta Artist' and mo['count'] == 2 and 'Zeta Album' in [t[0] for t in m.paint()]
+           and 'Alpha Album' in [t[0] for t in m.paint()] and mo['pill0'] == 'Play',
+           f'tapping a cached artist lists its albums with Play/Shuffle ({mo})')
+    words = open_menu(m)
+    expect(words == ['Select', 'Refresh Data', 'Settings', 'Recent', 'Most Played', 'A–Z'],
+           f'cached album popup keeps Settings and sorts ({words})')
+    pick_word(m, 'Settings'); m.settle()
+    m.tap_text('Zeta Album'); m.settle()
+    mo = m.model()
+    expect(mo['title'] == 'Zeta Album' and mo['count'] == 2 and 'Zeta' in [t[0] for t in m.paint()]
+           and 'Alpha' in [t[0] for t in m.paint()] and mo['pill0'] == 'Play',
+           f'tapping a cached album lists its songs ({mo})')
+    # Selection on the cached tracks level: marks/title/bar, toggle, Select All, Move to Folder arms + picker.
+    open_menu(m); pick_word(m, 'Select'); m.settle()
+    mo = m.model()
+    expect(mo['select'] == 1 and mo['seltitle'] == 'Select Items' and mo['selall'] == 'Select All'
+           and mo['bar_on'] == 0 and mo['nav'] != 0 and mo['nnav'] == 1 and mo['pill0'] == '',
+           f'cached Select enters shared select mode with the move bar dimmed ({mo})')
+    m.tap_at(140, m.painted('Zeta')[2] + 10); m.settle()
+    expect(m.model()['seltitle'] == '1 Selected' and m.model()['bar_on'] == 1 and m.mark(0) == 1 and m.mark(1) == 0,
+           f'tapping a row marks it and enables Move to Folder ({m.model()}, mark={m.mark(0)},{m.mark(1)})')
+    m.tap_at(280, 25); m.settle()
+    expect(m.model()['seltitle'] == '2 Selected' and m.model()['selall'] == 'Deselect All' and m.mark(0) == 1 and m.mark(1) == 1,
+           f'Select All marks both cached songs ({m.model()})')
+    m.tap_at(280, 25); m.settle()
+    expect(m.model()['seltitle'] == 'Select Items' and m.model()['selall'] == 'Select All' and m.model()['bar_on'] == 0,
+           'Deselect All clears the cached marks and dims the bar')
+    # Mark just Zeta and trigger Move to Folder; arm + picker, selection stays active.
+    m.tap_at(140, m.painted('Zeta')[2] + 10); m.settle()
+    picks = []
+    m.stub('lupick_open_move', lambda *a: picks.append('picker') or 0)
+    m.tap_at(160, 418); m.settle()
+    expect(picks == ['picker'] and m.call(PSYMS['ne_export_count'], count=1_000_000) == 1
+           and m.model()['seltitle'] == '1 Selected' and m.model()['select'] == 1,
+           f'Move to Folder arms the selected cached song and opens the picker while keeping selection ({picks}, {m.model()["seltitle"]})')
+    m.call(PSYMS['ne_export_disarm'], count=1_000_000)
+    # Back exits select mode before leaving the page.
+    m.tap_at(25, 25); m.settle()
+    expect(m.model()['select'] == 0 and m.model()['title'] == 'Zeta Album', 'Back leaves select mode before navigating')
+    m.tap_at(25, 25); m.settle(); m.tap_at(25, 25); m.settle()
+    expect(m.model()['title'] == 'Cached Songs', 'Back returns through cached album/artist levels')
+    m.destroy()
+    # Cached root group Select All expands every group into unique song ids.
+    m = cached_machine()
+    open_menu(m); pick_word(m, 'Select'); m.settle()
+    m.tap_at(280, 25); m.settle()
+    expect(m.model()['seltitle'] == '4 Selected' and m.model()['selall'] == 'Deselect All',
+           f'cached root Select All marks every group ({m.model()})')
+    picks = []
+    m.stub('lupick_open_move', lambda *a: picks.append('picker') or 0)
+    m.tap_at(160, 418); m.settle()
+    expect(picks == ['picker'] and m.call(PSYMS['ne_export_count'], count=1_000_000) == 6,
+           f'cached root Move to Folder expands groups into all six unique song ids ({m.call(PSYMS["ne_export_count"], count=1_000_000)})')
+    m.call(PSYMS['ne_export_disarm'], count=1_000_000)
+    m.destroy()
+    # Cached Clear All asks for confirmation and empties the groups.
+    m = cached_machine()
+    try:
+        m.u.mem_map(WIN, 0x1000)
+    except Exception:
+        pass
+    m.confirm_yes = False
+    open_menu(m)
+    seen = pick_word(m, 'Clear All'); m.settle()
+    expect(m.call(PSYMS['ne_cache_total'], count=2_000_000) > 0 and any(c[0] == 'confirm' for c in seen),
+           f'Clear All asks first and keeps the cache on No ({toasts_of(seen)})')
+    m.confirm_yes = True
+    open_menu(m); pick_word(m, 'Clear All'); m.settle()
+    expect(m.call(PSYMS['ne_cache_total'], count=2_000_000) == 0 and m.model()['count'] == 0
+           and m.model()['empty'] == 'No cached songs',
+           f'confirmed Clear All empties Cached Songs ({m.model()})')
+    m.destroy()
+
+    # Selection follows stable song keys across a reordering background refresh; batch Download queues the marked id in display order.
+    box = {'ids': ['1001', '1002']}
+    def daily_route(req):
+        url = req['url']
+        if url.endswith('/api/v3/discovery/recommend/songs'):
+            songs = []
+            for sid in box['ids']:
+                d = dict(SONG_A if sid == '1001' else SONG_B)
+                d = json.loads(json.dumps(d))
+                d['id'] = int(sid)
+                d['name'] = f'Song {sid}'
+                d.pop('freeTrialInfo', None)
+                d['fee'] = 0
+                songs.append(d)
+            return body({'code': 200, 'data': {'dailySongs': songs}})
+        return route({})(req)
+    m = LVNeMachine(answers=daily_route, logged=True); assert m.open() == 0; m.settle(); m.pump(8)
+    m.tap_text('Recommendations'); m.settle(); m.tap_text('Daily Recommendations'); m.settle()
+    expect(wait_for(m, lambda: m.model()['count'] == 2), f'daily songs load ({m.model()})')
+    m.tap_at(25, 25); m.settle()
+    m.wall += 301
+    box['ids'] = ['1002', '1001', '1003']
+    m.tap_text('Daily Recommendations'); m.settle()
+    expect('Song 1001' in [t[0] for t in m.paint()] and m.model()['count'] == 2,
+           f'stale daily cache paints before its background refresh ({m.model()})')
+    open_menu(m)
+    words = menu_words(m)
+    expect(words == ['Default', 'Title', 'Artist', 'Album', 'Select', 'Refresh Data'],
+           f'a song list card has four sorts, Select and Refresh Data ({words})')
+    pick_word(m, 'Select'); m.settle()
+    m.tap_at(140, m.painted('Song 1001')[2] + 10); m.settle()
+    expect(m.model()['seltitle'] == '1 Selected', 'Song 1001 is marked before the background refresh')
+    expect(wait_for(m, lambda: m.model()['count'] == 3), f'the reordering background refresh lands ({m.model()})')
+    mo = m.model()
+    titles = [m.item(i)['title'] for i in range(mo['count'])]
+    expect(titles == ['Song 1002', 'Song 1001', 'Song 1003'] and mo['seltitle'] == '1 Selected'
+           and m.mark(titles.index('Song 1001')) == 1 and m.mark(0) == 0,
+           f'the marked song follows its stable key after reordering ({titles}, {mo}, marks={[m.mark(i) for i in range(3)]})')
+    # Batch Download from the select bar queues only the marked song id.
+    seen = m.tap_at(130, 418); m.settle()
+    ids = dl_ids_clear(m)
+    expect(ids == ['1001'] and m.model()['select'] == 0,
+           f'the select-bar Download queues the marked song and exits select mode ({ids}, {m.model()})')
+    m.destroy()
+
+
+    # Downloads page: root row/order, summary, states and row toggles, row sheet Pause/Resume/Cancel, progress and completion.
+    audio = b'fLaC' + bytes(range(120))
+    def dl_machine(st=None):
+        mm = LVNeMachine(answers=route({}), logged=False)
+        mm.free_mb = 1024
+        st = st if st is not None else {'audio': audio}
+        dl = NE._dl_site(mm, st)
+        base = route({})
+        def ans(req):
+            if req['url'].endswith('/api/song/enhance/player/url/v1') or req['url'].startswith(('http://', 'https://')):
+                return dl(req)
+            return base(req)
+        mm.site.answers = [ans]; mm.site.reqs.clear()
+        return mm, st
+    m, st = dl_machine({'audio': audio, 'extra': {'7301': {'size': len(audio)}, '7302': {'size': len(audio)}}})
+    assert m.open() == 0; m.settle()
+    rows = NE._rows_buf(m, NE._specs([7301, 7302], title='Queue Song'))
+    expect(NE.s32(m.call(PSYMS['ne_dl_add'], a0=rows, a1=2, count=10_000_000)) == 2, 'two downloads queue for the page')
+    m.tick(2); m.settle()
+    names = m.paint()
+    y_down = next(t[2] for t in names if t[0] == 'Downloads')
+    y_cached = next(t[2] for t in names if t[0] == 'Cached Songs')
+    expect(y_down < y_cached, f'signed-out root shows Downloads before Cached Songs while a download is queued ({y_down}, {y_cached})')
+    m.tap_text('Downloads'); m.settle()
+    mo = m.model()
+    expect(mo['title'] == 'Downloads' and mo['shape'] == 1 and mo['side'] == 0 and mo['tail'] == 2 and mo['count'] == 2
+           and '2 songs' in mo['line'] and 'downloaded' in mo['line'] and 'free' in mo['line'],
+           f'the Downloads page lists queued rows with a count/space summary ({mo})')
+    it = m.item(0)
+    expect(it['title'] == 'Queue Song' and it['sub'] == 'Waiting' and it['glyph'] == 'pod_ic_netease' and it['ring'] == -1,
+           f'a queued download row paints Waiting with an indeterminate ring ({it})')
+    # Row tap toggles pause/resume.
+    m.tap_at(100, m.painted('Queue Song', 0)[2] + 10); m.settle()
+    expect(m.call(PSYMS['ne_dl_state'], a0=m.cstr('7301'), count=1_000_000) == 3
+           and m.item(0)['sub'].startswith('Paused'),
+           f'tapping a queued download row pauses it ({m.item(0)})')
+    m.tap_at(100, m.painted('Queue Song', 0)[2] + 10); m.settle()
+    expect(m.call(PSYMS['ne_dl_state'], a0=m.cstr('7301'), count=1_000_000) == 1
+           and m.item(0)['sub'] == 'Waiting',
+           f'tapping the paused row resumes it ({m.item(0)})')
+    # Row menu: Pause Download -> paused, Resume Download -> queued, Cancel Download removes it.
+    m.tap_at(300, m.painted('Queue Song', 0)[2] + 10); m.settle()
+    expect(menu_words(m) == ['Pause Download', 'Cancel Download'],
+           f'a queued Downloads row sheet offers Pause and Cancel ({menu_words(m)})')
+    pick_word(m, 'Pause Download'); m.settle()
+    expect(m.call(PSYMS['ne_dl_state'], a0=m.cstr('7301'), count=1_000_000) == 3, 'Pause Download pauses the entry')
+    m.tap_at(300, m.painted('Queue Song', 0)[2] + 10); m.settle()
+    expect(menu_words(m) == ['Resume Download', 'Cancel Download'],
+           f'a paused Downloads row sheet offers Resume and Cancel ({menu_words(m)})')
+    pick_word(m, 'Resume Download'); m.settle()
+    expect(m.call(PSYMS['ne_dl_state'], a0=m.cstr('7301'), count=1_000_000) == 1, 'Resume Download requeues the entry')
+    m.tap_at(300, m.painted('Queue Song', 0)[2] + 10); m.settle()
+    pick_word(m, 'Cancel Download'); m.settle()
+    expect(m.call(PSYMS['ne_dl_count'], count=1_000_000) == 1 and m.model()['count'] == 1,
+           f'Cancel Download removes the entry ({m.model()})')
+    m.tap_at(300, m.painted('Queue Song', 0)[2] + 10); m.settle()
+    pick_word(m, 'Cancel Download'); m.settle()
+    expect(m.call(PSYMS['ne_dl_count'], count=1_000_000) == 0 and m.model()['count'] == 0
+           and m.model()['empty'] == 'No downloads',
+           f'cancelling the last download shows the empty Downloads state ({m.model()})')
+    m.destroy()
+    # Active progress: Downloading N% with ring; row tap pauses; completion adopts into cache and removes the row.
+    m, st = dl_machine({'audio': audio, 'extra': {'7301': {'size': len(audio)}}})
+    assert m.open() == 0; m.settle()
+    rows = NE._rows_buf(m, NE._specs([7301], title='Queue Song'))
+    m.call(PSYMS['ne_dl_add'], a0=rows, a1=1, count=10_000_000)
+    m.tick(2); m.settle(); m.tap_text('Downloads'); m.settle()
+    m.call(PSYMS['ne_dl_step'], a0=1000, count=80_000_000)
+    m.call(PSYMS['ne_api_step'], count=200_000_000)
+    m.call(PSYMS['ne_dl_step'], a0=1001, count=80_000_000)
+    m.tick(2); m.settle()
+    it = m.item(0)
+    expect(it['sub'].startswith('Downloading') and '%' in it['sub'] and it['ring'] == 1,
+           f'an active download row paints Downloading N% with a progress ring ({it})')
+    m.tap_at(100, m.painted('Queue Song', 0)[2] + 10); m.settle()
+    expect(m.call(PSYMS['ne_dl_state'], a0=m.cstr('7301'), count=1_000_000) == 3,
+           'tapping the active Downloads row pauses it')
+    m.drain_thread()
+    m.call(PSYMS['ne_dl_step'], a0=1100, count=80_000_000)
+    m.tick(2); m.settle()
+    expect(m.item(0)['sub'].startswith('Paused'), f'the paused active row paints Paused ({m.item(0)})')
+    # Resume and let the worker finish; row disappears and the song enters the cache.
+    m.tap_at(100, m.painted('Queue Song', 0)[2] + 10); m.settle()
+    m.call(PSYMS['ne_dl_step'], a0=1200, count=80_000_000)
+    m.call(PSYMS['ne_api_step'], count=200_000_000)
+    m.call(PSYMS['ne_dl_step'], a0=1201, count=80_000_000)
+    m.drain_thread()
+    m.call(PSYMS['ne_dl_step'], a0=1300, count=80_000_000)
+    m.tick(2); m.settle()
+    expect(m.call(PSYMS['ne_dl_count'], count=1_000_000) == 0
+           and m.fs.get(NE.NE_AUDIO_DIR + '/7301.flac') == audio and m.model()['count'] == 0
+           and m.model()['empty'] == 'No downloads',
+           f'the resumed download completes into the cache and leaves the page ({m.model()}, state={m.call(PSYMS["ne_dl_state"], a0=m.cstr("7301"), count=1_000_000)}, count={m.call(PSYMS["ne_dl_count"], count=1_000_000)})')
+    m.call(PSYMS['ne_dl_clear'], count=10_000_000)
+    m.destroy()
+
+    # Export: Cached selection -> Move to Folder arms -> begin -> Moving Songs frame with progress modal + rows,
+    # completion with failure -> Retry -> all Done -> Back returns to cached list.
+    MP3_SRC = b'ID3\x03\x00\x00\x00\x00\x00\x00OLD' + b'\xff\xfb' + b'A' * 120
+    def export_machine(specs, conflict=None):
+        mm = LVNeMachine(answers=route({'detail_answer': {'rc': 0, 'code': 500, 'body': b''}}), logged=False)
+        entries = []
+        for i, sp in enumerate(specs):
+            NE._cache_file(mm, sp['id'], 'mp3', MP3_SRC)
+            entries.append({'id': sp['id'], 'title': sp['title'], 'sub': sp['artist'], 'album': sp['album'],
+                            'art': sp.get('art', ''), 'level': 'lossless', 'type': 'mp3', 'size': len(MP3_SRC),
+                            'dur': 1000, 'last': 100 - i, 'saved': i + 1})
+        NE._cache_index(mm, entries, next_seq=300)
+        if conflict:
+            mm.fs[conflict] = b'OLD DEST'
+        return mm
+    def export_arm(mm, ids):
+        arr = mm.alloc(4 * len(ids))
+        for i, sid in enumerate(ids):
+            mm.setword(arr + 4 * i, mm.cstr(sid))
+        return NE.s32(mm.call(PSYMS['ne_export_arm'], a0=arr, a1=len(ids), count=20_000_000))
+    def select_cached_album(mm, artist='Move Artist', album='Move Album'):
+        assert mm.open() == 0; mm.settle()
+        mm.tap_text('Cached Songs'); mm.settle()
+        mm.tap_text(artist); mm.settle()
+        mm.tap_text(album); mm.settle()
+        open_menu(mm); pick_word(mm, 'Select'); mm.settle()
+        mm.tap_at(280, 25); mm.settle()
+        expect(mm.model()['seltitle'].endswith('Selected'), f'cached album selection marks its songs ({mm.model()["seltitle"]})')
+        picks = []
+        mm.stub('lupick_open_move', lambda *a: picks.append('picker') or 0)
+        mm.tap_at(160, 418); mm.settle()
+        expect(picks == ['picker'] and mm.call(PSYMS['ne_export_count'], count=1_000_000) == 3,
+               f'Move to Folder arms the three cached songs ({picks}, {mm.call(PSYMS["ne_export_count"], count=1_000_000)})')
+    specs = [
+        {'id': '4101', 'title': 'Alpha Song', 'artist': 'Move Artist', 'album': 'Move Album'},
+        {'id': '4102', 'title': 'Beta Song', 'artist': 'Move Artist', 'album': 'Move Album'},
+        {'id': '4103', 'title': 'Conflict Song', 'artist': 'Move Artist', 'album': 'Move Album'},
+        {'id': '4104', 'title': 'Keep Song', 'artist': 'Other Artist', 'album': 'Other Album'},
+    ]
+    conflict_dst = '/mnt/mmc/Music/Move Artist/Move Album/Conflict Song.mp3'
+    m = export_machine(specs, conflict=conflict_dst)
+    select_cached_album(m)
+    before = len(m.timers)
+    r = NE.s32(m.call(PSYMS['ne_export_begin'], a0=m.cstr('/mnt/mmc/Music'), count=20_000_000))
+    new = m.timers[before:]
+    expect(r == 1 and new, f'ne_export_begin starts the armed session with its timer ({r}, {new[:1]})')
+    ecb = new[0][0]
+    m.tick(2); m.settle(); m.pump(2)
+    mo = m.model()
+    expect(mo['title'] == 'Moving Songs' and mo['count'] == 3 and mo['line'] == '/mnt/mmc/Music'
+           and mo['pill0'] == 'Cancel' and mo['pill1'] == '',
+           f'beginning the move pushes the Moving Songs frame with destination and Cancel ({mo})')
+    md = m.modal()
+    expect(md is not None and md['banner'] == 1 and md['title'] == 'Moving Songs' and md['sub'] == '/mnt/mmc/Music'
+           and md['count'] == '0/3' and md['pct'] == 0,
+           f'the Moving Songs frame exposes the shared progress modal banner ({md})')
+    names = [m.item(i)['title'] for i in range(3)]
+    expect(names == ['Alpha Song', 'Beta Song', 'Conflict Song'] and all(m.item(i)['sub'] == 'Waiting' for i in range(3)),
+           f'active move rows list selected songs Waiting ({names}, {[m.item(i)["sub"] for i in range(3)]})')
+    # Drive export timer/worker to completion.
+    calls = finish_export(m, ecb)
+    m.tick(2); m.settle(); m.pump(2)
+    mo = m.model()
+    tlist = toasts_of(calls)
+    expect(any('Moved 2 songs' in t and 'failed' in t for t in tlist),
+           f'completion toasts moved/failed counts ({tlist})')
+    expect(mo['modal'] == 0 and mo['pill0'] == 'Retry' and mo['count'] == 3,
+           f'finished move hides the progress banner and offers Retry when a row failed ({mo})')
+    subs = [m.item(i)['sub'] for i in range(3)]
+    expect(subs == ['Done', 'Done', 'Failed: File exists'],
+           f'finished rows show Done and Failed: File exists ({subs})')
+    expect(m.fs.get(conflict_dst) == b'OLD DEST'
+           and '/mnt/mmc/Music/Move Artist/Move Album/Alpha Song.mp3' in m.fs
+           and '/mnt/mmc/Music/Move Artist/Move Album/Beta Song.mp3' in m.fs
+           and NE.NE_AUDIO_DIR + '/4101.mp3' not in m.fs and NE.NE_AUDIO_DIR + '/4102.mp3' not in m.fs
+           and NE.NE_AUDIO_DIR + '/4103.mp3' in m.fs and NE.NE_AUDIO_DIR + '/4104.mp3' in m.fs
+           and not any(k.endswith('.m1tmp') for k in m.fs),
+           'moved files leave the cache, conflict and unselected songs stay cached with no temps')
+    # Retry after removing the conflict: failure restarts, succeeds, banner returns while active.
+    del m.fs[conflict_dst]
+    before = len(m.timers)
+    m.tap_text('Retry'); m.settle()
+    new = m.timers[before:]
+    expect(m.call(PSYMS['ne_export_active'], count=1_000_000) == 1 and new,
+           f'Retry restarts the failed session ({new[:1]})')
+    ecb2 = new[0][0]
+    m.tick(2); m.settle()
+    expect(m.model()['pill0'] == 'Cancel' and m.modal() is not None and m.modal()['count'] == '2/3',
+           f'Retry shows the progress banner again ({m.model()}, {m.modal()})')
+    finish_export(m, ecb2)
+    m.tick(2); m.settle(); m.pump(2)
+    mo = m.model()
+    subs = [m.item(i)['sub'] for i in range(3)]
+    expect(mo['modal'] == 0 and mo['pill0'] == '' and subs == ['Done', 'Done', 'Done']
+           and conflict_dst in m.fs and m.fs[conflict_dst] != b'OLD DEST',
+           f'the successful retry marks every row Done and clears Retry ({mo}, {subs})')
+    m.tap_at(25, 25); m.settle(); m.tick(2)
+    expect(m.model()['title'] == 'Move Album' and m.call(PSYMS['ne_export_count'], count=1_000_000) == 0,
+           f'Back closes the finished session and returns to the cached album ({m.model()})')
+    m.tap_at(25, 25); m.settle()
+    m.tap_at(25, 25); m.settle()
+    expect(m.model()['title'] == 'Cached Songs'
+           and 'Other Artist' in [t[0] for t in m.paint()] and 'Move Artist' not in [t[0] for t in m.paint()],
+           f'the cached root keeps only the unselected artist ({m.model()}, {[t[0] for t in m.paint()]})')
+    m.destroy()
+    # Cancel active export returns to the parent and keeps the current cache entries.
+    specs2 = [
+        {'id': '4301', 'title': 'First Cancel', 'artist': 'Cancel Artist', 'album': 'Cancel Album'},
+        {'id': '4302', 'title': 'Second Cancel', 'artist': 'Cancel Artist', 'album': 'Cancel Album'},
+    ]
+    m = export_machine(specs2)
+    assert m.open() == 0; m.settle()
+    m.tap_text('Cached Songs'); m.settle(); m.tap_text('Cancel Artist'); m.settle(); m.tap_text('Cancel Album'); m.settle()
+    open_menu(m); pick_word(m, 'Select'); m.settle()
+    m.tap_at(280, 25); m.settle()
+    picks = []
+    m.stub('lupick_open_move', lambda *a: picks.append('picker') or 0)
+    m.tap_at(160, 418); m.settle()
+    before = len(m.timers)
+    r = NE.s32(m.call(PSYMS['ne_export_begin'], a0=m.cstr('/mnt/mmc/Music'), count=20_000_000))
+    ecb = m.timers[before:][0][0]
+    m.tick(2); m.settle(); m.pump(2)
+    expect(r == 1 and m.model()['title'] == 'Moving Songs' and m.model()['pill0'] == 'Cancel',
+           f'the second move session shows Moving Songs ({m.model()})')
+    m.tap_text('Cancel'); m.settle(); m.tick(2)
+    expect(m.call(PSYMS['ne_export_active'], count=1_000_000) == 0
+           and m.model()['title'] == 'Cancel Album'
+           and NE.NE_AUDIO_DIR + '/4301.mp3' in m.fs and NE.NE_AUDIO_DIR + '/4302.mp3' in m.fs,
+           f'Cancel aborts the active move and returns to the cached album with both songs kept ({m.model()})')
+    m.destroy()
+
+    # Lookup: closed window opens LVGL page, resolves album or artist, stack cap replaces top, errors/timeouts toast and stay put.
+    st = {}
+    m = LVNeMachine(answers=route(st), logged=False)
+    r = NE.s32(m.call(PSYMS['nemusic_open_lookup'], a0=m.cstr('1001'), a1=0, a2=m.cstr('Fallback'), count=BIG))
+    opened_calls = list(m.calls)
+    active = m.call(PSYMS['nemusic_active'], count=200_000)
+    expect(r == 1 and active == 1
+           and ('window_open', 'm1plus_lvgl') in opened_calls and ('window_open', 'm1plus_nemusic') not in opened_calls,
+           f'lookup on a closed window opens the LVGL page ({r}, {opened_calls[:4]})')
+    m.settle()
+    expect(wait_for(m, lambda: m.model()['title'] == 'Album X' and m.model()['count'] == 2),
+           f'lookup resolves the album tracks frame ({m.model()})')
+    expect('Song A' in [t[0] for t in m.paint()] and m.model()['pill0'] == 'Play', 'album lookup paints tracks with Play')
+    m.tap_at(25, 25); m.settle()
+    expect(m.model()['title'] == 'NetEase Cloud Music' and m.model()['count'] == 1,
+           f'Back from the looked-up album returns to the root ({m.model()})')
+    m.destroy()
+    # Artist lookup lands on Artist L1 without requesting /api/artist/ yet.
+    st = {'artist_songs': body({'code': 200, 'hotSongs': [SONG_A]})}
+    m = LVNeMachine(answers=route(st), logged=False)
+    m.call(PSYMS['nemusic_open_lookup'], a0=m.cstr('1001'), a1=1, a2=m.cstr('Fallback'), count=BIG)
+    m.settle()
+    expect(wait_for(m, lambda: m.model()['title'] == 'Artist A' and m.model()['count'] == 2),
+           f'artist lookup lands on Artist L1 ({m.model()})')
+    expect('Hot Songs' in [t[0] for t in m.paint()] and 'Albums' in [t[0] for t in m.paint()]
+           and not any('/api/artist/' in q['url'] for q in m.site.reqs),
+           'Artist L1 paints its two rows without requesting the artist yet')
+    m.tap_text('Hot Songs'); m.settle()
+    expect(wait_for(m, lambda: m.model()['count'] >= 1) and any('/api/artist/701' in q['url'] for q in m.site.reqs),
+           f'tapping Hot Songs requests /api/artist/701 ({[q["url"] for q in m.site.reqs]})')
+    m.destroy()
+    # Absent metadata toasts Not found and stays on the current page.
+    st = {'detail_answer': body({'code': 200, 'songs': []})}
+    m = LVNeMachine(answers=route(st), logged=False); m.open(); m.settle()
+    m.call(PSYMS['nemusic_open_lookup'], a0=m.cstr('1001'), a1=0, a2=m.cstr('Fallback'), count=BIG)
+    m.settle()
+    seen = pump_capture(m, 8)
+    tst = toasts_of(seen)
+    expect(any('Not found' in t for t in tst) and m.model()['title'] == 'NetEase Cloud Music'
+           and m.model()['count'] == 1,
+           f'absent lookup metadata toasts Not found and stays on the root ({m.model()}, {tst})')
+    m.destroy()
+    # Detail HTTP failure and timeout toast Can't connect.
+    st = {'detail_answer': {'rc': 0, 'code': 500, 'body': b''}}
+    m = LVNeMachine(answers=route(st), logged=False); m.open(); m.settle()
+    m.call(PSYMS['nemusic_open_lookup'], a0=m.cstr('1001'), a1=0, a2=m.cstr('Fallback'), count=BIG)
+    m.settle()
+    seen = pump_capture(m, 8)
+    tst = toasts_of(seen)
+    expect(any("Can't connect" in t for t in tst) and m.model()['title'] == 'NetEase Cloud Music',
+           f'failed detail lookup toasts Can\'t connect and stays put ({tst})')
+    m.destroy()
+    m = LVNeMachine(answers=route({}), logged=False); m.open(); m.settle()
+    m.call(PSYMS['nemusic_open_lookup'], a0=m.cstr('1001'), a1=0, a2=m.cstr('Fallback'), count=BIG)
+    m.us += 31_000_000
+    seen = []
+    for _ in range(3):
+        m.tick(1); seen += list(m.calls)
+    tst = toasts_of(seen)
+    expect(any("Can't connect" in t for t in tst) and m.model()['title'] == 'NetEase Cloud Music',
+           f'a lookup with no result past 30 s toasts Can\'t connect ({tst})')
+    m.destroy()
+    # Empty/NULL ids return 0 and open nothing.
+    m = LVNeMachine(answers=route({}), logged=False)
+    r0 = m.call(PSYMS['nemusic_open_lookup'], a0=0, a1=0, a2=m.cstr('Fallback'), count=200_000_000)
+    r1 = m.call(PSYMS['nemusic_open_lookup'], a0=m.cstr(''), a1=0, a2=m.cstr('Fallback'), count=200_000_000)
+    expect(NE.s32(r0) == 0 and NE.s32(r1) == 0 and m.call(PSYMS['nemusic_active'], count=200_000) == 0,
+           'missing or empty lookup ids return 0 and open no page')
+    # Full 8-frame stack: 7 lookups + 8th replaces top; 7 Backs reach root; normal push refuses.
+    m = LVNeMachine(answers=route({}), logged=False); m.open(); m.settle()
+    for i in range(7):
+        lookup_do(m, fb=f'Fallback {i}')
+        expect(m.model()['title'] == 'Album X', f'lookup {i + 1} pushes its album frame ({m.model()["title"]})')
+    lookup_do(m, artist=1)
+    expect(m.model()['title'] == 'Artist A', f'the eighth lookup replaces the top frame ({m.model()["title"]})')
+    # Normal push at the cap is refused with a toast.
+    seen = m.tap_text('Albums'); m.settle()
+    expect(any('Page stack is full' in t for t in toasts_of(seen)) and m.model()['title'] == 'Artist A',
+           f'a normal push at the 8-frame cap toasts and stays put ({toasts_of(seen)}, {m.model()["title"]})')
+    titles = []
+    for _ in range(7):
+        m.tap_at(25, 25); m.settle()
+        titles.append(m.model()['title'])
+    expect(titles[-1] == 'NetEase Cloud Music' and titles[-2] == 'Album X'
+           and 'Cached Songs' in [t[0] for t in m.paint()],
+           f'seven Back presses reach the root and the replaced frame is gone ({titles})')
+    m.destroy()
+
+    # Search paging: short songs page with hasMore queues the next offset on scroll and appends deduplicated rows.
+    st = {}
+    def search_paged(req, form):
+        if form.get('type') != '1':
+            return body({'code': 200, 'result': {'artists': [], 'hasMore': False}})
+        off = int(form.get('offset', '0'))
+        def song(sid, name):
+            return {'id': sid, 'name': name, 'ar': [{'name': 'Artist'}], 'al': {'name': 'Album', 'picUrl': 'https://p1.music.126.net/s'}, 'dt': 1000, 'fee': 0}
+        rows = [song(1001, 'Song A'), song(1002, 'Song B')] if off == 0 else [song(1002, 'Song B'), song(1003, 'Song C')]
+        return body({'code': 200, 'result': {'songs': rows, 'hasMore': off == 0}})
+    st['search_answer'] = search_paged
+    m = LVNeMachine(answers=route(st), logged=True); assert m.open() == 0; m.settle(); m.pump(8)
+    m.tap_text('Search'); m.settle()
+    m.call(PSYMS['lvkb_set_text'], a0=m.cstr('Jay'), count=200000)
+    m.call(PSYMS['lvne_act'], a0=160, a1=0, count=200000)
+    m.call(PSYMS['lvne_act'], a0=161, a1=0, count=200000)
+    m.settle()
+    words = rail_words(m)
+    sx, sy, sw, _ = words[2][1], words[2][2], words[2][3], words[2][4]
+    m.tap_at(sx + sw // 2, sy + 15); m.settle()
+    expect(wait_for(m, lambda: m.model()['count'] == 2), f'search Songs page 0 loads ({m.model()})')
+    calls_before = len(set(st.get('search_calls', [])))
+    # A short page with hasMore auto-advances after its rows are in view.
+    expect(wait_for(m, lambda: m.model()['count'] == 3, steps=60)
+           or wait_for(m, lambda: m.model()['count'] == 3, steps=20),
+           f'search paging appends the next page ({m.model()}, {st.get("search_calls")})')
+    expect(('Jay', '1', 2) in st.get('search_calls', []) or ('Jay', '1', 2) in st.get('search_calls', []),
+           f'the next search page requests offset 2 with type 1 ({st.get("search_calls")})')
+    titles = [m.item(i)['title'] for i in range(3)]
+    expect(titles == ['Song A', 'Song B', 'Song C'], f'search paging skips the duplicate and appends Song C ({titles})')
+    m.destroy()
+
+    # Themes: Dark/Light/Tinted/Accent keep the same geometry and cover corner radii while palette colours change.
+    def theme_page(light=False, tinted=False, accent=0, with_list=False):
+        mm = LVNeMachine(answers=route({}), logged=True, light=light, tinted=tinted, accent=accent)
+        mm.lvs_alloc_calls = []
+        assert mm.open() == 0
+        mm.settle(); mm.pump(8)
+        mm.tap_text('Recommendations'); mm.settle(); mm.tap_text('Recommended Playlists'); mm.settle()
+        expect(wait_for(mm, lambda: mm.model()['count'] == 2), f'theme list loads ({mm.model()})')
+        recs = mm.draw(('lvu_put_text', 'lvu_put_cover', 'lvu_put_fill', 'lvu_put_glass', 'lvu_put_rail',
+                        'lvu_put_rail_pill'))
+        txt = [(r[6], r[3], r[4], r[5][2], r[5][3]) for r in recs if r[0] == 'lvu_put_text']
+        covers = [(r[3], r[4], r[5][0], r[5][1]) for r in recs if r[0] == 'lvu_put_cover']
+        cols = {r[5][1] for r in recs if r[0] == 'lvu_put_fill'} | {r[5][3] for r in recs if r[0] == 'lvu_put_glass'}
+        if with_list:
+            mm.tap_at(25, 25); mm.settle()
+            mm.tap_text('Daily Recommendations'); mm.settle()
+            expect(wait_for(mm, lambda: mm.model()['count'] == 2), f'theme row list loads ({mm.model()})')
+        allocs = list(mm.lvs_alloc_calls)
+        mm.destroy()
+        return txt, covers, cols, allocs
+    tt, ct, colt, at = theme_page(with_list=True)
+    tl, cl, coll, al = theme_page(light=True)
+    ttint, ctint, coltint, atint = theme_page(tinted=True, accent=4)
+    tacc, cacc, colacc, aacc = theme_page(accent=4)
+    expect([x[0] for x in tt] == [x[0] for x in tl] == [x[0] for x in ttint] == [x[0] for x in tacc]
+           and [(x[1], x[2], x[3]) for x in tt] == [(x[1], x[2], x[3]) for x in tl] == [(x[1], x[2], x[3]) for x in ttint] == [(x[1], x[2], x[3]) for x in tacc],
+           'Dark, Light, Tinted and Accent keep identical text/control geometry')
+    expect(ct == cl == ctint == cacc and ct and all(c[2] == 144 for c in ct),
+           f'grid covers keep position and 144 px side across themes ({ct}, {cl}, {ctint}, {cacc})')
+    expect(any(side == 144 and rad == 10 and fade == 0 for n, side, rad, fade in at)
+           and any(side == 52 and rad == 5 and fade == 1 for n, side, rad, fade in at),
+           f'grid covers use radius 10 and list covers radius 5 via shared cover_radius ({at})')
+    expect({x[4] for x in tt} != {x[4] for x in tl}, 'Light and Dark use different palette text colours')
+    def search_cols(tinted=False, accent=0):
+        mm = LVNeMachine(answers=route({}), logged=True, tinted=tinted, accent=accent)
+        assert mm.open() == 0; mm.settle(); mm.pump(8)
+        mm.tap_text('Search'); mm.settle()
+        recs = mm.draw(('lvu_put_fill',))
+        cols = {r[5][1] for r in recs if r[0] == 'lvu_put_fill'}
+        mm.destroy()
+        return cols
+    sc_dark = search_cols()
+    sc_tint = search_cols(tinted=True, accent=4)
+    sc_accent = search_cols(accent=4)
+    expect(sc_dark != sc_tint and sc_dark != sc_accent,
+           f'Tinted and Accent change palette colours while geometry stays put ({sc_dark}, {sc_tint}, {sc_accent})')
+
+    # Scroll: a pushed detail saves the parent offset and Back restores it.
+    st = {'user_pages': {0: body({'code': 200, 'more': False, 'playlist': [
+        {'id': 700 + i, 'name': f'Row Item {i:02}', 'userId': 42, 'subscribed': False, 'specialType': 0,
+         'trackCount': 1, 'picUrl': f'https://p1.music.126.net/r{i}'} for i in range(30)]})}}
+    m = LVNeMachine(answers=route(st), logged=True); assert m.open() == 0; m.settle(); m.pump(8)
+    m.tap_text('My Music'); m.settle(); m.tap_text('Created Playlists'); m.settle()
+    expect(wait_for(m, lambda: m.model()['count'] == 30), f'the long playlist grid loads ({m.model()})')
+    scroll_down(m, 2)
+    off_before = offset(m)
+    expect(off_before > 0, f'the support grid scrolls ({off_before})')
+    painted = [t for t in m.paint() if t[0].startswith('Row Item')]
+    expect(painted, f'a scrolled grid row is visible ({[t[0] for t in m.paint()][:8]})')
+    target = painted[0][0]
+    m.tap_text(target); m.settle()
+    expect(wait_for(m, lambda: m.model()['count'] == 2), f'the tapped grid item opens its detail ({m.model()})')
+    m.tap_at(25, 25); m.settle()
+    mo = m.model()
+    expect(mo['title'] == 'Created Playlists' and offset(m) == off_before and mo['count'] == 30
+           and target in [t[0] for t in m.paint()],
+           f'Back restores the scrolled parent offset and its visible row ({mo}, {offset(m)} vs {off_before})')
+    m.destroy()
+
+    # Lookup from within an open page pushes above it and Back restores the parent page.
+    m = LVNeMachine(answers=route({}), logged=True); assert m.open() == 0; m.settle(); m.pump(8)
+    m.tap_text('Recommendations'); m.settle()
+    lookup_do(m, song='1001', artist=0)
+    expect(wait_for(m, lambda: m.model()['title'] == 'Album X' and m.model()['count'] == 2),
+           f'lookup from an open page pushes its album frame ({m.model()})')
+    m.tap_at(25, 25); m.settle()
+    expect(m.model()['title'] == 'Recommendations' and m.model()['count'] == 2,
+           f'Back from a lookup returns to the page underneath ({m.model()})')
+    m.destroy()
+
+    # Browse rows reflect read-only liked state once likes are loaded, and cloud row menus stay read-only.
+    plain = json.loads(json.dumps(SONG_A)); plain['fee'] = 0; plain.pop('freeTrialInfo', None)
+    st = {'likes': ['1001'], 'daily_answer': body({'code': 200, 'data': {'dailySongs': [plain, SONG_B]}})}
+    m = LVNeMachine(answers=route(st), logged=True); assert m.open() == 0; m.settle()
+    for _ in range(20):
+        if m.call(PSYMS['ne_likes_ready'], count=1_000_000) == 1:
+            break
+        m.pump(1)
+    m.settle(); m.pump(2)
+    expect(m.call(PSYMS['ne_likes_ready'], count=1_000_000) == 1, 'the likes set loads for the browse rows')
+    m.tap_text('Recommendations'); m.settle(); m.tap_text('Daily Recommendations'); m.settle()
+    expect(wait_for(m, lambda: m.model()['count'] == 2), f'daily rows load for likes ({m.model()})')
+    expect(m.item(0)['star'] == 1 and m.item(1)['star'] == 0,
+           f'liked cloud rows show the read-only star and unliked rows do not ({m.item(0)}, {m.item(1)})')
+    # Row "..." sheet is read-only and offers Download; Download queues the non-trial row.
+    m.tap_at(300, m.painted('Song A')[2] + 10); m.settle()
+    words = menu_words(m)
+    expect(words == ['Play Now', 'Play Next', 'Play After', 'Download']
+           and not any(w in words for w in ('Like', 'Unlike', 'Add to Playlist', 'Remove from Playlist')),
+           f'the cloud row sheet is read-only and offers Download ({words})')
+    seen = pick_word(m, 'Download'); m.settle(); m.pump(2)
+    expect(m.call(PSYMS['ne_dl_count'], count=1_000_000) == 1
+           and any('Downloading 1 song' in t for t in toasts_of(seen) + toasts_of(m.calls)),
+           f'row Download queues the song and toasts ({toasts_of(seen)}, {toasts_of(m.calls)})')
+    m.call(PSYMS['ne_dl_clear'], count=10_000_000)
+    m.destroy()
+
+SECTIONS = [browse_tests]

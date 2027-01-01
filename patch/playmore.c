@@ -14,7 +14,7 @@
 #include "entries.h"
 #include "artists.h"
 #include "neplay.h"
-#include "nepage.h"
+#include "lvne.h"
 #include "playmore.h"
 
 static void *pm_flag_owner __attribute__((section(".scratch")));

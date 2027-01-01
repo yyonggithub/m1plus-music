@@ -956,7 +956,7 @@
 #define RM_QUEUE_ROWS 3 /* the Queue page's sheet: Play Next, Play After, Remove from Queue (docs/modules/queue.md) */
 #define RM_ALBUM_ROWS 6 /* the album long-press sheet (Albums, Home pins, Recently Played): Play, Shuffle | Pin / Unpin Album, Add to Playlist | Play Next, Play After */
 #define RM_HAIRS 2 /* the sheet's hairlines between groups: a sheet has at most three groups, no line inside a group */
-#define RM_NEMUSIC_ROWS 8 /* the NetEase m1plus_nemusic track sheet (rowmenu_bind_rows): Play Now | Play Next, Play After | Download, Cancel Download | Remove (a Cached Songs row); eight slots, the payload shows the rows it needs */
+#define RM_NEMUSIC_ROWS 8 /* the legacy NetEase row-sheet slots (rowmenu_bind_rows): Play Now | Play Next, Play After | Download, Cancel Download | Remove (a Cached Songs row); eight slots, the payload shows the rows it needs */
 #define RM_MAX_ROWS 8 /* rowmenu_t holds the largest sheet (the NetEase track sheet's eight rows) */
 #define RM_MAX_HAIRS 4 /* rowmenu_t holds the hairlines of the largest sheet (five groups at most) */
 #define RM_POPUP_ROWS 6 /* the floating form under a navbar "..." (rp_*, tools/pod_ui.py popup_menu; the library album page's and NetEase Cached Songs): up to six rows */

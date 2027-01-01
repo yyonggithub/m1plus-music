@@ -89,7 +89,16 @@
 #define BEAT_MS 80 /* animated playing-row equalizer bars (~12.5 FPS ambient partial redraw) */
 
 /* What a contact began on, below the items: a pill is HIT_PILL - its number; the heading's word; the head's picture and name; a segment is HIT_SEG - i; a filter chip is HIT_FILTER - flat index. */
-enum { HIT_NONE = -1, HIT_PILL = -2, HIT_ACT = -9, HIT_COVER = -10, HIT_NAME = -11, HIT_SEG = -12, HIT_FILTER = -16 };
+enum {
+    HIT_NONE = -1,
+    HIT_PILL = -2,
+    HIT_ACT = -9,
+    HIT_FOOT = -8,
+    HIT_COVER = -10,
+    HIT_NAME = -11,
+    HIT_SEG = -12,
+    HIT_FILTER = -16
+};
 
 typedef struct {
     int item; /* + 1, 0 none */
@@ -211,6 +220,7 @@ static const char *const *seg_labels(void) {
 }
 static int has_seg(void) { return (lst.m->head == LVL_TITLE || lst.m->head == LVL_COMPACT) && seg_count() > 0; }
 static int seg_y(void) { return (lst.m->head == LVL_COMPACT ? 6 : SG_TITLE_H) + (lst.under ? lst.under : 0) + 2; }
+static int stack_pills(void) { return has_seg() && lst.m->pill[0] != NULL; }
 
 static int filter_rows(void) { return lst.m->filters && lst.m->filter_count > 0 ? lst.m->filter_count : 0; }
 static int filter_chip_w(const lvl_chip *c) {
@@ -454,6 +464,7 @@ static unsigned line_px(void) { return lst.m->line_px ? (unsigned)lst.m->line_px
 /* The pills' y in the content, and where the head ends. */
 static int pill_y(void) {
     int h = lst.m->head;
+    if (stack_pills()) return seg_y() + SEG_H;
     if (h == LVL_COMPACT) return 8 + (lst.under ? lst.under : 0);
     if (h == LVL_ART) return DP_BTN_Y + (DP_BTN_H - SG_PILL_H) / 2;
     if (h == LVL_EPISODE) return lst.ep_pill_y;
@@ -468,7 +479,7 @@ static int head_end(void) {
     if (h == LVL_COMPACT) {
         int y = lst.under ? 6 + lst.under : 0;
         if (lst.m->pill[0]) y = pill_y() + SG_PILL_H + 8;
-        if (has_seg()) y = seg_y() + SEG_H;
+        if (has_seg() && !stack_pills()) y = seg_y() + SEG_H;
         return y + lst.flt_h;
     }
     if (h == LVL_ART) return DP_ROWS_Y;
@@ -483,6 +494,7 @@ static int head_end(void) {
     if (h == LVL_CIRCLE || h == LVL_NAME)
         return (h == LVL_NAME ? AL_HEAD_END - PH_SHIFT : AL_HEAD_END) - (lst.m->pill[0] ? 0 : SG_PILL_H + AL_PILL_GAP) -
                (!in_rows() && lst.m->cols == 2 ? GRID_ROW_GAP - LIST_ART_Y : 0);
+    if (stack_pills()) return pill_y() + SG_PILL_H + 8 + lst.flt_h;
     return (lst.m->pill[0]     ? SG_TOP
             : lst.m->plain_top ? lst.m->plain_top
                                : SG_TITLE_H) +
@@ -819,6 +831,10 @@ static int item_at(int x, int y) {
     if (lst.m->count && act_hit(x, y)) return HIT_ACT;
     if (lst.m->count && pinned(&py) >= 0 && y < py + hdr_h()) return HIT_NONE;
     if (y + lst.s.off < head_end()) return pill_hit(x, y);
+    if (lst.m->count && *lst.m->foot && lst.m->foot_ask) {
+        int fy = lst.content - SG_FOOT_H;
+        if (y + lst.s.off >= fy && y + lst.s.off < fy + SG_FOOT_H) return HIT_FOOT;
+    }
     if (!lst.m->count) return HIT_NONE;
     y += lst.s.off;
     a = line_at(y);
@@ -2324,7 +2340,9 @@ static void on_view(lv_event_t *e) {
         if (p.y < VIEW_Y || item_at(p.x, p.y - VIEW_Y) != hit) return;
         if (hit == HIT_ACT)
             lvu_ask(lst.m->act_ask, 0);
-        else if (hit >= 0) {
+        else if (hit == HIT_FOOT) {
+            if (lst.m->foot_ask) lvu_ask(lst.m->foot_ask, 0);
+        } else if (hit >= 0) {
             if (row_ask(hit, p) == lst.row_ask) lvu_ask(lst.row_ask, hit);
         } else if (hit <= HIT_FILTER) {
             const lvl_chip *c = filter_chip_at(HIT_FILTER - hit);

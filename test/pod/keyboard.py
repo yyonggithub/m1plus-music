@@ -85,15 +85,6 @@ def keyboard_machine(m=None):
 DONE = lambda: PSYMS['pod_lib_atoi']                          # on_done: records ('atoi', text)
 CANCEL = pod.FUNCTIONS['on_backtoplayer_onclick'][2]          # on_cancel: records ('on_backtoplayer_onclick',)
 
-def kopen(m, title=None, ph='Type here', initial=None, done=True, cancel=True, flags=0):
-    """keyboard_open(title, placeholder, initial, on_done, on_cancel, flags); the last two arguments are on the stack."""
-    m.setword(STACK + 16, CANCEL if cancel else 0)
-    m.setword(STACK + 20, flags)
-    s = lambda v: m.cstr(v) if v is not None else 0
-    r = m.call(PSYMS['keyboard_open'], a0=s(title), a1=s(ph), a2=s(initial), a3=DONE() if done else 0, count=40000000)
-    return r - (1 << 32) if r >= 1 << 31 else r
-
-
 def attach(m, flags=0, ph='Type here', tx=30, tw=228, cy=7, initial=None, on_change=True, on_go=True, win=None):
     """keyboard_attach(win, placeholder, text_x, text_w, caret_y, flags, on_change, on_go): on_change records ('atoi', text), on_go ('on_backtoplayer_onclick',)."""
     m.setword(STACK + 16, cy); m.setword(STACK + 20, flags)
@@ -635,80 +626,6 @@ def caps_tests(ctx):
     expect(raw_text(m) == 'AB' and locked(m), 'a password field has it')
     detach(m); attach(m, DEFS['KB_PASSWORD'])
     expect(lower(m), 'a new keyboard starts without it')
-
-
-def category_tests(ctx):
-    """The NetEase search mode on the keyboard page: keyboard_set_categories moves the field between Back and Now Playing, with the chips row directly below it."""
-    expect = ctx.expect
-    m = keyboard_machine()
-    assert kopen(m) == 0
-    m.canvas = m.alloc(0x80)
-    expect(m.call(PSYMS['keyboard_set_categories'], a0=0, a1=CANCEL, count=10_000_000) == 0
-           and shown(m, 'kb_cats') == (1, 1) and geo(m, 'kb_cats') == (0, PK.CAT_Y, 320, PK.CAT_H)
-           and 'kb_search_close' not in m.widgets
-           and geo(m, 'kb_capsule') == (PK.SFIELD_X, PK.SFIELD_Y, PK.SFIELD_W, PK.SFIELD_H)
-           and geo(m, 'kb_field') == (PK.SFIELD_X, PK.SFIELD_Y, PK.SFIELD_W, PK.SFIELD_H)
-           and geo(m, 'kb_mag') == (PK.SFIELD_MAG_X, PK.SFIELD_MAG_Y, 16, 16)
-           and geo(m, 'kb_hint')[:3] == (PK.SFIELD_TEXT_X, 0, PK.SFIELD_TEXT_W)
-           and geo(m, 'kb_text')[:3] == (PK.SFIELD_TEXT_X, 0, PK.SFIELD_TEXT_W)
-           and geo(m, 'kb_clear') == (PK.SFIELD_CLEAR_X, 0, PK.SFIELD_CLEAR_W, PK.SFIELD_H)
-           and shown(m, 'label_title')[0] == 0
-           and any(c == ('widget_set_prop_int', m.widgets['kb_capsule'], 'style:normal:round_radius', PK.SFIELD_R) for c in m.calls),
-           'keyboard_set_categories moves the field into the navbar between Back and Now Playing and hides the title before any search')
-    expect(shown(m, 'kb_clear') == (0, 0),
-           'the inner clear disc shows only with text; there is no round X outside the field')
-    typ(m, 'A')
-    expect(field(m) == 'A' and shown(m, 'kb_clear') == (1, 1),
-           'typing shows the inner clear disc')
-    run_evt(m, 'kb_clear', O['EVT_CLICK'])
-    expect(field(m) == '' and shown(m, 'kb_clear') == (0, 0),
-           'the inner clear disc empties the field and hides again')
-    ev = m.paint_event()
-    m.texts.clear(); m.text_styles.clear(); m.fills.clear()
-    run_evt(m, 'kb_cats', O['EVT_AFTER_PAINT'], ev)
-    texts = {t: r for t, r in m.texts}
-    selected = [t for (t, _), s in zip(m.texts, m.text_styles) if s == 'kb_cat_on']
-    expect(all(k in texts for k in PK.CATS) and selected == ['Artists']
-           and any(f[0] == 0xffeae5e5 for f in m.fills) and any(f[0] == 0xff1e1c1c for f in m.fills)
-           and any(f[0] == 0xff2e2c2e and f[1] == 0 and f[2] == PK.CAT_SEP_Y and f[3] == 320 and f[4] == 1 for f in m.fills)
-           and all(r[1] < PK.CAT_H for r in texts.values()),
-           f'the keyboard category chips paint all four labels directly below the search field with the separator line: Artists light with dark text ({m.texts})')
-    ax, ay, aw, ah = texts['Albums']
-    tx, ty = ax + aw // 2, WIN_Y + PK.CAT_Y + ay + ah // 2
-    ptr(m, 'kb_cats', 'down', tx, ty, 1000)
-    ptr(m, 'kb_cats', 'up', tx, ty, 1080)
-    expect(any(c[0] == 'on_backtoplayer_onclick' for c in m.calls), 'a category chip tap calls the keyboard category callback')
-    m.texts.clear(); m.text_styles.clear()
-    run_evt(m, 'kb_cats', O['EVT_AFTER_PAINT'], ev)
-    selected = [t for (t, _), s in zip(m.texts, m.text_styles) if s == 'kb_cat_on']
-    expect(selected == ['Albums'], f'the tapped category becomes the selected m1plus Search pill ({selected})')
-    m2 = keyboard_machine()
-    assert kopen(m2) == 0
-    expect(m2.call(PSYMS['keyboard_set_categories'], a0=2, a1=0, count=10_000_000) == 0
-           and shown(m2, 'kb_cats') == (1, 1),
-           'keyboard_set_categories accepts an initial Songs selection without a callback')
-
-    # Light mode maps the category strip and separator through the palette instead of drawing raw black.
-    import palette as L
-    ml = keyboard_machine()
-    ml.fs['/mnt/data/m1plus/appearance-background'] = b'2\n'
-    assert kopen(ml) == 0
-    ml.canvas = ml.alloc(0x80)
-    expect(ml.call(PSYMS['keyboard_set_categories'], a0=0, a1=0, count=10_000_000) == 0, 'the Light-theme category row is shown')
-    ev = ml.paint_event()
-    ml.fills.clear()
-    run_evt(ml, 'kb_cats', O['EVT_AFTER_PAINT'], ev)
-    lf = list(ml.fills)
-
-    def flipw(c):
-        r, g, b, a = c & 255, c >> 8 & 255, c >> 16 & 255, c >> 24 & 255
-        f = L.flip((r, g, b, a))
-        return (f[0] | f[1] << 8 | f[2] << 16 | (f[3] if len(f) > 3 else a) << 24)
-
-    expect(any(f[0] == flipw(0xff000000) and f[1:] == (0, 0, 320, PK.CAT_H) for f in lf)
-           and any(f[0] == flipw(0xff2e2c2e) and f[1:] == (0, PK.CAT_SEP_Y, 320, 1) for f in lf)
-           and not any(f[0] in (0xff000000, 0xff2e2c2e) for f in lf),
-           f'Light mode maps the keyboard category strip and its separator through the palette ({lf[:4]})')
 
 
 # ====================================================================================================================================
@@ -2048,4 +1965,4 @@ def caret_tests(ctx):
     expect(not seen and Sets.n == n and box(m)[0] == X0 + W('…') - 1 + 40, 'the moves after it measure nothing again, on the new table')
 
 
-SECTIONS = [base_tests, caps_tests, category_tests, password_tests, gap_tests, asset_tests, setting_tests, zh_tests, zh_search_tests, zh_limit_tests, strip_tests, hit_tests, lang_gap_tests, french_tests, primary_tests, accent_tests, caret_tests]   # tools/check.py runs each as its own task
+SECTIONS = [base_tests, caps_tests, password_tests, gap_tests, asset_tests, setting_tests, zh_tests, zh_search_tests, zh_limit_tests, strip_tests, hit_tests, lang_gap_tests, french_tests, primary_tests, accent_tests, caret_tests]   # tools/check.py runs each as its own task

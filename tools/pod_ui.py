@@ -3834,103 +3834,6 @@ def build_wifisec_page(page):
     return root
 
 
-def _nemusic_search_field():
-    """The NetEase search header's field (patch/nepage.c): m1plus Search's 201 x 36 capsule between Back and Now Playing in the
-    navbar, hidden on non-search frames; the payload shows it and sets the text, hint and inner clear button."""
-    f = hidden(Widget('view', PK.SFIELD_X, PK.SFIELD_Y, PK.SFIELD_W, PK.SFIELD_H, [('name', 'ne_sfield')]))
-    for st in STATES:
-        styled(f, (st,), 'bg_color', PK.KB_BG)
-        styled(f, (st,), 'border_width', '0')
-        styled(f, (st,), 'round_radius', str(PK.SFIELD_R))
-    mag = Widget('image', PK.SFIELD_MAG_X, PK.SFIELD_MAG_Y, 16, 16, [('name', 'ne_sfield_mag'), ('image', 'qk_mag'), ('draw_type', 'center'), ('sensitive', 'false')])
-    hint = label('ne_sfield_hint', PK.SFIELD_TEXT_X, 0, PK.SFIELD_TEXT_W, PK.SFIELD_H, '', 18, PLACEHOLDER_RGB, 'left')
-    text = label('ne_sfield_text', PK.SFIELD_TEXT_X, 0, PK.SFIELD_TEXT_W, PK.SFIELD_H, '', 18, INK_RGB, 'left')
-    for lab in (hint, text):
-        lab.set('sensitive', 'false')
-        styled(lab, ('normal',), 'text_align_v', 'middle')
-    f.children = [mag, hint, text]
-    return f
-
-
-def _nemusic_search_clear():
-    # 44 x 44 touch target centred on the 36 px field's clear glyph (x 220..264, y 3..47).
-    return hidden(Widget('button', PK.SFIELD_X + PK.SFIELD_CLEAR_X - 4, PK.SFIELD_Y - 4, 44, 44, [
-        ('name', 'ne_sfield_clear'), ('enable', 'true'), ('style', 'img_btn_style'),
-        ('style:pressed:icon', 'qk_clear'), ('style:normal:icon', 'qk_clear'), ('style:over:icon', 'qk_clear')]))
-
-
-
-def build_nemusic_page(page):
-    """NetEase Cloud Music main window (patch/nepage.c; docs/modules/netease.md): the glass navbar (Back, the small title, "..." and Now Playing; Search is a root row, with the fixed search field between Back and Now Playing on search frames), a stock list holding one content view painted by the payload (large title, rows, quality value), the hidden Play / Shuffle pills and the unlogged sign-in / import pills, the status line and spinner, the hidden text styles, the shared view-sort card (Select only), the select bar, the six-row track sheet and the "..." account popup last."""
-    o = OFFSETS
-    root = Widget('window', 0, 0, 0, 0, [('name', page.name)])
-    styled(root, ('normal', 'disable', 'focused'), 'bg_color', '#000000')
-    nb = navbar(page.title, more_left=True)   # the capsule [... | Now Playing]: "..." is its left cap at 214, as on the Artists page
-    nb.children[0].set('visible', 'false')   # the small title: the payload shows it once the large title has scrolled away
-    nb.children.append(_nemusic_search_field())
-    nb.children.append(_nemusic_search_clear())
-    nb.children.append(selall_button())
-    root.children.append(nb)
-    lv = stock_list([], True)
-    lv.set('name', 'nemusic_listview')
-    sv = lv.children[0]
-    sv.set('name', 'nemusic_scrollview')
-    view = Widget('view', 0, 0, SCREEN_W, GRID_VIEW_H, [('name', 'nemusic_view')])
-    styled(view, ('normal',), 'bg_color', '#000000')
-    title = large_title('nemusic_title', page.title)
-    play = hidden(sg_pill('ne_play', o['SG_PILL_X0'], o['SG_PILL_Y'], 'Play', 'sg_play', down=SG_PILL_PRESS_RGB))
-    shuffle = hidden(sg_pill('ne_shuffle', o['SG_PILL_X1'], o['SG_PILL_Y'], 'Shuffle', 'sg_shuffle', down=SG_PILL_PRESS_RGB))
-    scan = _oa_pill('ne_scan', 16, 100, 288, 40, 16)
-    scan.set(*pod_i18n.text_prop('Scan with NetEase Cloud Music'))
-    imp = _oa_pill('ne_import', 16, 152, 288, 40, 16)
-    imp.set(*pod_i18n.text_prop('Import Cookie'))
-    sel = hidden(Widget('button', 272, o['SG_PILL_Y'] - 2, 44, 44, [('name', 'ne_select'), ('enable', 'true')]))
-    flat_pill(sel, SG_PILL_RGB, SG_PILL_DOWN_RGB, 20, SG_PILL_OFF_RGB, INK_RGB, SG_PILL_PX, '#666666', icon='pod_ic_vsselect')
-    view.children = [title, play, shuffle, sel, scan, imp]
-    sv.children.append(view)
-    root.children.append(lv)
-    root.children.append(nav_fade(shown=False))
-    status = hidden(label('label_status', 12, 246, SCREEN_W - 24, 104, '', 18, SUB_RGB, 'center'))
-    for st in ('normal', 'disable', 'focused'): styled(status, (st,), 'text_align_v', 'middle')
-    root.children.append(status)
-    root.children.append(hidden(wf_image('ne_spin', (SCREEN_W - WF_SPIN_PX) // 2, room_y(WF_SPIN_PX) - 26, WF_SPIN_PX, WF_SPIN_PX, 'wf_spin0', 'default')))
-    root.children += style_labels((('label_row_title', LIST_TITLE_PX, INK_RGB), ('label_row_sub', LIST_SUB_PX, SUB_RGB),
-                                   ('label_badge', 12, SUB_RGB, 'center'), ('label_chip_on', 16, INK_RGB, 'center'),
-                                   ('label_chip_off', 16, SUB_RGB, 'center'), ('label_search_text', 18, INK_RGB, 'left'),
-                                   ('label_search_hint', 18, PLACEHOLDER_RGB, 'left'), ('label_search_chip', 16, INK_RGB, 'center'),
-                                   ('label_search_chip_on', 16, SURFACE_RGB, 'center'), ('label_grid_title', 18, INK_RGB, 'left'),
-                                   ('label_grid_sub', 15, SUB_RGB, 'left')),
-                                  {'label_search_chip': SURFACE_RGB, 'label_search_chip_on': '#E5E5EA'})
-    val = hidden(label('label_quality_value', 0, 0, 10, 10, '', 18, SUB_RGB, 'right'))
-    styled(val, ('normal',), 'text_align_v', 'middle')
-    root.children.append(val)
-    root.children += azlist_labels()
-    rail, bubble = azlist_rail()
-    root.children.append(hidden(rail))
-    root.children.append(bubble)
-    scrim, card = view_sort_card(sort_keys=('Default', 'Title', 'Tracks', 'Plays'), view_keys=('Grid', 'List'),
-                                 act_keys=('Select', 'Refresh Data'),
-                                 act_glyphs=('pod_ic_vsselect', 'pod_ic_vsrefresh'))
-    root.children.extend((scrim, card))
-    bar = select_bar('ne_bar', [('ne_dl', 'dl'), ('ne_next', 'next'), ('ne_after', 'after')])
-    # A 300 px view keeps Move to Folder at x 16 over the centred 180 px capsule.
-    bar.x, bar.w = (SCREEN_W - 300) // 2, 300
-    for b in bar.children: b.x += (300 - 3 * SB_SLOT_W) // 2
-    move = hidden(Widget('button', 6, (SB_BTN_H - o['SG_PILL_H']) // 2, 288, o['SG_PILL_H'], [
-        ('name', 'ne_move'), ('enable', 'true'), pod_i18n.text_prop('Move to Folder')]))
-    flat_pill(move, LP_PILL_RGB, LP_PILL_DOWN_RGB, o['SG_PILL_R'], RAISED_RGB, '#000000', SG_PILL_PX, LP_PILL_DIM_RGB)
-    bar.children.append(move)
-    root.children.append(bar)
-    cancel = hidden(Widget('button', 16, CLIENT_H - o['SG_BAR_H'] + (o['SG_BAR_H'] - o['SG_PILL_H']) // 2,
-                           SCREEN_W - 32, o['SG_PILL_H'], [
-                               ('name', 'ne_cancel'), ('enable', 'true'), pod_i18n.text_prop('Cancel')]))
-    flat_pill(cancel, LP_PILL_RGB, LP_PILL_DOWN_RGB, o['SG_PILL_R'], RAISED_RGB, '#000000', SG_PILL_PX, LP_PILL_DIM_RGB)
-    root.children.append(cancel)
-    root.children.extend(row_menu(album=True, net=True))
-    root.children.extend(popup_menu())
-    return root
-
-
 # NetEase sign-in / account page (patch/nelogin.c, docs/modules/netease.md): a white rounded QR card, status line, two action pills,
 # and the account view's nickname / VIP line / Sign Out button. NEQR_CARD is the white card; the code view inside is 270 x 270 at (9, 9)
 # so the 37 modules at 6 px plus a 4-module quiet zone (24 px) sit centred, 33 px from the card edge.
@@ -3989,8 +3892,6 @@ def build_nelogin_page(page):
 
 
 def build_page(page):
-    if page.kind == 'nemusic':
-        return build_nemusic_page(page)
     if page.kind == 'nelogin':
         return build_nelogin_page(page)
     if page.kind == 'bluetooth':
@@ -4121,7 +4022,6 @@ def build_page(page):
 EMIT_ASSETS = frozenset({
     'm1plus_lvgl',
     'm1plus_lvgl_fs',
-    'm1plus_nemusic',
     'm1plus_nelogin',
     'm1plus_netquality',
     'm1plus_necache',

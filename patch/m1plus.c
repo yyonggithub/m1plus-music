@@ -143,7 +143,7 @@ static const char HOME_NAMES[18][3] = {"0", "1",  "2",  "3",  "4",  "5",  "6",  
 #include "genresplit.h" /* Split Genres */
 #include "nequal.h"
 #include "neaudio.h"
-#include "nepage.h"
+#include "lvne.h"
 #include "lvhost.h"
 #include "lvhome.h"
 #include "lvset.h"
@@ -972,7 +972,7 @@ int pod_open_wifitransfer(void) { return open_page(POD_WIFITRANSFER_PAGE, 0); }
 /* The Volume page, for the status bar tap (patch/volume.c vol_tap_open): the normal instance, with Back. */
 int pod_open_volume(void) { return open_page(POD_VOLUME_PAGE, 0); }
 
-/* The NetEase Settings page, for the root "..." popup (patch/nepage.c): the normal instance, with Back. */
+/* The NetEase Settings page, for the root "..." popup (patch/neset.c): the normal instance, with Back. */
 int pod_open_neset(void) { return open_page(POD_NESET_PAGE, 0); }
 int pod_open_nemusic(void) { return nemusic_open(); }
 

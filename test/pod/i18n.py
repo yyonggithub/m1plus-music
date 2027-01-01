@@ -245,7 +245,7 @@ def run(ctx):
         if page.kind == 'pdcfg': labels = list(enumerate(pod_pages.PULLDOWN_TILES))   # the Control Center page's rows are the tiles, between the mark and the handle
         keys = [(english, [c for c in tree.find(f'pod_row{i}').children if c.type == 'hscroll_label'][0].w) for i, english in labels]
         for loc in LOC:
-            if pod_i18n.key_for(page.title) and page.kind not in ('songs', 'grid', 'nemusic'):   # the Songs page's small title is hidden by the payload where it does not fit (test/pod/songs.py); the Albums page's is cut with an ellipsis (below); the NetEase page's is cut to the room by m1_fit (patch/nepage.c np_set_title, test/pod/netease.py ui_tests)
+            if pod_i18n.key_for(page.title) and page.kind not in ('songs', 'grid'):   # the Songs page's small title is hidden by the payload where it does not fit (test/pod/songs.py); the Albums page's is cut with an ellipsis (below)
                 w = width(tr_text(loc, pod_i18n.key_for(page.title)), title_px)
                 if w > lt.w: over.append((page.key, 'title', loc, w, lt.w))
             for english, room in keys:
@@ -429,7 +429,7 @@ def run(ctx):
     expect(not head_over, f'the Custom Wallpaper heading fits one line in all 13 languages ({head_over})')
     expect(not over, f'messages, the cover page, the album buttons and count line fit in all languages ({over[:4]})')
 
-    # NetEase artist browsing (patch/nepage.c): the nine new keys exist in every table and fit their 16 px filter chips
+    # NetEase artist browsing (patch/lvne.c): the keys exist in every table and fit their 16 px filter chips
     # (4 px minimum padding and 2 px gap on area/type, 12 px padding on the initial labels) and the 222 px artist/menu
     # row text (20 px) in all 13 languages. Area/type wrap into x 5..315; only multi-chip lines stretch to fill it.
     artist_keys = ('Chinese', 'Western', 'Japanese', 'Korean', 'Other', 'Male', 'Female', 'Group', 'Hot Songs')

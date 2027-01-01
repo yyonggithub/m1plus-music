@@ -1338,7 +1338,7 @@ def own_roles_tests(ctx):
 
 
 def shared_light_roles_tests(ctx):
-    """The shared Light theme roles: destructive red, own star/dots bitmaps, A-Z selected disc/text and chevrons."""
+    """The shared Light theme roles: destructive red, row-sheet glyph bitmap and the shared chevron."""
     expect = ctx.expect
     import pod_roles
 
@@ -1360,85 +1360,21 @@ def shared_light_roles_tests(ctx):
     expect(contrast(red_light[:3], (L.PAPER,) * 3) >= 3 and contrast(red_light[:3], (L.PAPER,) * 3) > contrast(red[:3], (L.PAPER,) * 3),
            f'the Light destructive red is readable on paper and stronger than #FF6B6B ({contrast(red_light[:3], (L.PAPER,) * 3):.2f}:1)')
 
-    # Own glyph bitmaps (the row "..." and the favourite star): Light decodes the alpha channel (box 3) and flips rgb;
-    # both are invalidated when the look changes.
+    # Shared row-sheet glyph bitmap: Light decodes the alpha channel (box 3) and flips rgb.
     sz = 24
     cov = [(i * 13 + 7) % 250 + 3 for i in range(sz * sz)]
     raw_light = b''.join(struct.pack('<4B', L.INK, L.INK, L.INK, c) for c in cov)
     raw_dark = b''.join(struct.pack('<4B', 255, 255, 255, c) for c in cov)
     rgb = lambda c: word(L.map_colour(px(c), 'light', 'neutral')) & 0xffffff
     m = LM(b'2\n'); m.load_image = 0; m.images['rm_dots'] = (sz, sz, raw_light)
-    b = m.call(PSYMS['nerowmenu_make_bmp'], a0=0x23000000, a1=m.cstr('rm_dots'), a2=sz, a3=O['RM_DOTS_RGB'], count=20_000_000)
+    b = m.call(PSYMS['rowmenu_make_bmp'], a0=0x23000000, a1=m.cstr('rm_dots'), a2=sz, a3=O['RM_DOTS_RGB'], count=20_000_000)
     _, _, got = bits(m, b)
     want = [(c << 24) | rgb(O['RM_DOTS_RGB']) for c in cov]
-    expect(got == tuple(want), f'nerowmenu_make_bmp Light uses the image alpha as coverage and the flipped #8C8C8C rgb ({[hex(p) for p in got[:4]]})')
+    expect(got == tuple(want), f'rowmenu_make_bmp Light uses the image alpha as coverage and the flipped #8C8C8C rgb ({[hex(p) for p in got[:4]]})')
     m = LM(); m.load_image = 0; m.images['rm_dots'] = (sz, sz, raw_dark)
-    b = m.call(PSYMS['nerowmenu_make_bmp'], a0=0x23000000, a1=m.cstr('rm_dots'), a2=sz, a3=O['RM_DOTS_RGB'], count=20_000_000)
+    b = m.call(PSYMS['rowmenu_make_bmp'], a0=0x23000000, a1=m.cstr('rm_dots'), a2=sz, a3=O['RM_DOTS_RGB'], count=20_000_000)
     _, _, got = bits(m, b)
-    expect(got == tuple((c << 24) | (O['RM_DOTS_RGB'] & 0xffffff) for c in cov), 'nerowmenu_make_bmp Dark stays the source coverage and #8C8C8C rgb')
-
-    m = LM(b'2\n', hook=True); m.load_image = 0; m.images['rm_dots'] = (sz, sz, raw_light)
-    for n in ('rm_scrim', 'rm_card', 'rm_item0'): m.widgets[n] = m.alloc(0x180)
-    rm = m.alloc(0x800)
-    r = m.call(PSYMS['nerowmenu_bind_rows'], a0=rm, a1=0x23000000, a2=1, count=20_000_000)
-
-    def paint_rm(mm, menu):
-        mm.setword(STACK + 16, 0); mm.setword(STACK + 20, 44); mm.setword(STACK + 24, 100)
-        mm.call(PSYMS['nerowmenu_paint'], a0=mm.alloc(0x80), a1=menu, a2=300, a3=0, count=20_000_000)
-    paint_rm(m, rm)
-    old = m.blits[-1][0]
-    m.images['rm_dots'] = (sz, sz, raw_dark)
-    m.fs[BG_FILE] = b'0\n'; m.call(PSYMS['pal_bg_set'], a0=0, count=2_000_000)
-    paint_rm(m, rm)
-    new = m.blits[-1][0]
-    expect(r == 1 and new != old and old not in m.bitmaps,
-           f'the cached row "..." bitmap is rebuilt when Light/Dark changes ({old:#x} -> {new:#x})')
-    _, _, got = bits(m, new)
-    expect(got == tuple((c << 24) | (O['RM_DOTS_RGB'] & 0xffffff) for c in cov),
-           f'the rebuilt row "..." uses the Dark rgb and coverage ({[hex(p) for p in got[:3]]})')
-    m.call(PSYMS['nerowmenu_free'], a0=rm, count=2_000_000)
-
-    # fs_star_after: the favourite star follows the same Light decoding/flip and cache invalidation.
-    m = LM(b'2\n', hook=True); m.load_image = 0; m.images['sg_star'] = (O['FS_STAR'], O['FS_STAR'], b''.join(
-        struct.pack('<4B', L.INK, L.INK, L.INK, c) for c in cov[:O['FS_STAR'] * O['FS_STAR']]))
-    canvas = m.alloc(0x80); tile = m.alloc(0x100); m.u.mem_write(tile, bytes(0x100))
-    title = m.alloc(16); m.u.mem_write(title, struct.pack('<4I', ord('T'), ord('i'), ord('t'), 0))
-    m.setword(tile + 0x18, 3); m.setword(tile + 0x20, title)
-    m.setword(STACK + 16, 12); m.setword(STACK + 20, O['LIST_TITLE_H']); m.setword(STACK + 24, 100)
-    m.call(PSYMS['fs_star_after'], a0=canvas, a1=0x23000000, a2=tile, a3=10, count=20_000_000)
-    old = m.blits[-1][0]
-    _, _, got = bits(m, old)
-    star_rgb = word(L.map_colour(px(O['FS_STAR_RGB']), 'light', 'neutral')) & 0xffffff
-    scov = cov[:O['FS_STAR'] * O['FS_STAR']]
-    expect(got == tuple((c << 24) | star_rgb for c in scov),
-           f'fs_star_after Light uses the alpha coverage and flipped #8E8E93 rgb ({[hex(p) for p in got[:3]]})')
-    m.images['sg_star'] = (O['FS_STAR'], O['FS_STAR'], b''.join(
-        struct.pack('<4B', 255, 255, 255, c) for c in scov))
-    m.fs[BG_FILE] = b'0\n'; m.call(PSYMS['pal_bg_set'], a0=0, count=2_000_000)
-    m.setword(STACK + 16, 12); m.setword(STACK + 20, O['LIST_TITLE_H']); m.setword(STACK + 24, 100)
-    m.call(PSYMS['fs_star_after'], a0=canvas, a1=0x23000000, a2=tile, a3=10, count=20_000_000)
-    new = m.blits[-1][0]
-    _, _, got = bits(m, new)
-    expect(new != old and old not in m.bitmaps and got == tuple((c << 24) | (O['FS_STAR_RGB'] & 0xffffff) for c in scov),
-           f'the cached favourite star is rebuilt for Dark ({old:#x} -> {new:#x})')
-
-    # A-Z selected disc: mapped through the palette so Light Neutral pairs the dark disc with the light selected letter.
-    def disc(mode):
-        m = LM(mode, hook=True)
-        az = m.alloc(0x400); m.u.mem_write(az, bytes(0x400))
-        before = set(m.bitmaps)
-        m.call(PSYMS['az_make_disc'], a0=az, count=20_000_000)
-        b = next(iter(set(m.bitmaps) - before))
-        w, h, got = bits(m, b)
-        return got[(h // 2) * w + w // 2]
-    fill = 0xffeceeee
-    light_disc = disc(b'2\n'); dark_disc = disc(None)
-    light_text = word(L.map_colour(px(0xff000000), 'light', 'neutral'))
-    dark_text = word(L.map_colour(px(0xff000000), 'black', 'neutral'))
-    expect(light_disc == word(L.map_colour(px(fill), 'light', 'neutral')) and dark_disc == fill,
-           f'az_make_disc maps its Neutral fill through the palette ({light_disc:#x}, {dark_disc:#x})')
-    expect(contrast(px(light_disc)[:3], px(light_text)[:3]) >= 4.5 and contrast(px(dark_disc)[:3], px(dark_text)[:3]) >= 4.5,
-           f'A-Z selected disc/text keeps at least 4.5:1 in Light Neutral and Dark ({contrast(px(light_disc)[:3], px(light_text)[:3]):.1f}, {contrast(px(dark_disc)[:3], px(dark_text)[:3]):.1f})')
+    expect(got == tuple((c << 24) | (O['RM_DOTS_RGB'] & 0xffffff) for c in cov), 'rowmenu_make_bmp Dark stays the source coverage and #8C8C8C rgb')
 
     # Chevron: the generated list glyph follows the palette (#8A8A8A Dark, flipped in Light, like the pod_chev asset).
     def chev(mode):
@@ -1454,54 +1390,7 @@ def shared_light_roles_tests(ctx):
            and [p >> 24 for p in light_px] == [p >> 24 for p in dark_px] and any(p >> 24 for p in dark_px),
            f'the shared chevron maps #8A8A8A through the palette in Light and keeps its coverage ({sorted({p & 0xffffff for p in light_px})}, {sorted({p & 0xffffff for p in dark_px})})')
 
-    # Live look changes: the A-Z disc and chevron rebuild during paint instead of keeping the old look.
-    def az_tool(m):
-        maxs, items = O['SG_MAX_SEC'], O['SG_RAIL_ITEMS']
-        o_sec_letter = 8 + 4 * maxs
-        o_years = o_sec_letter + maxs
-        o_sec_year = o_years + 8
-        o_rail_sec = o_sec_year + 2 * maxs
-        o_rail_label = (o_rail_sec + items + 1) & ~1
-        o_hdr_h = (o_rail_label + 2 * items + 3) & ~3
-        o_win = o_hdr_h + 8
-        o_disc = o_win + 8 * 4
-        o_rail_on = o_disc + 4 * 6
-        o_rail_i = o_rail_on + 4
-        az = m.alloc(0x600); m.u.mem_write(az, bytes(0x600))
-        m.setword(az + 4, 1)                    # nsec
-        m.setword(az + o_years, 0)
-        m.setword(az + o_hdr_h, 0)
-        m.setword(az + o_rail_on, 1)
-        m.setword(az + o_rail_i, 0)
-        m.u.mem_write(az + o_sec_letter, b'A')
-        return az
-
-    def disc_px(mm, b):
-        if not b or b not in mm.bitmaps: return None
-        w, h, got = bits(mm, b)
-        return got[(h // 2) * w + w // 2]
-
-    m = LM(b'2\n', hook=True)
-    az = az_tool(m)
-    before = set(m.bitmaps)
-    m.call(PSYMS['az_make_disc'], a0=az, count=20_000_000)
-    old = next(iter(set(m.bitmaps) - before))
-    ev = m.alloc(0x40); canvas = m.alloc(0x80)
-    m.u.mem_write(ev, bytes(0x40)); m.setword(ev + O['EVENT_PAINT_CANVAS'], canvas)
-    m.fs[BG_FILE] = b'0\n'; m.call(PSYMS['pal_bg_set'], a0=0, count=2_000_000)
-    m.blits = []
-    m.call(PSYMS['az_rail_paint'], a0=az, a1=ev, count=20_000_000)
-    new = m.blits[-1][0] if m.blits else 0
-    expect(new and new != old and old not in m.bitmaps and disc_px(m, new) == fill,
-           f'az_rail_paint rebuilds the disc for a Light -> Dark look change ({old:#x} -> {new:#x}, {disc_px(m, new)})')
-    m.fs[BG_FILE] = b'2\n'; m.call(PSYMS['pal_bg_set'], a0=2, count=2_000_000)
-    m.blits = []
-    m.call(PSYMS['az_rail_paint'], a0=az, a1=ev, count=20_000_000)
-    back = m.blits[-1][0] if m.blits else 0
-    expect(back and back != new and new not in m.bitmaps and disc_px(m, back) == light_disc,
-           f'az_rail_paint rebuilds the disc for a Dark -> Light look change ({new:#x} -> {back:#x}, {disc_px(m, back)})')
-    m.call(PSYMS['az_free'], a0=az, count=2_000_000)
-
+    # Live look changes: the shared chevron rebuilds on a look change instead of keeping the old look.
     expect('m1_sync_chevron' in PSYMS, 'the shared chevron has a look-aware paint refresh')
     if 'm1_sync_chevron' in PSYMS:
         m = LM(b'2\n', hook=True); look = m.alloc(4); m.setword(look, 0)

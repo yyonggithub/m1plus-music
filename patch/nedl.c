@@ -10,7 +10,7 @@
 #include "netfile.h"
 #include "curlopts.h"
 #include "neapi.h"
-#include "nepage.h"
+#include "lvne.h"
 #include "nequal.h"
 #include "neaudio.h"
 #include "nestream.h"

@@ -27,6 +27,11 @@ def LV():
     return sibling('lvgl')
 
 
+def LNE():
+    """The LVGL NetEase feature test module (browse page machine)."""
+    return sibling('lvne')
+
+
 def _iso(m):
     """Replacement for payload functions after machine construction."""
     iso = type('Iso', (), {})()
@@ -386,6 +391,7 @@ def timer_tests(ctx):
     expect = ctx.expect
     NE_ = NE()
     L = LV()
+    LNE_ = LNE()
 
     # LVGL dark timer is 1 s rather than 250 ms; foreground restores the fast tick.
     m = L.LVM(); assert m.open() == 0
@@ -397,12 +403,12 @@ def timer_tests(ctx):
     expect(m.timers[-1][1] in (8, 20), f'LVGL lit tick restores the fast timer ({m.timers[-1][1]})')
     m.destroy()
 
-    # Export: 50 ms while its page is visible/lit; 1 s dark/hidden; foreground steps and retimes immediately.
-    m = NE_.page_m([], logged=False)
+    # Export: 50 ms while its LVGL page is visible/lit; 1 s dark/hidden; wake steps and retimes immediately.
+    m = LNE_.LVNeMachine(answers=LNE_.route({}), logged=False)
     NE_._cache_file(m, '9001', 'flac', b'fLaC' + b'a' * 40)
     NE_._cache_index(m, [{'id': '9001', 'title': 'Export Timer', 'sub': 'A', 'album': 'B', 'size': 44, 'dur': 1000,
                           'last': 1, 'saved': 1, 'type': 'flac'}])
-    expect(NE_.page_open(m) == 0, 'NetEase page opens for the export timer check')
+    assert m.open() == 0; m.settle()
     ptrs = m.alloc(8); m.setword(ptrs, m.cstr('9001'))
     expect(NE_.s32(m.call(PSYMS['ne_export_arm'], a0=ptrs, a1=1, count=20_000_000)) == 1, 'export arms')
     before = len(m.timers)
@@ -410,61 +416,53 @@ def timer_tests(ctx):
     expect(NE_.s32(m.call(PSYMS['ne_export_begin'], a0=m.cstr('/mnt/mmc/Music'), count=20_000_000)) == 1,
            'export begins')
     new = m.timers[before:]
-    expect(new and new[0][1] == 50, f'export starts at 50 ms while visible and lit ({new[:1]})')
+    expect(new and new[0][1] == 50, f'export starts at 50 ms while the LVGL page is visible and lit ({new[:1]})')
     ecb = new[0][0]
     m.screen(0); m.calls = []
     m.call(ecb, a0=0, count=120_000_000)
     expect(any((c[0] == 'timer_modify' and c[2] == 1000) or (c[0] == 'timer_add' and c[2] == 1000) for c in m.calls),
            'a dark export tick slows the export timer to 1 s')
+    m.call(PSYMS['lvh_on_dark'], count=L.BIG)
     m.screen(1); m.calls = []
-    fn, ctx = m.bound[(m.window, O['EVT_WINDOW_TO_FG'])]
-    m.call(fn, a0=ctx, a1=0, count=120_000_000)
-    expect(any(c[0] == 'timer_modify' and c[2] == 50 for c in m.calls),
-           'returning to the NetEase page steps the export and restores 50 ms')
+    m.call(PSYMS['lvh_on_wake'], count=L.BIG); m.tick(); expect_calls = list(m.calls)
+    expect(any(c[0] == 'timer_modify' and c[2] == 50 for c in expect_calls),
+           f'waking the LVGL page steps the export and restores 50 ms ({[c for c in expect_calls if c[0].startswith("timer")]})')
     m.calls = []
-    bfn, bctx = m.bound[(m.window, O['EVT_WINDOW_TO_BG'])]
-    m.call(bfn, a0=bctx, a1=0, count=120_000_000)
-    expect(any(c[0] == 'timer_modify' and c[2] == 1000 for c in m.calls),
-           'backgrounding the NetEase page slows an active export to 1 s')
+    m.top_main = 0x20001000
+    m.call(ecb, a0=0, count=120_000_000)
+    expect(any(c[0] in ('timer_modify', 'timer_add') and c[2] == 1000 for c in m.calls),
+           f'hiding the NetEase page slows an active export to 1 s ({[c for c in m.calls if c[0].startswith("timer")]})')
+    m.top_main = L.WIN; m.call(PSYMS['lvh_on_dark'], count=L.BIG); m.calls = []
+    m.call(PSYMS['lvh_on_wake'], count=L.BIG); m.tick()
+    expect(any(c[0] in ('timer_modify', 'timer_add') and c[2] == 50 for c in m.calls),
+           f'foregrounding the NetEase page restores the 50 ms export timer ({[c for c in m.calls if c[0].startswith("timer")]})')
     m.call(PSYMS['ne_export_cancel'], count=2_000_000)
     if m.call(PSYMS['ne_export_active'], count=1_000_000):
         m.call(PSYMS['ne_export_close'], count=2_000_000)
+    m.destroy()
 
-    # Download: 250 ms while the NetEase page is visible/lit; 1 s hidden/dark; foreground retimes.
-    m = NE_.page_m([], logged=False)
+    # Download: 250 ms while the LVGL page is visible/lit; 1 s hidden/dark; waking retimes.
+    m = LNE_.LVNeMachine(answers=LNE_.route({}), logged=False)
     NE_._cache_index(m, [])
     m.free_mb = 1024
-    expect(NE_.page_open(m) == 0, 'NetEase page opens for the download timer check')
+    assert m.open() == 0; m.settle()
     rows = NE_._rows_buf(m, NE_._specs([9002]))
     before = len(m.timers)
     m.calls = []
     expect(NE_.s32(m.call(PSYMS['ne_dl_add'], a0=rows, a1=1, count=10_000_000)) == 1, 'a download queues')
     new = m.timers[before:]
-    expect(new and new[0][1] == 250, f'download timer is 250 ms while visible and lit ({new[:1]})')
+    expect(new and new[0][1] == 250, f'download timer is 250 ms while the LVGL page is visible and lit ({new[:1]})')
     m.screen(0); m.calls = []
     m.call(PSYMS['ne_dl_step'], a0=1000, count=80_000_000)
     expect(any(c[0] == 'timer_modify' and c[2] == 1000 for c in m.calls),
            'a dark download step slows the timer to 1 s')
+    m.call(PSYMS['lvh_on_dark'], count=L.BIG)
     m.screen(1); m.calls = []
-    fn, ctx = m.bound[(m.window, O['EVT_WINDOW_TO_FG'])]
-    m.call(fn, a0=ctx, a1=0, count=120_000_000)
-    expect(any(c[0] == 'timer_modify' and c[2] == 250 for c in m.calls),
-           'returning to the NetEase page retimes the download timer to 250 ms')
+    m.call(PSYMS['lvh_on_wake'], count=L.BIG); m.tick()
+    expect(any(c[0] in ('timer_modify', 'timer_add') and c[2] == 250 for c in m.calls),
+           f'waking to the NetEase page retimes the download timer to 250 ms ({[c for c in m.calls if c[0].startswith("timer")]})')
     m.call(PSYMS['ne_dl_clear'], count=10_000_000)
-
-    # Browse page foreground retimes a dark timer immediately (before the next tick).
-    m = NE_.page_m([], logged=False)
-    expect(NE_.page_open(m) == 0, 'NetEase page opens for the foreground retime check')
-    m.screen(0); m.calls = []
-    NE_.page_tick(m)
-    expect(any(c[0] == 'timer_modify' and c[2] == 1000 for c in m.calls), 'dark browse timer is 1 s')
-    m.screen(1); m.calls = []
-    fn, ctx = m.bound[(m.window, O['EVT_WINDOW_TO_FG'])]
-    m.call(fn, a0=ctx, a1=0, count=120_000_000)
-    expect(any(c[0] == 'timer_modify' and c[2] == 250 for c in m.calls),
-           'foregrounding the browse page retimes its timer immediately')
-    dfn, dctx = m.bound[(m.window, O['EVT_DESTROY'])]
-    m.call(dfn, a0=dctx, a1=0, count=20_000_000)
+    m.destroy()
 
     # Login page foreground retimes a dark timer immediately.
     m = NE_.login_m([{'rc': 0, 'code': 200, 'body': b'{"code":200,"unikey":"k"}'}])
@@ -479,38 +477,39 @@ def timer_tests(ctx):
            'foregrounding the sign-in page retimes its timer immediately')
 
     # An active NetEase playback timer slowed by the dark screen returns to its 500 ms cadence on wake,
-    # from the NetEase page tick/foreground, the sign-in page tick/foreground, and LVGL's wake snap.
-    m = NE_.page_m([], logged=False)
+    # from the LVGL NetEase page wake and the sign-in page foreground.
+    m = LNE_.LVNeMachine(answers=LNE_.route({}), logged=False)
     NE_._cache_file(m, '9101', 'flac', b'fLaC' + b'p' * 40)
     NE_._cache_index(m, [{'id': '9101', 'title': 'Wake Timer', 'sub': 'A', 'album': 'B', 'size': 44, 'dur': 1000,
                           'last': 1, 'saved': 1, 'type': 'flac'}])
     m.wifi = -1
-    expect(NE_.page_open(m) == 0, 'NetEase page opens for the playback wake check')
-    ptick = m.timers[-1][0]
+    assert m.open() == 0; m.settle()
     rows = NE_._rows_buf(m, NE_._specs([9101]))
     expect(NE_.s32(m.call(PSYMS['ne_play_start'], a0=rows, a1=1, a2=0, a3=0, count=20_000_000)) == 0
-           and m.played is not None, 'cached playback starts on the NetEase page')
+           and m.played is not None, 'cached playback starts on the LVGL NetEase page')
     m.play(m.played[0], 0); m.play_status = 2
-    m.call(PSYMS['ne_play_step'], a0=1000, count=80_000_000)
+    now0 = m.us // 1000 - L.UI_START
+    m.call(PSYMS['ne_play_step'], a0=now0, count=80_000_000)
     m.screen(0); m.calls = []
-    m.call(PSYMS['ne_play_step'], a0=1100, count=80_000_000)
+    m.call(PSYMS['ne_play_step'], a0=now0 + 100, count=80_000_000)
     expect(any(c[0] == 'timer_modify' and c[2] == 5000 for c in m.calls),
            'dark screen slows the active playback timer to 5 s')
-    m.call(ptick, a0=0, count=120_000_000)
+    m.call(PSYMS['lvh_on_dark'], count=L.BIG)
     m.screen(1); m.calls = []
-    m.call(ptick, a0=0, count=120_000_000)
+    m.call(PSYMS['lvh_on_wake'], count=L.BIG)
     expect(any(c[0] == 'timer_modify' and c[2] == 500 for c in m.calls),
-           'waking the NetEase page restores the 500 ms playback timer immediately')
+           'waking the LVGL NetEase page restores the 500 ms playback timer immediately')
     m.screen(0); m.calls = []
-    m.call(PSYMS['ne_play_step'], a0=1200, count=80_000_000)
+    m.call(PSYMS['ne_play_step'], a0=now0 + 200, count=80_000_000)
     expect(any(c[0] == 'timer_modify' and c[2] == 5000 for c in m.calls),
-           'dark screen slows the playback timer again before the foreground check')
+           f'dark screen slows the playback timer again before the foreground check ({[c for c in m.calls if c[0].startswith("timer")]})')
+    m.call(PSYMS['lvh_on_dark'], count=L.BIG)
     m.screen(1); m.calls = []
-    fn, ctx = m.bound[(m.window, O['EVT_WINDOW_TO_FG'])]
-    m.call(fn, a0=ctx, a1=0, count=120_000_000)
-    expect(any(c[0] == 'timer_modify' and c[2] == 500 for c in m.calls),
-           'foregrounding the NetEase page restores the 500 ms playback timer immediately')
+    m.call(PSYMS['lvh_on_wake'], count=L.BIG); seen = list(m.calls); m.tick(); seen += list(m.calls)
+    expect(any(c[0] in ('timer_modify', 'timer_add') and c[2] == 500 for c in seen),
+           f'foregrounding the LVGL NetEase page restores the 500 ms playback timer immediately ({[c for c in seen if c[0].startswith("timer")]})')
     m.call(PSYMS['ne_play_stop'], count=2_000_000)
+    m.destroy()
 
     lm = NE_.page_m([], logged=False)
     for n in ('btn_return', 'btn_backtoplayer', 'label_title', 'ne_qr_card', 'ne_qr_code', 'ne_login_status',

@@ -7,7 +7,7 @@
 #include "common.h"
 #include "home.h"
 #include "i18n.h"
-#include "nepage.h"
+#include "lvne.h"
 #include "neaudio.h"
 #include "necover.h"
 #include "nelyric.h"

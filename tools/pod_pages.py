@@ -228,7 +228,7 @@ ACT_CRSRC = 214       # link row (Card Script): View Script, the card's m1plus-r
 ACT_LUAUTO = 195      # switch row (Update Library): Auto Update, stock's switch (the byte autoscan_flag saved as [SYSSET] AUTOSCAN; patch/libupdate.c lu_auto_toggle)
 ACT_PDLABELS = 209    # switch row (Settings > Appearance): Control Labels, on by default; off hides the Control Center tile captions (patch/pulldown.c pd_labels_toggle, /mnt/data/m1plus/pulldown-labels)
 ACT_TINT = 232        # switch row (Settings > Appearance): Tinted, off by default; washes Dark and Light surfaces with the chosen Accent (patch/palette.c pal_tint_toggle, /mnt/data/m1plus/appearance-tinted)
-ACT_NEMUSIC = 235      # link row (main menu / Extras): opens the NetEase Cloud Music page (kind nemusic; patch/nepage.c)
+ACT_NEMUSIC = 235      # link row (main menu / Extras): opens the LVGL NetEase Cloud Music page (patch/lvne.c)
 ACT_NEQUAL = 236       # value row (NetEase Settings): audio quality level name; opens its picker page (patch/nequal.c ne_quality_get)
 ACT_NEQUALSET = 237    # picker row (Audio Quality): choose one of the six NetEase levels (arg 0..5; patch/nequal.c ne_quality_set)
 ACT_NECACHE = 238      # value row (NetEase Settings): cache mode (While Playing, Off); opens its picker page (patch/neaudio.c ne_cache_mode)
@@ -570,7 +570,6 @@ PAGE_ORDER = [   # every page, in the order of its number: this table alone deci
     'm1plus_lsrank',
     'm1plus_sections',
     'm1plus_lvgl',
-    'm1plus_nemusic',
     'm1plus_nelogin',
     'm1plus_netquality',
     'm1plus_necache',
@@ -1764,7 +1763,6 @@ CARDSRC_PAGE = Page('m1plus_cardsrc', 'm1plus_cardsrc_page', 'm1plus-run.sh', ki
 NOGLYPH_ACTIONS = (ACT_LUNOW, ACT_LUFOLDERS, ACT_LUAUTO, ACT_CRRUN, ACT_CRLOG, ACT_CRSRC, ACT_XFADEAUTO, ACT_XFADESET, ACT_COVNAME, ACT_KB_EN, ACT_KB_FR, ACT_KB_ZH)   # rows with no glyph: Update Library, Card Script, Crossfade's switches, Keyboards (tools/pod_ui.py cards_row)
 
 # NetEase Cloud Music (docs/modules/netease.md): a custom browse/login window and a standard cards quality picker.
-NEMUSIC_PAGE = Page('m1plus_nemusic', 'm1plus_nemusic_page', 'NetEase Cloud Music', kind='nemusic')
 NELOGIN_PAGE = Page('m1plus_nelogin', 'm1plus_nelogin_page', 'Sign In', kind='nelogin')
 NETEASE_QUALITY_LEVELS = ('standard', 'higher', 'exhigh', 'lossless', 'hires', 'jymaster')
 NETEASE_QUALITY_LABELS = ('Standard', 'Higher', 'Very High', 'Lossless', 'Hi-Res', 'Master')
@@ -1773,7 +1771,6 @@ NETEASE_CACHE_MODE_LABELS = ('While Playing', 'Off')
 NECACHE_PAGE = Page('m1plus_necache', 'm1plus_necache_page', 'NetEase Cache',
                     layout=[Row('While Playing', ACT_NECACHESET, 1), Row('Off', ACT_NECACHESET, 0),
                             Note('Cache usage', lines=2)])
-NEMUSIC_PAGE_INDEX = page_index('m1plus_nemusic')
 NELOGIN_PAGE_INDEX = page_index('m1plus_nelogin')
 NEQUAL_PAGE_INDEX = page_index('m1plus_netquality')
 NESET_PAGE = Page('m1plus_neset', 'm1plus_neset_page', 'NetEase Settings',
