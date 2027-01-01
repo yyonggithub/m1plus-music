@@ -6,7 +6,7 @@ another), Album page, Now Playing, Queue, Playlists, Artists, Songs and Folders.
 import os, struct
 from PIL import Image
 from harness import *   # noqa: F401,F403  (test/patch.py initialises the harness before loading a module)
-from unicorn.mips_const import UC_MIPS_REG_A0, UC_MIPS_REG_A1, UC_MIPS_REG_A2, UC_MIPS_REG_PC, UC_MIPS_REG_RA, UC_MIPS_REG_V0
+from unicorn.mips_const import UC_MIPS_REG_A0, UC_MIPS_REG_A1, UC_MIPS_REG_A2, UC_MIPS_REG_A3, UC_MIPS_REG_SP, UC_MIPS_REG_PC, UC_MIPS_REG_RA, UC_MIPS_REG_V0
 
 W, H, ART = 320, 450, O['ART_SIZE']
 WIN = 0x24300000
@@ -4639,4 +4639,229 @@ def under_tests(ctx):
            f'dismissing Now Playing after Cassette leaves host status bar clean ({m.up()}, {over_page(m) is not None}, {under_bar_img(m)})')
     m.destroy(); expect(not m.bitmaps, 'bare Now Playing + Cassette lifecycle frees every bitmap')
 
-SECTIONS = [under_tests, stack_tests, deep_tests, page_tests, fullscreen_tests, albums_shape_tests, albums_order_tests, albums_motion_tests, albums_panel_tests, albums_coast_tests, album_way_tests, album_page_tests, glyph_store_tests, album_tracks_tests, album_menu_tests, album_alone_tests, album_bars_tests, album_cover_tests, np_way_tests, np_stale_tests, np_touch_tests, np_lyrics_tests, np_sung_tests, np_info_tests, np_facts_tests, np_bar_tests, np_top_tests, np_roll_tests, np_full_tests, np_entry_tests, albums_tap_tests, albums_life_tests, playlists_page_tests, playlists_use_tests, playlists_select_tests, playlists_picker_tests, artists_list_tests, artists_row_tests, artist_albums_tests, artist_stack_tests, songs_page_tests, songs_card_tests, songs_select_tests, songs_delete_files_tests, songs_sheet_tests, songs_playlist_tests, songs_edit_tests, songs_life_tests, folders_open_tests, folders_level_tests, folders_play_tests, folders_card_tests, folders_select_tests, folders_m3u_tests, folders_sheet_tests, folders_park_tests, folders_pin_tests, folders_walk_tests, folders_cover_tests, np_flow_tests, accent_tests, light_tests, np_blur_tests, np_turn_tests, np_small_tests, lists_press_tests, lists_fade_tests, lists_rail_tests, lists_lift_tests, lists_pull_tests, lists_swipe_tests, queue_open_tests, queue_blank_tests, queue_use_tests, queue_sort_tests, queue_swipe_tests, queue_block_tests]
+# Shared LVGL list rails, filters and badges: patch/lvpage.h's appended model fields.
+MODEL_OLD = 312   # lvl_model's size before the appended filter/segment fields
+M_SEG_LABELS, M_SEG_COUNT, M_FILTERS, M_FILTER_COUNT, M_SEG_AT = 312, 316, 320, 324, 280
+M_ITEM, M_PILL0, M_PILL1, M_LINE, M_LINE_PX, M_NRAIL, M_NSEC, M_HDR = 72, 96, 100, 88, 92, 24, 20, 16
+I_BADGE = 48   # lvl_item.badge[2]
+
+def px_rgb(r, g, b): return struct.unpack('<I', bytes((r, g, b, 255)))[0]
+
+def _mips_store_ptr(code, reg, ptr, base, off):
+    code.extend([0x3c000000 | (reg << 16) | ((ptr >> 16) & 0xffff),
+                 0x34000000 | (reg << 21) | (reg << 16) | (ptr & 0xffff),
+                 0xac000000 | (base << 21) | (reg << 16) | (off & 0xffff)])
+
+def mips_item_stub(m, title, sub, badges=()):
+    """A tiny MIPS item callback: title/sub and the appended badge[2] fields (a1 is lvl_item *)."""
+    code = []
+    _mips_store_ptr(code, 8, m.cstr(title), 5, 0)
+    _mips_store_ptr(code, 9, m.cstr(sub), 5, 4)
+    for i, b in enumerate(badges):
+        if b: _mips_store_ptr(code, 10, m.cstr(b), 5, I_BADGE + 4 * i)
+    code.extend([0x03e00008, 0])   # jr ra; nop
+    a = m.alloc(4 * len(code) + 8)
+    m.u.mem_write(a, b''.join(struct.pack('<I', ins) for ins in code))
+    return a
+
+def ptr_list(m, items):
+    a = m.alloc(4 * (len(items) + 1))
+    for i, s in enumerate(items): m.setword(a + 4 * i, m.cstr(s))
+    m.setword(a + 4 * len(items), 0)
+    return a
+
+def filter_rows(m, rows):
+    ra = m.alloc(8 * len(rows))
+    for r, row in enumerate(rows):
+        ca = m.alloc(8 * len(row))
+        for i, (text, cid, sel) in enumerate(row):
+            m.u.mem_write(ca + 8 * i, struct.pack('<IhBB', m.cstr(text), cid, sel, 0))
+        m.setword(ra + 8 * r, ca)
+        m.setword(ra + 8 * r + 4, len(row))
+    return ra
+
+def trace_lv(m, names):
+    """Record (name, a0..a3, stack[0..3], text) of payload calls; the real functions still run."""
+    recs = []
+    addrs = {PSYMS[n]: n for n in names}
+    old = m._hook
+    def hook(u, address, size, data):
+        n = addrs.get(address)
+        if n:
+            a = [u.reg_read(r) for r in (UC_MIPS_REG_A0, UC_MIPS_REG_A1, UC_MIPS_REG_A2, UC_MIPS_REG_A3)]
+            sp = u.reg_read(UC_MIPS_REG_SP)
+            st = [m.word(sp + 16 + 4 * i) for i in range(4)]
+            txt = m.read_cstr(a[1]) if n in ('lvu_put_text', 'lvu_put_rail_word', 'lvu_put_rail_chip') else None
+            recs.append((n, a[0], a[1], a[2], a[3], st, txt))
+        return old(u, address, size, data)
+    m._hook = hook
+    for a, n in addrs.items(): m.watch[a] = n
+    return recs
+
+def shared_page(light=False):
+    """An Albums list whose lvl_model is a scratch copy the test can extend safely."""
+    S = '/mnt/data/m1plus/appearance-'
+    files = {**LIST, SORT_FILE: b'1\n'}
+    if light: files[S + 'background'] = b'2\n'
+    m = LVA(files=files, albums=12)
+    if light: named(m)
+    assert m.open() == 0
+    m.tick(60); m.settle()
+    orig = m.word(PSYMS['lst'])
+    cp = m.alloc(512)
+    m.u.mem_write(cp, bytes(512))
+    m.u.mem_write(cp, bytes(m.u.mem_read(orig, MODEL_OLD)))
+    m.setword(PSYMS['lst'], cp)
+    # a plain LVL_TITLE head with no pills, line, sections or legacy segment
+    for off in (44, 48, M_HDR, M_NSEC, M_NRAIL, M_LINE, M_LINE_PX, M_PILL0, M_PILL1, 104, 108, 184, 228, 272, 276, M_SEG_AT):
+        m.setword(cp + off, 0)
+    m.u.mem_write(cp + 312, bytes(16))
+    return m, cp
+
+def shared_model_tests(ctx):
+    """Shared lvl_model rails, filters and item badges: Dark/Light palette, 44 px hits and appended offsets."""
+    expect = ctx.expect
+    SEG_ACT, FILTER_ACT = 56, 61
+
+    def words(recs):
+        return {(r[6], r[3], r[4], r[5][0], bool(r[5][1])) for r in recs if r[0] == 'lvu_put_rail_word'}
+
+    def rails(recs):
+        return {(r[2], r[3], r[4]) for r in recs if r[0] == 'lvu_put_rail'}
+
+    def pills(recs):
+        return {(r[2], r[3], r[4]) for r in recs if r[0] == 'lvu_put_rail_pill'}
+
+    def asks(recs):
+        return [(r[1], r[2]) for r in recs if r[0] == 'lvu_ask']
+
+    def text_recs(recs):
+        return [r for r in recs if r[0] == 'lvu_put_text']
+
+    def tap_ask(m, recs, x, y, what):
+        recs.clear()
+        m.tap_at(x, y)
+        return [a for a in asks(recs) if a[0] == what]
+
+    # 4-label segmented rail: glass/pill/text in Dark and Light; slots 0..3 each ask LVL_SEG with its index.
+    glass_lum = {}
+    for light in (False, True):
+        m, cp = shared_page(light)
+        recs = trace_lv(m, ('lvu_put_rail', 'lvu_put_rail_pill', 'lvu_put_rail_word', 'lvu_put_text', 'lvu_ask'))
+        labels = ('One', 'Two', 'Three', 'Four')
+        at = 2 if light else 1
+        m.setword(cp + M_SEG_LABELS, ptr_list(m, labels))
+        m.setword(cp + M_SEG_COUNT, 4)
+        m.setword(cp + M_SEG_AT, at)
+        m.call(PSYMS['lvl_changed'], a0=0, count=BIG)
+        recs.clear(); m.tick(2)
+        expect((16, 105, 288) in rails(recs), f'light={light}: 4-label rail is one glass rail across the head ({rails(recs)})')
+        pill_x = 16 + at * 72 + 3
+        expect(pills(recs) == {(pill_x, 105, 66)}, f'light={light}: selected segment pill at slot {at} ({pills(recs)})')
+        expect(words(recs) == {(t, 16 + 72 * i, 105, 72, i == at) for i, t in enumerate(labels)},
+               f'light={light}: four fitted labels share the rail width ({words(recs)})')
+        drawn = {(r[6], r[5][2]) for r in text_recs(recs)}
+        expect(all((t, 16) in drawn for t in labels),
+               f'light={light}: every segmented label is drawn at 16 px ({drawn})')
+        want_pill = px_rgb(0xE5, 0xE5, 0xEA) if light else px_rgb(0x3C, 0x3C, 0x40)
+        expect(m.px(pill_x + 3, 120) == want_pill,
+               f'light={light}: the selected pill follows the shared palette ({m.px(pill_x + 3, 120):#x} vs {want_pill:#x})')
+        gp = m.px(40, 107)
+        glass_lum[light] = sum(struct.pack('<I', gp)[:3])
+        for i in range(4):
+            x = 16 + 36 + 72 * i
+            info = [a for a in tap_ask(m, recs, x, 120, SEG_ACT)]
+            expect(info == [(SEG_ACT, i)], f'light={light}: tapping segment {i} asks LVL_SEG {i} ({info})')
+        m.destroy()
+    expect(glass_lum[True] > 600 and glass_lum[False] < 300,
+           f'the rail glass follows Light and Dark roles ({glass_lum})')
+
+    # Existing seg[2] pages keep the same rail, pill, text and LVL_SEG actions without model mutation.
+    m, cp = shared_page(False)
+    recs = trace_lv(m, ('lvu_put_rail', 'lvu_put_rail_pill', 'lvu_put_rail_word', 'lvu_put_text', 'lvu_ask'))
+    m.setword(cp + 272, m.cstr('Covers'))
+    m.setword(cp + 276, m.cstr('Lyrics'))
+    m.setword(cp + M_SEG_AT, 1)
+    before = bytes(m.u.mem_read(cp + 272, 56))
+    m.call(PSYMS['lvl_changed'], a0=0, count=BIG)
+    recs.clear(); m.tick(2)
+    expect((16, 105, 288) in rails(recs) and pills(recs) == {(163, 105, 138)},
+           f'existing seg[2] renders through the same glass rail and pill ({rails(recs)}, {pills(recs)})')
+    expect(words(recs) == {('Covers', 16, 105, 144, False), ('Lyrics', 160, 105, 144, True)},
+           f'existing seg[2] keeps its two labels in equal slots ({words(recs)})')
+    expect(m.px(166, 120) == px_rgb(0x3C, 0x3C, 0x40), 'existing seg[2] keeps the Dark pill role')
+    expect(tap_ask(m, recs, 88, 120, SEG_ACT) == [(SEG_ACT, 0)], 'existing seg[2] left slot asks LVL_SEG 0')
+    expect(tap_ask(m, recs, 232, 120, SEG_ACT) == [(SEG_ACT, 1)], 'existing seg[2] right slot asks LVL_SEG 1')
+    expect(bytes(m.u.mem_read(cp + 272, 56)) == before, 'drawing and hitting the rail does not mutate the model')
+    m.destroy()
+
+    # Wrapped filter rows: 3 visual 44 px rows, chip-id actions, and the rows start after them.
+    for light in (False, True):
+        m, cp = shared_page(light)
+        recs = trace_lv(m, ('lvu_put_rail', 'lvu_put_rail_pill', 'lvu_put_rail_word', 'lvu_put_text', 'lvu_ask'))
+        rows = [
+            [('All', 1, 0), ('Chinese', 2, 0), ('Western', 3, 1), ('Japanese', 4, 0), ('Korean', 5, 0), ('Other', 6, 0)],
+            [('All', 7, 0), ('Male', 8, 0), ('Female', 9, 0), ('Group', 10, 1)],
+        ]
+        m.setword(cp + M_FILTERS, filter_rows(m, rows))
+        m.setword(cp + M_FILTER_COUNT, len(rows))
+        m.setword(cp + M_ITEM, mips_item_stub(m, 'Row', 'Sub'))
+        m.call(PSYMS['lvl_changed'], a0=0, count=BIG)
+        recs.clear(); m.tick(2)
+        expect(rails(recs) == {(16, 109, 241), (16, 153, 259), (16, 197, 278)},
+               f'light={light}: wrapped filter rows draw three hugging glass rails ({rails(recs)})')
+        expect(pills(recs) == {(166, 109, 87), (221, 197, 69)},
+               f'light={light}: selected filter chips get the raised pill ({pills(recs)})')
+        expect(words(recs) == {
+            ('All', 20, 109, 51, False), ('Chinese', 75, 109, 87, False), ('Western', 166, 109, 87, True),
+            ('Japanese', 20, 153, 96, False), ('Korean', 120, 153, 78, False), ('Other', 202, 153, 69, False),
+            ('All', 20, 197, 51, False), ('Male', 75, 197, 60, False), ('Female', 139, 197, 78, False), ('Group', 221, 197, 69, True),
+        }, f'light={light}: every wrapped chip sits in its rail line ({words(recs)})')
+        drawn = {(r[6], r[5][2]) for r in text_recs(recs)}
+        expect(all((t, 16) in drawn for row in rows for t, _, _ in row),
+               f'light={light}: every filter label is drawn at 16 px ({drawn})')
+        want_pill = px_rgb(0xE5, 0xE5, 0xEA) if light else px_rgb(0x3C, 0x3C, 0x40)
+        expect(m.px(169, 124) == want_pill and m.px(224, 212) == want_pill,
+               f'light={light}: filter pills follow the shared palette ({m.px(169, 124):#x}, {m.px(224, 212):#x})')
+        row_title = [r for r in text_recs(recs) if r[6] == 'Row' and r[5][2] == 20 and r[3] == 74]
+        expect(row_title and row_title[0][4] == 243,
+               f'light={light}: filter rows push the list down ({row_title[:1] and row_title[0][4]})')
+        expect(tap_ask(m, recs, 209, 124, FILTER_ACT) == [(FILTER_ACT, 3)], f'light={light}: Western asks its chip id 3')
+        expect(tap_ask(m, recs, 209, 103, FILTER_ACT) == [(FILTER_ACT, 3)], f'light={light}: the 44 px row works above the 30 px rail')
+        expect(tap_ask(m, recs, 209, 145, FILTER_ACT) == [(FILTER_ACT, 3)], f'light={light}: and below it at the row foot')
+        expect(tap_ask(m, recs, 159, 168, FILTER_ACT) == [(FILTER_ACT, 5)], f'light={light}: Korean asks its chip id 5')
+        expect(tap_ask(m, recs, 255, 231, FILTER_ACT) == [(FILTER_ACT, 10)], f'light={light}: Group asks its chip id 10 near its row foot')
+        expect(tap_ask(m, recs, 209, 147, FILTER_ACT) == [(FILTER_ACT, 6)], f'light={light}: the next wrapped line maps Other')
+        recs.clear(); m.tap_at(73, 124)
+        expect(not asks(recs), f'light={light}: the gap between chips asks nothing ({asks(recs)})')
+        m.destroy()
+
+    # Item badges: strings at the right of the row, reserving title room without moving existing fields.
+    m, cp = shared_page(False)
+    recs = trace_lv(m, ('lvu_put_text', 'lvu_ask'))
+    long_title = 'A very long track title that needs room for badges'
+    m.setword(cp + M_ITEM, mips_item_stub(m, long_title, 'Artist Name', ('VIP', 'TRIAL')))
+    m.call(PSYMS['lvl_changed'], a0=0, count=BIG)
+    recs.clear(); m.tick(2)
+    txt = [(r[6], r[3], r[4], r[5][2], r[5][3]) for r in text_recs(recs)]
+    b0 = [t for t in txt if t[0] == 'VIP']
+    b1 = [t for t in txt if t[0] == 'TRIAL']
+    sub = [t for t in txt if t[0] == 'Artist Name']
+    expect(b0 and b1 and b0[0][1:4] == (200, 126, 12) and b1[0][1:4] == (233, 126, 12),
+           f'badge strings sit right-aligned on the row at 12 px ({b0[:1]}, {b1[:1]})')
+    expect(b0 and b1 and sub and b0[0][4] == sub[0][4] and b1[0][4] == sub[0][4],
+           f'badges use the row secondary ink ({b0[:1]}, {sub[:1]})')
+    title_b = [t for t in txt if t[2] == 111 and t[1] == 74]
+    ell = '…'.encode().decode('latin-1')
+    expect(title_b and title_b[0][0].endswith(ell) and title_b[0][0] != long_title,
+           f'a long title truncates before its badges ({title_b[:1]})')
+    m.setword(cp + M_ITEM, mips_item_stub(m, long_title, 'Artist Name'))
+    m.call(PSYMS['lvl_redraw'], count=100000)
+    recs.clear(); m.tick()
+    txt2 = [(r[6], r[3], r[4], r[5][2]) for r in text_recs(recs)]
+    title_p = [t for t in txt2 if t[2] == 111 and t[1] == 74]
+    expect(title_b and title_p and len(title_b[0][0]) < len(title_p[0][0]) and not any(t[0] in ('VIP', 'TRIAL') for t in txt2),
+           f'removing badges restores the title room ({title_b[:1]}, {title_p[:1]})')
+    m.destroy()
+
+SECTIONS = [under_tests, stack_tests, deep_tests, page_tests, fullscreen_tests, albums_shape_tests, albums_order_tests, albums_motion_tests, albums_panel_tests, albums_coast_tests, album_way_tests, album_page_tests, glyph_store_tests, album_tracks_tests, album_menu_tests, album_alone_tests, album_bars_tests, album_cover_tests, np_way_tests, np_stale_tests, np_touch_tests, np_lyrics_tests, np_sung_tests, np_info_tests, np_facts_tests, np_bar_tests, np_top_tests, np_roll_tests, np_full_tests, np_entry_tests, albums_tap_tests, albums_life_tests, playlists_page_tests, playlists_use_tests, playlists_select_tests, playlists_picker_tests, artists_list_tests, artists_row_tests, artist_albums_tests, artist_stack_tests, songs_page_tests, songs_card_tests, songs_select_tests, songs_delete_files_tests, songs_sheet_tests, songs_playlist_tests, songs_edit_tests, songs_life_tests, folders_open_tests, folders_level_tests, folders_play_tests, folders_card_tests, folders_select_tests, folders_m3u_tests, folders_sheet_tests, folders_park_tests, folders_pin_tests, folders_walk_tests, folders_cover_tests, np_flow_tests, accent_tests, light_tests, np_blur_tests, np_turn_tests, np_small_tests, lists_press_tests, lists_fade_tests, lists_rail_tests, lists_lift_tests, lists_pull_tests, lists_swipe_tests, queue_open_tests, queue_blank_tests, queue_use_tests, queue_sort_tests, queue_swipe_tests, queue_block_tests, shared_model_tests]

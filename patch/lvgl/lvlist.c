@@ -14,6 +14,17 @@
 #define SEG_PILL_H 32
 #define SEG_X 16
 #define SEG_W 288
+#define FLT_X 16 /* filter rails share the segmented control's margins */
+#define FLT_W (LVU_W - 2 * FLT_X)
+#define FLT_ROW_H 44 /* touch height of one wrapped filter line; the rail is LVU_RAIL_H */
+#define FLT_PAD 12
+#define FLT_GAP 4
+#define FLT_INSET 4
+#define FLT_PX 16
+#define BADGE_PX 12
+#define BADGE_GAP 6
+#define BADGE_MAX_W 56
+#define BADGE_H 16
 #define VIEW_Y ((lst.m->head == LVL_ART ? 0 : LVU_NAV_H) + top_bar_h()) /* the view's top on the screen */
 #define VIEW_H (LVU_H - VIEW_Y)
 #define PRESS_MS 70 /* a pressed row lights up after this, so a drag does not flash */
@@ -75,8 +86,8 @@
 #define MORPH_RISE 28
 #define BEAT_MS 80 /* animated playing-row equalizer bars (~12.5 FPS ambient partial redraw) */
 
-/* What a contact began on, below the items: a pill is HIT_PILL - its number; the heading's word; the head's picture and name; a segment is HIT_SEG - i. */
-enum { HIT_NONE = -1, HIT_PILL = -2, HIT_ACT = -9, HIT_COVER = -10, HIT_NAME = -11, HIT_SEG = -12 };
+/* What a contact began on, below the items: a pill is HIT_PILL - its number; the heading's word; the head's picture and name; a segment is HIT_SEG - i; a filter chip is HIT_FILTER - flat index. */
+enum { HIT_NONE = -1, HIT_PILL = -2, HIT_ACT = -9, HIT_COVER = -10, HIT_NAME = -11, HIT_SEG = -12, HIT_FILTER = -16 };
 
 typedef struct {
     int item; /* + 1, 0 none */
@@ -86,6 +97,8 @@ typedef struct {
     char title[96], sub[96];
     const unsigned *marks;
     int marks_w, ring;
+    char badge[2][32];
+    int badge_w, badge_x;
 } text_t;
 
 typedef struct {
@@ -130,6 +143,7 @@ static struct {
     /* the layout */
     int per, pitch, cell_h, colp, margin, gap, content;
     int nsec, hdr, count, head_h; /* the laid-out model, so lvl_changed finds the old top item before lay_out */
+    int flt_h; /* wrapped filter rows' height under the head */
     unsigned start[SG_MAX_SEC];
     unsigned char has_hdr[SG_MAX_SEC]; /* section s has a non-empty heading */
     int secy[SG_MAX_SEC + 1];
@@ -184,10 +198,44 @@ static struct {
 
 /* The layout. */
 static int top_bar_h(void) { return lst.m->kb ? (lst.m->form ? FORM_BAR_H : KB_BAR_H) : 0; }
-static int has_seg(void) {
-    return (lst.m->head == LVL_TITLE || lst.m->head == LVL_COMPACT) && lst.m->seg[0] && lst.m->seg[1];
+static int seg_count(void) {
+    const lvl_model *m = lst.m;
+    if (m->seg_labels && m->seg_count > 0) return LV_MIN(m->seg_count, 4);
+    return m->seg[0] && m->seg[1] ? 2 : 0;
 }
+static const char *const *seg_labels(void) {
+    const lvl_model *m = lst.m;
+    return m->seg_labels && m->seg_count > 0 ? m->seg_labels : m->seg;
+}
+static int has_seg(void) { return (lst.m->head == LVL_TITLE || lst.m->head == LVL_COMPACT) && seg_count() > 0; }
 static int seg_y(void) { return (lst.m->head == LVL_COMPACT ? 6 : SG_TITLE_H) + (lst.under ? lst.under : 0) + 2; }
+
+static int filter_rows(void) { return lst.m->filters && lst.m->filter_count > 0 ? lst.m->filter_count : 0; }
+static int filter_chip_w(const lvl_chip *c) {
+    const char *t = c && c->text ? c->text : "";
+    if (!*t) return 0;
+    return LV_MIN(lvu_text_w(t, FLT_PX) + 2 * FLT_PAD, FLT_W - 2 * FLT_INSET);
+}
+static int head_end(void);
+/* The wrapped lines of the filter rows, and their height (0 outside the two heads that hold them). */
+static int filters_height(void) {
+    int r, i, lines = 0, avail = FLT_W - 2 * FLT_INSET;
+    if (lst.m->head != LVL_TITLE && lst.m->head != LVL_COMPACT) return 0;
+    for (r = 0; r < filter_rows(); ++r) {
+        const lvl_filter_row *fr = &lst.m->filters[r];
+        int used = 0;
+        if (!fr->chips) continue;
+        for (i = 0; i < fr->count; ++i) {
+            int w = filter_chip_w(&fr->chips[i]);
+            if (!w) continue;
+            if (used && used + FLT_GAP + w > avail) lines++, used = 0;
+            used += (used ? FLT_GAP : 0) + w;
+        }
+        if (used) lines++;
+    }
+    return lines * FLT_ROW_H;
+}
+static int filters_y(void) { return head_end() - lst.flt_h; }
 static int sections(void) { return lst.nsec ? lst.nsec : 1; }
 static int sec_first(int s) { return lst.nsec ? (int)lst.start[s] : 0; }
 static int sec_end(int s) { return s + 1 < lst.nsec ? (int)lst.start[s + 1] : lst.count; }
@@ -397,7 +445,7 @@ static int head_end(void) {
         int y = lst.under ? 6 + lst.under : 0;
         if (lst.m->pill[0]) y = pill_y() + SG_PILL_H + 8;
         if (has_seg()) y = seg_y() + SEG_H;
-        return y;
+        return y + lst.flt_h;
     }
     if (h == LVL_ART) return DP_ROWS_Y;
     if (h == LVL_EPISODE) return lst.ep_pill_y + (lst.m->pill[0] ? SG_PILL_H + PD_GAP_PILL : 0);
@@ -414,7 +462,7 @@ static int head_end(void) {
     return (lst.m->pill[0]     ? SG_TOP
             : lst.m->plain_top ? lst.m->plain_top
                                : SG_TITLE_H) +
-           lst.under + (has_seg() ? SEG_H : 0);
+           lst.under + (has_seg() ? SEG_H : 0) + lst.flt_h;
 }
 static int collapse_at(void) {
     int h = lst.m->head;
@@ -518,6 +566,7 @@ static void lay_out(void) {
         lst.under = m->head == LVL_COVER ? LINE_H : m->line_px ? p.y + 12 : LINE_H;
     }
     lst.nsec = m->nsec < SG_MAX_SEC ? m->nsec : SG_MAX_SEC;
+    lst.flt_h = filters_height();
     lst.hdr = m->hdr, lst.count = m->count, lst.head_h = head_end();
     if (lst.nsec && m->start) lv_memcpy(lst.start, m->start, (size_t)lst.nsec * sizeof *lst.start);
     lv_memzero(lst.has_hdr, sizeof lst.has_hdr);
@@ -657,13 +706,82 @@ static int head_hit(int x, int y) {
     return y >= PH_NAME_Y - 4 && y < PH_NAME_Y + lst.tall + PH_NAME_H + 4 ? HIT_NAME : HIT_NONE;
 }
 
+/* The chip at flat index across the filter rows, or NULL. */
+static const lvl_chip *filter_chip_at(int idx) {
+    int r;
+    if (idx < 0) return NULL;
+    for (r = 0; r < filter_rows(); ++r) {
+        const lvl_filter_row *fr = &lst.m->filters[r];
+        if (!fr->chips) {
+            idx -= fr->count;
+            continue;
+        }
+        if (idx < fr->count) return &fr->chips[idx];
+        idx -= fr->count;
+    }
+    return NULL;
+}
+
+/* The chip at a content y of the filter block (-1 none). */
+static int filter_hit_index(int x, int y) {
+    int r, i, line = 0, prefix = 0, avail = FLT_W - 2 * FLT_INSET;
+    if (!lst.flt_h || y < 0 || y >= lst.flt_h) return -1;
+    for (r = 0; r < filter_rows(); ++r) {
+        const lvl_filter_row *fr = &lst.m->filters[r];
+        int base = prefix;
+        prefix += fr->count;
+        if (!fr->chips) continue;
+        i = 0;
+        while (i < fr->count) {
+            int used = 0, j = i, start = i, w, k, cx;
+            while (j < fr->count) {
+                w = filter_chip_w(&fr->chips[j]);
+                if (!w) {
+                    j++;
+                    continue;
+                }
+                if (used && used + FLT_GAP + w > avail) break;
+                used += (used ? FLT_GAP : 0) + w;
+                j++;
+            }
+            if (!used) {
+                i = j;
+                continue;
+            }
+            if (line == y / FLT_ROW_H) {
+                cx = FLT_X + FLT_INSET;
+                for (k = start; k < j; ++k) {
+                    w = filter_chip_w(&fr->chips[k]);
+                    if (!w) continue;
+                    if (x >= cx && x < cx + w) return base + k;
+                    cx += w + FLT_GAP;
+                }
+                return -1;
+            }
+            line++;
+            i = j;
+        }
+    }
+    return -1;
+}
+
 static int pill_hit(int x, int y) {
-    int i, px, w, py;
+    int i, px, w, py, n;
     if (lst.m->select) return head_hit(x, y); /* (the pills are dead) */
     if (has_seg()) {
         int sy = y + lst.s.off - seg_y();
-        if (sy >= -4 && sy < SEG_PILL_H + 4 && x >= SEG_X && x < SEG_X + SEG_W)
-            return HIT_SEG - (x >= SEG_X + SEG_W / 2 ? 1 : 0);
+        if (sy >= -4 && sy < SEG_PILL_H + 4 && x >= SEG_X && x < SEG_X + SEG_W) {
+            n = seg_count();
+            i = (x - SEG_X) * n / SEG_W;
+            return HIT_SEG - LV_CLAMP(0, i, n - 1);
+        }
+    }
+    if (lst.flt_h) {
+        int fy = y + lst.s.off - filters_y();
+        if (fy >= 0 && fy < lst.flt_h) {
+            int idx = filter_hit_index(x, fy);
+            if (idx >= 0) return HIT_FILTER - idx;
+        }
     }
     py = y + lst.s.off - pill_y();
     if (py >= 0 && py < SG_PILL_H) {
@@ -767,10 +885,33 @@ static const text_t *text_of(int a) {
     if (t->item == a + 1) return t;
     lst.m->item(a, &it);
     t->item = a + 1, t->star = it.star, t->glyph = it.glyph, t->flags = it.flags;
+    t->badge[0][0] = t->badge[1][0] = 0;
+    t->badge_w = t->badge_x = 0;
+    if (row) {
+        int bi;
+        for (bi = 0; bi < 2; ++bi) {
+            const char *b = it.badge[bi];
+            int bw;
+            if (!b || !*b) continue;
+            lvu_fit(t->badge[bi], sizeof t->badge[bi], b, BADGE_PX, BADGE_MAX_W);
+            if (!t->badge[bi][0]) continue;
+            bw = lvu_text_w(t->badge[bi], BADGE_PX);
+            if (bi == 1 && t->badge[0][0]) t->badge_w += BADGE_GAP;
+            t->badge_w += bw;
+        }
+    }
     lc = left_check_row(it.flags, it.glyph);
     t->end = text_end() - ((it.flags & both) == both ? 8 : 0); /* (the wave sits before the chevron) */
     if (lst.m->tail == LVL_MENU && !lst.m->text_end && (it.flags & LVL_ROW_NODOTS))
         t->end = LIST_TEXT_X + LIST_TEXT_W - rail_w(); /* (no "..." to stop short of) */
+    if ((it.flags & LVL_ROW_CHECK) && !lc) t->end = CHECK_X - 10;
+    if (lc && (it.flags & LVL_ROW_CHEVRON)) t->end = LIST_CHEV_X - RM_INK_GAP - rail_w();
+    if (it.flags & (LVL_ROW_PLUS | LVL_ROW_ADDED)) t->end = dots_x() + RM_INK_X - RM_INK_GAP;
+    if (it.flags & LVL_ROW_PLAIN) t->end = LVU_W - SG_HDR_X;
+    if (row && t->badge_w) {
+        t->badge_x = t->end - t->badge_w;
+        t->end -= t->badge_w + BADGE_GAP;
+    }
     if ((it.flags & LVL_ROW_WAVE) && !lst.m->select) {
         if (lst.m->tail == LVL_MENU && !(it.flags & LVL_ROW_NODOTS))
             t->end -= AB_WAVE + 8; /* animated bars sit right of text, left of "..." */
@@ -779,10 +920,6 @@ static const text_t *text_of(int a) {
                   !lst.m->text_end))
             t->end -= 26; /* animated bars sit cleanly at the row's right margin */
     }
-    if ((it.flags & LVL_ROW_CHECK) && !lc) t->end = CHECK_X - 10;
-    if (lc && (it.flags & LVL_ROW_CHEVRON)) t->end = LIST_CHEV_X - RM_INK_GAP - rail_w();
-    if (it.flags & (LVL_ROW_PLUS | LVL_ROW_ADDED)) t->end = dots_x() + RM_INK_X - RM_INK_GAP;
-    if (it.flags & LVL_ROW_PLAIN) t->end = LVU_W - SG_HDR_X;
     w = shelf ? PP_SHELF_W
         : row ? t->end - (it.flags & LVL_ROW_PLAIN ? SG_HDR_X : text_x()) - (lst.m->select ? SG_SEL_COL : 0)
               : lst.m->side;
@@ -1076,6 +1213,22 @@ static void put_row_data(lv_layer_t *l, int a, const text_t *t, int ox, int y, c
                      : m->head == LVL_ART   ? m->art->grey
                                             : sub_ink(),
                      LV_TEXT_ALIGN_LEFT, 1);
+    if (t->badge_w) {
+        int bx = t->badge_x + ox, by = y + (h - BADGE_H) / 2, first = 1, i;
+        for (i = 0; i < 2; ++i) {
+            int bw;
+            if (!t->badge[i][0]) continue;
+            bw = lvu_text_w(t->badge[i], BADGE_PX);
+            if (!first) bx += BADGE_GAP;
+            lvu_put_text(l, t->badge[i], bx, by, bw + 2, BADGE_H, BADGE_PX,
+                         t->flags & LVL_ROW_OFF ? lvu_pal.text3
+                         : m->head == LVL_ART   ? m->art->grey
+                                                : sub_ink(),
+                         LV_TEXT_ALIGN_LEFT, 1);
+            bx += bw;
+            first = 0;
+        }
+    }
     if ((m->tail == LVL_CHEVRON || (t->flags & LVL_ROW_CHEVRON)) && lst.chev)
         lvu_put_image(l, lst.chev, LIST_CHEV_X - end, y + (h - (int)lst.chev->header.h) / 2, 256, 255);
     if (m->tail == LVL_MENU && !m->select && !(t->flags & LVL_ROW_NODOTS) && (g = lvu_pic_of("rm_dots")) != NULL)
@@ -1381,6 +1534,44 @@ static void put_episode_head(lv_layer_t *l, int oy) {
     if (m->pill[0]) put_pill(l, 0, oy + lst.ep_pill_y);
 }
 
+static void put_filters(lv_layer_t *l, int oy) {
+    int r, i, y = oy + filters_y(), avail = FLT_W - 2 * FLT_INSET;
+    if (!lst.flt_h) return;
+    for (r = 0; r < filter_rows(); ++r) {
+        const lvl_filter_row *fr = &lst.m->filters[r];
+        if (!fr->chips) continue;
+        i = 0;
+        while (i < fr->count) {
+            int used = 0, j = i, start = i, w, k, x, rail_y;
+            while (j < fr->count) {
+                w = filter_chip_w(&fr->chips[j]);
+                if (!w) {
+                    j++;
+                    continue;
+                }
+                if (used && used + FLT_GAP + w > avail) break;
+                used += (used ? FLT_GAP : 0) + w;
+                j++;
+            }
+            if (!used) {
+                i = j;
+                continue;
+            }
+            rail_y = y + (FLT_ROW_H - LVU_RAIL_H) / 2;
+            lvu_put_rail(l, FLT_X, rail_y, used + 2 * FLT_INSET);
+            x = FLT_X + FLT_INSET;
+            for (k = start; k < j; ++k) {
+                w = filter_chip_w(&fr->chips[k]);
+                if (!w) continue;
+                lvu_put_rail_chip(l, fr->chips[k].text, x, rail_y, w, fr->chips[k].selected != 0);
+                x += w + FLT_GAP;
+            }
+            y += FLT_ROW_H;
+            i = j;
+        }
+    }
+}
+
 static void put_head(lv_layer_t *l, int oy) {
     const lvl_model *m = lst.m;
     int i, y = m->head == LVL_COVER ? PH_NAME_Y : m->head == LVL_CIRCLE ? AL_NAME_Y : AL_NAME_Y - PH_SHIFT;
@@ -1401,7 +1592,11 @@ static void put_head(lv_layer_t *l, int oy) {
                          m->line_px ? 4 : 1);
         }
         for (i = 0; i < 2 && m->pill[i]; ++i) put_pill(l, i, oy + pill_y());
-        if (has_seg()) lvu_put_seg(l, SEG_X, oy + seg_y(), SEG_W, SEG_PILL_H, m->seg, 2, m->seg_at ? 1 : 0);
+        if (has_seg()) {
+            int n = seg_count();
+            lvu_put_seg(l, SEG_X, oy + seg_y(), SEG_W, SEG_PILL_H, seg_labels(), n, LV_CLAMP(0, m->seg_at, n - 1));
+        }
+        put_filters(l, oy);
         return;
     }
     if (m->head == LVL_ART) {
@@ -1458,9 +1653,10 @@ static void put_head(lv_layer_t *l, int oy) {
     }
     for (i = 0; i < 2 && m->pill[i]; ++i) put_pill(l, i, oy + pill_y());
     if (has_seg()) {
-        int sy = oy + seg_y(), at = m->seg_at ? 1 : 0;
-        lvu_put_seg(l, SEG_X, sy, SEG_W, SEG_PILL_H, m->seg, 2, at);
+        int n = seg_count(), sy = oy + seg_y();
+        lvu_put_seg(l, SEG_X, sy, SEG_W, SEG_PILL_H, seg_labels(), n, LV_CLAMP(0, m->seg_at, n - 1));
     }
+    put_filters(l, oy);
     if (m->head == LVL_COVER && lst.desc_lines) {
         int dy = oy + (m->pill[0] ? PH_TOP : PH_TOP - PH_EDIT_UP) + lst.tall + PS_DESC_GAP;
         for (i = 0; i < lst.desc_lines; ++i)
@@ -2132,6 +2328,9 @@ static void on_view(lv_event_t *e) {
             lvu_ask(lst.m->act_ask, 0);
         else if (hit >= 0) {
             if (row_ask(hit, p) == lst.row_ask) lvu_ask(lst.row_ask, hit);
+        } else if (hit <= HIT_FILTER) {
+            const lvl_chip *c = filter_chip_at(HIT_FILTER - hit);
+            if (c) lvu_ask(LVL_FILTER, c->id);
         } else if (hit <= HIT_SEG)
             lvu_ask(LVL_SEG, HIT_SEG - hit);
         else if (hit <= HIT_COVER)

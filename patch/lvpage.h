@@ -159,10 +159,11 @@ enum {
     LVL_HEAD, /* lvl_model.edit: arg 0 the head's picture, 1 its name */
     LVL_OWN /* a page's own from here to LVL_ITEM_PILL */
 };
-#define LVL_SEG 56 /* segmented control tap (arg: 0 or 1) */
+#define LVL_SEG 56 /* segmented control tap (arg: 0..3) */
 #define LVL_FORM 57 /* 2-row form tap on inactive row (arg: 0 or 1) */
 #define LVL_ITEM_PILL 58 /* tap on an LVL_CARDS row's inline action pill (arg: item); keeps LVL_OWN = 17 */
 #define LVL_MODAL_CANCEL 59 /* tap on lvl_model.modal Cancel button; below LVM_ROW (60) */
+#define LVL_FILTER 61 /* generic filter chip tap (arg: lvl_chip.id); NetEase own actions start above it */
 enum {
     LVL_GRID,
     LVL_ROWS,
@@ -216,6 +217,8 @@ typedef struct {
     const char *pill; /* inline action pill label; NULL none */
     const char *pill_icon; /* inline action pill glyph (literal); NULL none */
     int ring; /* download progress ring: 0 none, -1 queued/indeterminate, 1..101 for 0..100% */
+    /* Appended so existing lvl_item offsets stay unchanged: short right-side badge words beside the row text. */
+    const char *badge[2]; /* NULL none */
 } lvl_item;
 
 /* A row's swipe actions, [0] to the right and [1] to the left: a theme image (a literal) and its word. */
@@ -270,6 +273,18 @@ typedef struct {
     int cancelling;
     unsigned char banner; /* 1: thin non-blocking progress bar below navbar instead of blocking modal */
 } lvl_modal;
+
+/* A chip of a wrapped filter row: selected draws the raised rail pill; a tap asks LVL_FILTER with `id`. */
+typedef struct {
+    const char *text;
+    short id;
+    unsigned char selected;
+} lvl_chip;
+
+typedef struct {
+    const lvl_chip *chips;
+    int count;
+} lvl_filter_row;
 
 typedef struct {
     int count, shape, cols; /* the items; LVL_GRID has 2, 3, 4 columns, the last two without names */
@@ -333,6 +348,11 @@ typedef struct {
     unsigned char tint_fade; /* 1: tinted list uses Album Detail's soft navbar fade instead of progressive blur */
     unsigned char can_edge_pop; /* 1: left-edge drag right pops an internal sub-level instead of closing window */
     const unsigned *ep_cover; /* LVL_EPISODE: its own cover over the texts, as `pic` (the show row's); NULL none */
+    /* Appended so existing lvl_model offsets stay unchanged. */
+    const char *const *seg_labels; /* with seg_count: up to 4 labels over seg[2]; active is seg_at */
+    int seg_count;
+    const lvl_filter_row *filters; /* wrapped filter rows under the LVL_TITLE / LVL_COMPACT head; NULL none */
+    int filter_count;
 } lvl_model;
 
 extern const lvu_view lvl_view;

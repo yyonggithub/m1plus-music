@@ -677,6 +677,14 @@ void lvu_put_rail_word(lv_layer_t *l, const char *t, int x, int y, int w, int on
                  LV_TEXT_ALIGN_CENTER, 1);
 }
 
+void lvu_put_rail_chip(lv_layer_t *l, const char *t, int x, int y, int w, int on) {
+    char fit[64];
+    int room = w > 8 ? w - 8 : w;
+    if (on) lvu_put_rail_pill(l, x, y, w);
+    lvu_fit(fit, sizeof fit, t ? t : "", 16, room);
+    lvu_put_rail_word(l, fit, x, y, w, on);
+}
+
 void lvu_put_seg(lv_layer_t *l, int x, int y, int w, int h, const char *const *lab, int n, int at) {
     int i, slot = -1;
     char key[24];

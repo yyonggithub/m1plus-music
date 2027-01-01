@@ -109,6 +109,8 @@ void lvu_put_under_rect(lv_layer_t *l, const unsigned *under, int fx, int fy, in
 void lvu_put_rail(lv_layer_t *l, int x, int y, int w);
 void lvu_put_rail_pill(lv_layer_t *l, int x, int y, int w); /* y: the rail's */
 void lvu_put_rail_word(lv_layer_t *l, const char *t, int x, int y, int w, int on);
+/* One chip of a rail: the selected pill behind the fitted word. x,y,w: the chip's box; y is the rail's. */
+void lvu_put_rail_chip(lv_layer_t *l, const char *t, int x, int y, int w, int on);
 void lvu_put_seg(lv_layer_t *l, int x, int y, int w, int h, const char *const *lab, int n,
                  int at); /* the rail is centred in h */
 void lvu_put_image(lv_layer_t *l, const lv_image_dsc_t *src, int x, int y, int scale, int opa); /* scale: 256 is 1 */
