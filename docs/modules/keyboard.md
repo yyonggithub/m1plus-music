@@ -1,14 +1,15 @@
 # Keyboard
 
-**Sources:** `patch/lvkb.c` + `patch/lvgl/lvkb.c` (LVGL keyboard), `patch/keyboard.c`, `patch/keyboard.h` (AWTK keyboard
-for Tidal Search, settings, shared constants); `build_keyboard_page` and `keyboard_pad_widgets` in `tools/pod_ui.py`,
-`tools/pod_keyboard.py`.
+**Sources:** `patch/lvkb.c` + `patch/lvgl/lvkb.c` (LVGL keyboard), `patch/keyboard.c`, `patch/keyboard.h` (AWTK pad
+for Tidal Search, language settings, shared constants); `build_keyboard_page` and `keyboard_pad_widgets` in
+`tools/pod_ui.py`, `tools/pod_keyboard.py`.
 
 Our own on-screen keyboard replaces stock's T9 popup (laid out 640 px wide in a 320 px popup) wherever we use it, and
 types English, French (AZERTY) and Chinese. LVGL pages embed the pure-LVGL keyboard (`lvkb_*`): iOS layout,
 Dark/Light, long-press accent strip, spacebar caret trackpad, delete repeat and Pinyin candidates. The AWTK keyboard
-remains only for Tidal Search, whose stock page hosts its pad ([tidalkb](tidalkb.md)). No hook, no new import, no
-thread.
+remains only for Tidal Search, whose stock page hosts its pad ([tidalkb](tidalkb.md)); its former NetEase category
+mode is gone, and NetEase search puts its four categories in the shared LVGL segmented rail of its page. No hook, no
+new import, no thread.
 
 ## Behaviour
 
@@ -73,8 +74,8 @@ with a non-empty trimmed text closes the page, then calls back; Back closes with
 | `KB_LITERAL` | plain text, capital start, clear button, spaces typed as pressed |
 | `LVK_NOMASK` | with `KB_PASSWORD`: its layer and case rules, the text shown (a URL, a revealed password) |
 
-Callers: [search](search.md), [radio](radio.md), [podcasts](podcasts.md), audiobooks, [peq](peq.md),
-[playlists](playlists.md), [wifi](wifi.md), Subsonic sign-in.
+Callers: [search](search.md), [NetEase](netease.md) search, [radio](radio.md), [podcasts](podcasts.md),
+audiobooks, [peq](peq.md), [playlists](playlists.md), [wifi](wifi.md), Subsonic sign-in.
 
 ### In a stock page
 

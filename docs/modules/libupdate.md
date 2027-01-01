@@ -80,3 +80,5 @@ fails.
   scan dialog (`scanSpecFolder`, add only), which returns to Update Library.
 - Stock destroys the deque right after opening the dialog while its worker still reads it; the picker keeps it
   and `lvlupick_scan_done` destroys it at the first finished tick.
+- `lvlupick_open_destination` shares this page for [NetEase export](neexport.md#destination-picker): it enters any
+  folder (empty too) and **Move Here** hands the current path to the caller; closing unchosen disarms the export.

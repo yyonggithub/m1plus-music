@@ -2738,6 +2738,10 @@ def preview_tests(ctx):
         dark, light = S.SHOTS['netease'](c), S.SHOTS['netease-light'](c)
         expect(dark.size == light.size == (320, 480), f'NetEase manual frames are full 320 x 480 screens ({dark.size}, {light.size})')
         expect(dark.tobytes() != light.tobytes(), 'NetEase Dark and Light manual frames render different shared palette looks')
+    chapter = open(os.path.join(ROOT, 'docs/manual/chapters/09-streaming-and-online.md'), encoding='utf-8').read()
+    expect('<!-- shots: netease, netease-light' in chapter and 'NetEase likes are read-only' in chapter
+           and 'Move Here' in chapter and 'preview_netease' not in chapter,
+           'the manual links the Dark/Light NetEase frames and documents read-only likes and Move Here')
 
 
 SECTIONS = [browse_tests, login_tests, settings_tests, preview_tests]

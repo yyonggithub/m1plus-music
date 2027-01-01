@@ -6,7 +6,8 @@
 
 A grey "..." at the end of every track row opens a bottom sheet in the look of Now Playing's [More](playmore.md) sheet.
 `rowmenu.c` decides the rows and acts; the page's view draws [the menu](lvgl-lists.md#menus) (`rowmenu_bind_view`) and
-returns the tapped row (`rowmenu_tap`).
+returns the tapped row (`rowmenu_tap`). NetEase's own track, Cached Songs and export sheets are built by its LVGL page
+with the same menu view ([NetEase](netease.md)); this module owns local library rows and library sources.
 
 ## What the user sees
 
@@ -16,7 +17,8 @@ returns the tapped row (`rowmenu_tap`).
   [audiobooks](audiobooks.md)).
 - Track sheet ([ui-rules](ui-rules.md)): **Pin / Unpin Song**, **Add to Playlist**, **Favorite** / **Undo Favorite**,
   **Get Info** | **Play Next**, **Play After** (not "Play Last") | **Remove from Playlist**. No Go to Album or Artist.
-- Destructive rows are red, and no accent tints their glyph.
+- Destructive rows use the palette red (mapped to its Light value there, [accent](accent.md#light-background)), and no
+  accent tints their glyph.
 
 ## Actions
 

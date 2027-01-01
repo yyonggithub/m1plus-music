@@ -12,6 +12,8 @@ modded: black rows, white text, grey secondary text, no orange. The values are i
 - Edits are pinned (file SHA-256, the old value and state count per edit).
 - **Kept:** red error text, the green/red battery states, the red `icon_playing` disc, and every AWTK light default
   style: stock pages set their dark colours inline, and changing those defaults is how white-on-white happens.
+- **Destructive red:** destructive row labels and glyphs use the one red role (`RED_RGB`/`RED_LIGHT_RGB` in
+  `tools/pod_roles.py`); the palette maps its Light value ([accent](accent.md#light-background)).
 - Two colours exist only for the accent mapping and are one blue level off their neutral (pressed row/key, Now Playing
   progress fill). No other style or source may use them.
 - **Contrast gates, every build:** `audit()` checks every state of the row styles against every label style a row can

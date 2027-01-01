@@ -4,7 +4,8 @@
 (MP3/FLAC/M4A tag writers), `patch/neapi.c` (song/album detail, export lyric and `NE_KIND_XLYRIC`),
 `patch/neparse.c` (`ne_parse_song_meta`, `ne_parse_album_meta`), `patch/neaudio.c`
 (`ne_cache_export_protect`, `ne_cache_export_clear`), `patch/necover.c`, `patch/nelyric.c`,
-`patch/nepage.c`, `patch/nelogin.c`, `patch/lupick.c`, `tools/pod_ui.py`, `tools/pod_i18n.py`.
+`patch/lvne.c` (page/selection/progress frames on `lvl_view`), `patch/nelogin.c`, `patch/lvedit.c`
+(`lvlupick_open_destination`), `patch/lvgl/lvlist.c`, `tools/pod_i18n.py`.
 
 Cached Songs can move cached NetEase audio to a folder on the card, writing audio tags, cover and
 lyrics sidecars. It runs through the NetEase cache protection and API worker, and never touches the
@@ -12,33 +13,34 @@ local library, playlists, Favorites, pins or stock databases.
 
 ## Entry and selection
 
-Cached Songs has three list levels (artist groups, albums, tracks). Its `...` popup opens with
+Cached Songs has three list levels (artist groups, albums, tracks). Its `...` card opens with
 **Select** first when the current level has rows, then **Refresh Data**, Settings, optional **Clear
 All** on the non-empty root, and Recent/Most Played/A–Z sorting. Select enters the shared `m1_sel_*` mode
-([select mode](selmode.md)): close ×, Select All/Deselect All, marks/faint fills and the bottom
-`ne_bar`. On Cached Songs only the wide **Move to Folder** pill is shown; other selection actions
-are hidden and Move stays dim/insensitive until a row is marked. Group rows (artists/albums) are
-markable; at track level only song rows are. Play/Shuffle, card, `...`, Now Playing and popups hide
-while selecting; Back/× leaves selection.
+([select mode](selmode.md)): close ×, Select All/Deselect All, marks/faint fills and the shared LVGL
+bottom toolbar. On Cached Songs only the icon-only Move to Folder tool (list-plus) is shown; other
+selection actions are hidden and it stays dim/insensitive until a row is marked. Group rows
+(artists/albums) are markable; at track level only song rows are. Play/Shuffle, card, `...`, Now
+Playing and popups hide while selecting; Back/× leaves selection.
 
 **Move to Folder** expands marks in display order with duplicates removed: song rows give their id,
 album rows give their songs in current sort order, and artist rows give sorted albums each with
 their songs in current sort order. `ne_export_arm` receives the list; it dedupes valid cached ids,
 protects them from eviction, and refuses when nothing is cached, allocation fails, or the card's
 free space is below the total cached source bytes. Refusal shows **Try Again** and keeps selection.
-Success opens the destination picker via `lupick_open_move`; if opening fails the arm is disarmed
-with **Try Again**. Closing without choosing keeps the original cached marks.
+Success opens the destination picker via `ne_export_move_open` (`lvlupick_open_destination`); if
+opening fails the arm is disarmed with **Try Again**. Closing without choosing keeps the original
+cached marks and disarms the export.
 
 ## Destination picker
 
-`lupick_open_move` (`patch/lupick.c`, see [Update Library](libupdate.md)) reuses the
-`m1plus_lupick` window in single-folder move mode: no Select All/marks/circles/covered state; row
-taps enter any folder (including empty/file-only folders showing `No folders`); Back pops levels
-and closes at root. The title stays Choose Folders (or current folder) and the bottom pill reads
-**Move Here**, always live. Choosing it calls `ne_export_begin(current full path)`: return 1 marks
-the window chosen and closes; return 0 leaves it open. Destroying an unchosen move window calls
-`ne_export_disarm`. The root starts at `/mnt/mmc`; `ne_export_paths` accepts any root at or below
-`/mnt/mmc`.
+`ne_export_move_open` calls `lvlupick_open_destination(ne_export_begin, start)` (`patch/lvedit.c`,
+see [Update Library](libupdate.md)) to share the LVGL folder picker page: no Select All/marks/check
+state; row taps enter any folder (including empty/file-only folders showing `No folders`). Back pops
+levels and closes at `/mnt/mmc`. The title is **Choose Folders** at the root or the current folder
+name, and the bottom pill reads **Move Here**, always live. Choosing it calls
+`ne_export_begin(current full path)`: return 1 marks the picker chosen and closes; return 0 leaves
+it open. Closing unchosen calls `ne_export_disarm`. The picker starts at `/mnt/mmc` (or another
+start path at/below it); `ne_export_paths` accepts any root at or below `/mnt/mmc`.
 
 ## Destination paths
 
@@ -178,42 +180,43 @@ each new arm. Removal after success uses `ne_cache_remove` on the UI thread and 
 
 `NP_MOVE` is pushed as a NetEase stack frame when an export is active; it exits selection and shows
 **Moving Songs** with no Play/Shuffle/select/card/`...`/Now Playing/scan/import/bar, the destination
-path under the title, and a bottom pill: **Cancel** while active, or **Retry** on a finished session
-with failed rows. Rows show cached title and status `Waiting`, `Moving %d%%`, `Done`, `Cache kept`
-(done warning) or `Failed: <key>`/`Failed`; an empty result shows `No Results`. `np_move_sync` (page
-timer, foreground, export-changed) keeps rows in sync, pushes when an export starts while the window
-is open, and refreshes Cached Songs when finished. While active, the NetEase root appends an
-`Exporting...` folder row (`id "exporting"`, folder icon; `np_move_root_sync`) that opens the
-progress page without cancelling and disappears when the session ends. Back on the progress page
-only pops and backgrounds the export (`np.move_bg`); Cancel calls `ne_export_cancel`, pops and
-records cleanup close if a worker is still cleaning up. Destroying the NetEase window (hardware
-Back) leaves an active export running in the background; reopening restores the backgrounded
-state and shows `Exporting...` until completion, with the completed result shown on return without
-repeating the toast.
+path under the title, a `lvl_modal` banner with progress while active, and a bottom pill: **Cancel**
+while active, or **Retry** on a finished session with failed rows. Rows show cached title and status
+`Waiting`, `Moving %d%%`, `Done`, `Cache kept` (done warning) or `Failed: <key>`/`Failed`; an empty
+result shows `No Results`. `np_move_sync` (LVGL page work/front, foreground, export-changed) keeps
+rows in sync, pushes when an export starts while the NetEase page is open, and refreshes Cached
+Songs when finished. While active, the NetEase root appends an `Exporting...` folder row
+(`id "exporting"`, folder icon; `np_move_root_sync`) that opens the progress page without cancelling
+and disappears when the session ends. Back on the progress page only pops and backgrounds the export
+(`np.move_bg`); Cancel calls `ne_export_cancel`, pops and records cleanup close if a worker is still
+cleaning up. Closing the NetEase page (hardware Back) leaves an active export running in the
+background; reopening restores the backgrounded state and shows `Exporting...` until completion,
+with the completed result shown on return without repeating the toast.
 
-**Deferred Clear All/logout/auth reset:** these use `.scratch` state surviving window destruction.
-Clear All confirms and cancels the export; if still active, `npx.clear` defers the actual cache
-clear until cleanup. Sign Out cancels; if still active, `nllog.pending` preserves the run and
-defers stopping playback/clearing downloads/logout API until cleanup, with the sign-in page showing
-Loading and disabled buttons. A login/logout/auth-generation change runs `np_session_reset`, which
-cancels an export and, if still active, defers clear/list/download reset via `npx.reset` until
-cleanup whether or not the NetEase window exists. The in-flight export also self-cancels on an auth
-generation change.
+**Deferred Clear All/logout/auth reset:** these use `.scratch` state surviving page close. Clear All
+confirms and cancels the export; if still active, `npx.clear` defers the actual cache clear until
+cleanup. Sign Out cancels; if still active, `nllog.pending` preserves the run and defers stopping
+playback/clearing downloads/logout API until cleanup, with the sign-in page showing Loading and
+disabled buttons. A login/logout/auth-generation change runs `np_session_reset`, which cancels an
+export and, if still active, defers clear/list/download reset via `npx.reset` until cleanup whether
+or not the NetEase page is open. The in-flight export also self-cancels on an auth generation
+change.
 
-**UI assets/strings:** `ne_move` is the bar pill and `ne_cancel` the bottom progress pill;
-`popup_menu` uses six rows. New keys in all 13 locales include `Move Here`, `Move to Folder`,
-`Moving Songs`, `Exporting...`, `Moving %d`, `Moved 1 song`, `Moved %d songs`, `File exists`,
-`Unsupported format`, `Cache kept`, `1 warning`, `%d warnings`; count prefixes include `Moving %d`
-and `Moved %d songs`. Existing keys reused include `Cancel`, `Waiting`, `Done`, `Failed`, `Try
-Again`, `Card is full`, `Storage unavailable`, `No Results` and `%d failed`.
+**UI strings/tools:** cached selection uses the shared LVGL bottom toolbar (list-plus opens the
+destination picker), the progress page uses `lvm_sheet`/`lvl_modal`/pills of the shared LVGL pages,
+and strings live in `tools/pod_i18n.py`. Translated keys include `Move Here`, `Moving Songs`,
+`Exporting...`, `Moving %d`, `Moved 1 song`, `Moved %d songs`, `File exists`, `Unsupported format`,
+`Cache kept`, `1 warning`, `%d warnings`, `Clear all cached songs?`; existing keys reused include
+`Cancel`, `Waiting`, `Done`, `Failed`, `Try Again`, `Card is full`, `Storage unavailable`,
+`No Results` and `%d failed`.
 
 ## Limits and known limitations
 
 - One export session at a time; at most 2048 ids/rows and one destination root; single-folder
-  picker only (no new-folder creation); only cached `mp3`/`flac`/`m4a`; card required for arm/begin/
-  writes. Arm prechecks free card space against cached source sizes, but later metadata growth or
-  other writes can still fail a song with Card is full (keeps cache, cleans temps, earlier songs
-  stay moved).
+  picker only (no new-folder creation, though empty folders are valid destinations); only cached
+  `mp3`/`flac`/`m4a`; card required for arm/begin/writes. Arm prechecks free card space against
+  cached source sizes, but later metadata growth or other writes can still fail a song with Card is
+  full (keeps cache, cleans temps, earlier songs stay moved).
 - Export data is limited to cache metadata plus song/album detail and cached line-synced lyrics/
   500 px cover. Tags replace old tag blocks; no metadata merge, no image re-encode/resize, FLAC
   picture dimensions/depth are written as 0/24, JPEG is assumed, and unsupported MP3/FLAC/M4A

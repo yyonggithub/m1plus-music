@@ -33,6 +33,8 @@ Each page's own behaviour is in its feature doc. `patch/lv<x>.c` is the stock si
 | Audiobooks | `patch/lvbooks.c` | [Audiobooks](audiobooks.md) |
 | Subsonic root, folders, server | `patch/lvnd.c`, `patch/lvndsrv.c` | [Subsonic](subsonic.md) |
 | Listening Stats | `patch/lvstats.c`, `patch/lvgl/lvst.c` | [Listening Stats](listens.md) |
+| NetEase Cloud Music | `patch/lvne.c`, view `patch/lvgl/lvlist.c` | [NetEase](netease.md) |
+| NetEase Sign In, Account, Settings | `patch/lvnelogin.c`, `patch/lvneset.c`, view `patch/lvgl/lvcard.c` | [NetEase](netease.md) |
 | Settings | `patch/lvset.c`, `patch/lvgl/lvcard.c` | [Settings](settings.md) |
 | Control Center | `patch/lvcc.c`, `patch/lvgl/lvcc.c` | [Pull-down](pulldown.md) |
 
@@ -125,6 +127,8 @@ custom cards via `lvc_register_custom`):
 Rows replaced by scans supply a tap key (row type and up to 32 bytes plus mode and ID).
 The view copies it on press and cancels the tap if a refresh replaces the target. Signal bars
 can update without interrupting a press. Step buttons require release on the same control.
+QR heroes stay raw black on white with the standard four-module quiet zone so they scan in both themes;
+long action-pill labels shrink until they fit the card width.
 
 - **Settings (`patch/lvset.c`, `lvpages.h`)**: generated from `tools/pod_pages.py` (`POD_LVSET_PAGES[]`), running the
   Settings tree (`open_page` -> `lvset_open`) in one 10-level stack (Brightness, Volume/Balance/Crossfade, Wi-Fi
@@ -133,8 +137,12 @@ can update without interrupting a press. Step buttons require release on the sam
   Playlist Cover (`lvplcover_open`), Lock Wallpaper (`lvlockwp_open`), Update (`lvupdate_open`), Text Reader
   (`lvtext_open`), Station Info (`lvradioinfo_open`), Song Info (`lvsonginfo_open`) and Cover/File lists
   (`lvcovlist_open`).
+- **NetEase (`patch/lvnelogin.c`, `patch/lvneset.c`)**: Sign In/Account (`lvnelogin_open`) and NetEase Settings/
+  Audio Quality/Cache (`lvneset_open`) on `lvc_view` (internal stack for the settings levels), with QR hero,
+  wrapping notes, fitted pills and palette red Sign Out.
 - **Edit & Online Art (`patch/lvedit.c`, `patch/lvonlineart.c`)**: Main Menu/Extras/Sections/Control Center editors,
-  Folder Picker (`lvlupick_open`) and Cover/Lyrics/Artist Photo search (`lvonlineart_open*`).
+  Folder Picker (`lvlupick_open`; destination mode `lvlupick_open_destination` returns any chosen folder, including
+  empty ones, and disarms export when closed unchosen) and Cover/Lyrics/Artist Photo search (`lvonlineart_open*`).
 - **Wi-Fi, Bluetooth, Subsonic & EQ (`patch/lvwifi.c`, `patch/lvbt.c`, `patch/lvndsrv.c`, `patch/lvpeq.c`,
   `patch/lvgl/lvpeq_draw.c`)**: single-window suites with scan spinners, `lvkb` forms, live PEQ curve
   (`LVC_CUST_PEQGRAPH`), band faders (`LVC_CUST_FADERS`) and AutoEq.

@@ -85,14 +85,14 @@ Tap a song to play just that song. To keep the music going, open an artist, albu
 
 <!-- shots: search | Instant library search with the on-screen QWERTY / AZERTY / Pinyin keyboard. -->
 
-M1+ Music includes a full on-screen keyboard used across Library Search, Podcasts, Radio, Subsonic and Tidal:
+M1+ Music includes a full on-screen keyboard used across Library Search, NetEase Cloud Music, Podcasts, Radio, Subsonic and Tidal:
 
 - **Layouts:** Enable **English**, **French (AZERTY)** and **Chinese (Pinyin)** under **Settings → General → Keyboards**. At least one layout must stay on (enabling French alone gives an AZERTY-only keyboard). With multiple layouts enabled, tap the language key next to `123` to cycle; the keyboard remembers your last layout even after a restart. Passwords use English, or French when English is off.
 - **Accents:** On English and French layouts, touch and hold a letter such as `e`, `a`, `c`, `u`, `i`, `o`, `y` or `n` for half a second, slide to the accented character and lift.
 - **Caps lock:** On English and French layouts, double-tap **shift** to keep typing capitals (the arrow is underlined); tap it again to unlock.
 - **Chinese Pinyin:** Candidate characters appear above the keys; swipe sideways to browse or tap **space** to pick the first candidate. A leading **…** means the start of your typing is hidden to keep the newest letters in view.
 - **Cursor control:** To fix a typo, touch and hold **space** and slide left or right to move the cursor, or tap directly in the text field.
-- **Search and Tidal:** Search hides the keyboard (tap the search bar to bring it back); Tidal Search uses this keyboard too.
+- **Search and Tidal:** Search and NetEase Search hide the keyboard on a list drag (tap the search bar to bring it back); Tidal Search uses this keyboard too.
 
 ## Split Artists and Split Genres
 

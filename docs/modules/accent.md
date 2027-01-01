@@ -79,6 +79,9 @@ The UI is dark by construction, so Light flips colours where the painter gets th
 
 - **The flip:** a neutral colour (channels within `LIGHT_SPREAD`) flips between `LIGHT_PAPER` and `LIGHT_INK`. A coloured
   colour and a clear one stay.
+- **Destructive red:** the one red role (`PAL_RED_DARK`/`PAL_RED_LIGHT` in `patch/palette.h`,
+  `RED_RGB`/`RED_LIGHT_RGB` in `tools/pod_roles.py`) maps to its Light value in `pal_map` and `tools/palette.py`,
+  matching LVGL's `lvu_pal.red`, so AWTK destructive labels and glyphs keep contrast in Light.
 - **`style_get_color`** maps every style colour, only on the outermost call because the flip is not idempotent;
   `selected_text_color` is never mapped. **`style_get_gradient`** maps gradient stops. **`image_manager_add`** maps a
   decoded theme image by the rules of `KEEP`, `WHOLE` and `GLASS` in `tools/palette.py`: plates and capsules flip whole,

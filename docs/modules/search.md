@@ -85,6 +85,12 @@ reads the record from the loaded lists; reading the library again closes it.
   down (the first three also from "..."); the Songs page searches songs from its own lists and everything from others.
 - The Search item of the menu calls `search_open`. Stock's search disc on the stock album page still opens stock's page.
 
+## NetEase search
+
+NetEase Cloud Music's **Search** row opens its own page in [NetEase](netease.md): an embedded `lvkb`, a
+four-category shared segmented rail (Artists, Albums, Songs, Playlists) and server results. It shares neither this
+page's recent-search file nor its local matching; only the keyboard and its Pinyin engine are common.
+
 ## Over a library source
 
 `search_open_src` keeps the page and lets the server match ([subsonic](subsonic.md)).

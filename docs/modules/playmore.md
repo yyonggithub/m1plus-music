@@ -29,8 +29,8 @@ for AirPlay, DLNA, HiFi, Tidal and fallback; hook 7 (`dialog_playmore_dialog_ini
 primary artist from the song detail through the dedicated lookup API kind
 ([netease](netease.md)) and open the existing album-tracks or artist L1 page in the NetEase browser
 (`nemusic_open_lookup`). Missing metadata, API errors or timeout leave the browser where it is with
-a toast ("Not found" for missing metadata, "Can't connect" for timeout). Navigation, backgrounding,
-auth reset or window destroy cancels a pending lookup. An active export and its Move frame are
+a toast ("Not found" for missing metadata, "Can't connect" for timeout). Navigation, page hide,
+auth reset or page close cancels a pending lookup. An active export and its Move frame are
 preserved; a full stack with Move on top refuses the lookup with "Not found" without cancelling the
 export. Subsonic tracks open the source's pages ([subsonic](subsonic.md), "Not found" if not
 cached). Local tracks open the Album page, or the [artist](artists.md), with `SONGER_FLAG` set so a

@@ -78,6 +78,13 @@ What every scrolling page drawn by [LVGL](lvgl.md) shares: touch, momentum, cell
   Favorite / Undo Favorite for a song and Add to Playlist for an album, by the sheet's own code and toasts. More
   than 12 px across, and 1.5 times the travel down, before a drag began makes the contact the row's; the strip
   under it turns white past 96 px, where a release acts. A contact from the left 18 px is the page's pull back.
+- Appended `lvl_item.badge` slots draw up to two short right-aligned badge words (e.g. VIP/TRIAL) beside the row
+  text; `lvl_model.seg_labels`/`seg_count` extend the head's segmented control to up to four labels (`LVL_SEG`
+  carries the tapped index), and `lvl_model.filters`/`filter_count` wrap `lvl_filter_row`/`lvl_chip` chips into
+  shared glass rail lines under a `LVL_TITLE`/`LVL_COMPACT` head, each line 44 px tall, a selected chip raised by
+  `lvu_put_rail_chip` and a tap asking `LVL_FILTER` with the chip's id. Head pills stack below the segmented rail.
+  `lvl_model.foot_ask` makes the whole paging footer tappable; `lvl_model.pill_plain` draws the head's two pills
+  as words without the play/shuffle glyphs. Appended fields keep earlier offsets intact.
 
 ### Select mode
 
