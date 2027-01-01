@@ -354,6 +354,7 @@ typedef struct {
     const lvl_filter_row *filters; /* wrapped filter rows under the LVL_TITLE / LVL_COMPACT head; NULL none */
     int filter_count;
     int foot_ask; /* non-zero: a tap on the footer asks this (e.g. retrying a failed next page) */
+    unsigned char pill_plain; /* 1: the head's two pills are plain text, without the default play/shuffle glyphs */
 } lvl_model;
 
 extern const lvu_view lvl_view;

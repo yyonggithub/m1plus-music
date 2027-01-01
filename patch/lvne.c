@@ -821,6 +821,7 @@ static void np_card_open(void) {
     }
     sort = np_sort_effective(kind, group);
     for (i = 0; i < 4; ++i) {
+        if (group == NP_LIST_ALBUM && kind == NP_ARTIST_ALBUMS && i == 2) continue;
         lvl_choice *c = &np.choices[n++];
         c->label = TR(word[group][i]);
         c->id = (short)i;
@@ -831,11 +832,13 @@ static void np_card_open(void) {
                 c->sub = (const char *)0;
             else if (group == NP_LIST_PLAYLIST && i >= 2)
                 c->sub = np.lrev[group] ? TR("Fewest First") : TR("Most First");
+            else if (group == NP_LIST_ALBUM && i == 3)
+                c->sub = np.lrev[group] ? TR("Oldest First") : TR("Newest First");
             else
                 c->sub = np.lrev[group] ? TR("Z–A") : TR("A–Z");
         }
     }
-    np.choices[n++] = (lvl_choice)LVS_CHOICE("Select", "pod_ic_vsselect", 102, 0, 1);
+    if (np_select_available(kind)) np.choices[n++] = (lvl_choice)LVS_CHOICE("Select", "pod_ic_vsselect", 102, 0, 1);
     np.choices[n++] = (lvl_choice)LVS_CHOICE("Refresh Data", "pod_ic_vsrefresh", 103, 0, 0);
     lvm_card(np.choices, n, np_pick_new(NP_PICK_SORT));
 }
@@ -844,6 +847,7 @@ static void np_vs_sort_pick(int row) {
     int kind = np.depth >= 0 && np.depth < NP_FRAMES ? np.stack[np.depth].kind : NP_ROOT;
     int group = np_list_group(kind), changed = 0;
     if (group < 0 || row < 0 || row >= 4) return;
+    if (group == NP_LIST_ALBUM && kind == NP_ARTIST_ALBUMS && row == 2) return;
     if (row == 0) {
         if (np.lsort[group] != 0 || np.lrev[group] != 0) np.lsort[group] = 0, np.lrev[group] = 0, changed = 1;
     } else if (np.lsort[group] == row) {
@@ -4313,6 +4317,7 @@ static void np_build_model(void) {
             } else if (!np.logged) {
                 m->pill[0] = TR("Scan");
                 m->pill[1] = TR("Import");
+                m->pill_plain = 1;
             }
         }
     } else if (kind == NP_MOVE) {
@@ -4650,6 +4655,7 @@ static int lvne_tick(void) {
 
 static int lvne_work(void) {
     int did = 0;
+    if (np.pick_kind && !lvm_up()) np.pick_kind = NP_PICK_NONE;
     if (lvs_layers(&did)) return did;
     if (!np.win) return 0;
     ne_export_retime();
@@ -4699,21 +4705,21 @@ static void lvne_act(int what, int arg) {
         np_open_rowmenu(arg);
         break;
     case LVL_PICK:
-        if (np.pick_kind == NP_PICK_SORT) {
-            int pk = np.pick_kind;
+        if (arg == 2000) {
             np.pick_kind = NP_PICK_NONE;
-            if (pk == NP_PICK_SORT) {
-                if (arg == 100)
-                    np_view_pick(NP_VIEW_GRID);
-                else if (arg == 101)
-                    np_view_pick(NP_VIEW_LIST);
-                else if (arg == 102)
-                    np_select_enter(1);
-                else if (arg == 103)
-                    np_explicit_refresh();
-                else if (arg >= 0 && arg < 4)
-                    np_vs_sort_pick(arg);
-            }
+            np_open_search();
+        } else if (np.pick_kind == NP_PICK_SORT) {
+            np.pick_kind = NP_PICK_NONE;
+            if (arg == 100)
+                np_view_pick(NP_VIEW_GRID);
+            else if (arg == 101)
+                np_view_pick(NP_VIEW_LIST);
+            else if (arg == 102)
+                np_select_enter(1);
+            else if (arg == 103)
+                np_explicit_refresh();
+            else if (arg >= 0 && arg < 4)
+                np_vs_sort_pick(arg);
         } else if (np.pick_kind == NP_PICK_POPUP) {
             np.pick_kind = NP_PICK_NONE;
             np_on_popup(0, arg);
@@ -4723,8 +4729,6 @@ static void lvne_act(int what, int arg) {
         } else if (np.pick_kind == NP_PICK_QUEUE) {
             np.pick_kind = NP_PICK_NONE;
             if (arg == NP_RM_NEXT || arg == NP_RM_AFTER) np_sel_queue(arg == NP_RM_AFTER ? 1 : 0);
-        } else if (arg == 2000) {
-            np_open_search();
         }
         break;
     case LVL_PILL:

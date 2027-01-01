@@ -1449,7 +1449,7 @@ static void put_pill(lv_layer_t *l, int i, int y) {
     int lit = lst.lit && lst.pressed == HIT_PILL - i, x, w, tw, px = 18;
     unsigned ink;
     int one = lst.m->pill_icon != NULL, disc = lst.m->head == LVL_COVER && !one, light = one && lst.m->pill_light;
-    int has_g = !one || *lst.m->pill_icon != 0 || (!i && lst.m->pill_ring != 0),
+    int has_g = one ? *lst.m->pill_icon != 0 || (!i && lst.m->pill_ring != 0) : disc || !lst.m->pill_plain,
         gw = has_g ? SG_PILL_GLYPH + SG_PILL_GAP : 0;
     const char *word = lst.m->pill[i];
     const lv_image_dsc_t *g;

@@ -198,7 +198,12 @@ class LVNeMachine(L.LVM, NE.PlayMachine):
                 a = [u.reg_read(r) for r in (MC.UC_MIPS_REG_A0, MC.UC_MIPS_REG_A1, MC.UC_MIPS_REG_A2, MC.UC_MIPS_REG_A3)]
                 sp = u.reg_read(MC.UC_MIPS_REG_SP)
                 st = [self.word(sp + 16 + 4 * i) for i in range(4)]
-                txt = u8read(self, a[1]) if n in ('lvu_put_text', 'lvu_put_rail_word', 'lvu_put_rail_chip') else None
+                if n == 'lvu_pic_of':
+                    txt = u8read(self, a[0])
+                elif n in ('lvu_put_text', 'lvu_put_rail_word', 'lvu_put_rail_chip'):
+                    txt = u8read(self, a[1])
+                else:
+                    txt = None
                 recs.append((n, a[0], a[1], a[2], a[3], st, txt))
             return orig(u, address, size, data)
         self._hook = hook
@@ -449,6 +454,17 @@ def open_menu(m):
     return menu_words(m)
 
 
+def menu_rows(m):
+    at = PSYMS['mnu']
+    if not m.word(at + 244): return []
+    out = []
+    for i in range(m.word(at + 240)):
+        label = decode_s(m.read_cstr(m.word(at + 20 * i)))
+        sub = m.word(at + 20 * i + 4)
+        out.append((label, decode_s(m.read_cstr(sub)) if sub else ''))
+    return out
+
+
 def pick_word(m, word):
     raw = L.menu(m)
     for rw in raw:
@@ -558,6 +574,10 @@ def browse_tests(ctx):
            and mo['pill0'] == 'Scan' and mo['pill1'] == 'Import' and mo['count'] == 1
            and 'Cached Songs' in tt and 'Search' not in tt and 'Charts' not in tt and not m.site.reqs,
            f'signed-out root shows prompt, Scan/Import pills and Cached Songs only ({mo}, {tt})')
+    recs = m.draw(('lvu_put_text', 'lvu_pic_of'))
+    pics = [r[6] for r in recs if r[0] == 'lvu_pic_of']
+    expect('sg_play' not in pics and 'sg_shuffle' not in pics,
+           f'Scan and Import draw as plain text pills without Play/Shuffle glyphs ({[p for p in pics if p in ("sg_play", "sg_shuffle")]})')
     m.destroy()
 
     # Logged-in root: account loading then nickname/VIP and the seven ordered rows; root "..." card actions.
@@ -864,6 +884,10 @@ def browse_tests(ctx):
     names = [t[0] for t in m.paint()]
     expect('Liked' in names and 'Created 2' in names and 'Fav' not in names and m.model()['shape'] == 0 and m.model()['cols'] == 2,
            f'Created Playlists is a two-column grid of owned lists ({names})')
+    words = open_menu(m)
+    expect(words == ['Grid', 'List', 'Default', 'Title', 'Tracks', 'Plays', 'Refresh Data'],
+           f'a playlist list card has views, sorts and Refresh Data without Select ({words})')
+    m.tap_at(20, 405); m.settle()
     m.tap_at(25, 25); m.settle()
     m.tap_text('Subscribed Playlists'); m.settle()
     expect(wait_for(m, lambda: m.model()['count'] == 1) and 'Fav' in [t[0] for t in m.paint()],
@@ -872,6 +896,18 @@ def browse_tests(ctx):
     m.tap_text('Albums'); m.settle()
     expect(wait_for(m, lambda: m.model()['count'] == 1) and 'Album X' in [t[0] for t in m.paint()],
            f'My Music Albums is a grid with the saved albums ({m.model()})')
+    words = open_menu(m)
+    expect(words == ['Grid', 'List', 'Default', 'Title', 'Artist', 'Year', 'Refresh Data'],
+           f'a My Music album card omits Select and offers Year ({words})')
+    pick_word(m, 'Year'); m.settle()
+    open_menu(m)
+    expect(dict(menu_rows(m)).get('Year') == 'Newest First',
+           f'the selected Year sort reads Newest First ({menu_rows(m)})')
+    pick_word(m, 'Year'); m.settle()
+    open_menu(m)
+    expect(dict(menu_rows(m)).get('Year') == 'Oldest First',
+           f'reversing Year reads Oldest First ({menu_rows(m)})')
+    m.tap_at(20, 405); m.settle()
     m.tap_text('Album X'); m.settle()
     expect(wait_for(m, lambda: m.model()['count'] == 2) and m.model()['pill0'] == 'Play',
            f'tapping an album opens its tracks ({m.model()})')
@@ -939,6 +975,14 @@ def browse_tests(ctx):
     mo = m.model()
     expect(mo['shape'] == 0 and mo['cols'] == 2 and mo['side'] == 144 and 'Album One' in [t[0] for t in m.paint()],
            f'artist albums open as the shared two-column grid ({mo})')
+    words = open_menu(m)
+    expect(words == ['Grid', 'List', 'Default', 'Title', 'Year', 'Refresh Data'],
+           f'an artist album card omits Artist and Select and offers Year ({words})')
+    pick_word(m, 'Year'); m.settle()
+    open_menu(m)
+    expect(dict(menu_rows(m)).get('Year') == 'Newest First',
+           f'the artist album Year sort uses the dated label ({menu_rows(m)})')
+    m.tap_at(20, 405); m.settle()
     m.destroy()
 
     # Other Charts keeps API order excluding the official four; empty list shows No Results.
@@ -1232,6 +1276,37 @@ def browse_tests(ctx):
     expect(m.call(PSYMS['ne_cache_total'], count=2_000_000) == 0 and m.model()['count'] == 0
            and m.model()['empty'] == 'No cached songs',
            f'confirmed Clear All empties Cached Songs ({m.model()})')
+    m.destroy()
+
+    # Empty song lists omit Select from the View & Sort card.
+    m = LVNeMachine(answers=route({'daily_answer': body({'code': 200, 'data': {'dailySongs': []}})}), logged=True)
+    assert m.open() == 0; m.settle(); m.pump(8)
+    m.tap_text('Recommendations'); m.settle(); m.tap_text('Daily Recommendations'); m.settle()
+    expect(wait_for(m, lambda: m.model()['count'] == 0 and m.model()['empty'] == 'No Results'),
+           f'an empty song list shows No Results ({m.model()})')
+    words = open_menu(m)
+    expect(words == ['Default', 'Title', 'Artist', 'Album', 'Refresh Data'],
+           f'an empty song list card omits Select and keeps Refresh Data ({words})')
+    m.tap_at(20, 405); m.settle()
+    m.destroy()
+
+    # Closing a card without choosing does not consume the next pull-to-search.
+    m = LVNeMachine(answers=route({}), logged=True); assert m.open() == 0; m.settle(); m.pump(8)
+    m.tap_text('My Music'); m.settle(); m.tap_text('Created Playlists'); m.settle()
+    expect(wait_for(m, lambda: m.model()['count'] == 2), f'playlist list loads before the pull-search check ({m.model()})')
+    open_menu(m)
+    expect(m.call(PSYMS['lvm_up'], count=10000) == 1, 'the View & Sort card opens')
+    m.tap_at(20, 405); m.settle()
+    expect(m.call(PSYMS['lvm_up'], count=10000) == 0, 'tapping the scrim closes the card without choosing')
+    m.point('down', 160, 150); m.tick()
+    for y in (200, 250, 300, 340):
+        m.point('move', 160, y); m.tick(3)
+    m.point('up', 160, 340)
+    for _ in range(6): m.tick()
+    m.settle()
+    mo = m.model()
+    expect(mo['title'] == 'Search' and mo['kb'] != 0,
+           f'pull-to-search after closing a card opens Search ({mo})')
     m.destroy()
 
     # Selection follows stable song keys across a reordering background refresh; batch Download queues the marked id in display order.

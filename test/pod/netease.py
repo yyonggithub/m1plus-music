@@ -2414,78 +2414,6 @@ def page_tick(m):
     return m.call(m.timers[-1][0], a0=0, count=120_000_000)
 
 
-def _drain_likes(m):
-    """Run the likes fetch queued after a logged account result (one worker step + one page tick)."""
-    if m.call(PSYMS['ne_api_step'], count=200_000_000) == 1:
-        page_tick(m)
-
-
-def page_paint(m, off=0):
-    m.setword(m.sv + O['SC_YOFF'], off & 0xffffffff)
-    m.setword(m.view + 4, (-off) & 0xffffffff)   # widget_to_local includes the scroll offset (the content view sits at -off)
-    ev = m.paint_event()
-    m.setword(m.canvas + O['CANVAS_OY'], (-off) & 0xffffffff)
-    fn, ctx = m.bound[(m.view, O['EVT_AFTER_PAINT'])]
-    m.blits.clear(); m.texts.clear(); m.text_styles.clear(); m.fills.clear()
-    m.call(fn, a0=ctx, a1=ev, count=200_000_000)
-    return list(m.texts), list(m.text_styles), list(m.blits), list(m.fills)
-
-
-def _install_star(m):
-    """Install the 10 px grey star bitmap (mod_icons sg_star) for the liked-row star tests."""
-    import mod_icons
-    fs = O['FS_STAR']
-    cov = mod_icons.songs_images()['sg_star'].getchannel('A').tobytes()
-    m.images['sg_star'] = (fs, fs, b''.join(struct.pack('<4B', c, c, c, 255) for c in cov))
-
-
-def page_touch(m, events, x=100, off=0):
-    """Pointer events on the content view in order: (EVT_POINTER_* name, y)."""
-    m.setword(m.sv + O['SC_YOFF'], off & 0xffffffff)
-    m.setword(m.view + 4, (-off) & 0xffffffff)
-    t = 1000
-    for name, y in events:
-        e = m.alloc(0x30); m.u.mem_write(e, bytes(0x30)); m.setword(e, 0xff if name == 'EVT_POINTER_DOWN' else 0x103)
-        m.setword(e + 8, t); m.setword(e + 0x18, x); m.setword(e + 0x1c, y); t += 40
-        fn, ctx = m.bound[(m.view, O[name])]
-        m.call(fn, a0=ctx, a1=e, count=80_000_000)
-
-
-def page_tap(m, y, x=100, dx=0, dy=0, off=0):
-    m.setword(m.sv + O['SC_YOFF'], off & 0xffffffff)
-    m.setword(m.view + 4, (-off) & 0xffffffff)
-    e = m.alloc(0x30); m.u.mem_write(e, bytes(0x30)); m.setword(e, 0xff); m.setword(e + 8, 1000); m.setword(e + 0x18, x); m.setword(e + 0x1c, y)
-    fn, ctx = m.bound[(m.view, O['EVT_POINTER_DOWN'])]
-    m.call(fn, a0=ctx, a1=e, count=60_000_000)
-    e2 = m.alloc(0x30); m.u.mem_write(e2, bytes(0x30)); m.setword(e2, 0x103); m.setword(e2 + 8, 1080); m.setword(e2 + 0x18, x + dx); m.setword(e2 + 0x1c, y + dy)
-    fn, ctx = m.bound[(m.view, O['EVT_POINTER_UP'])]
-    m.call(fn, a0=ctx, a1=e2, count=80_000_000)
-
-
-def page_click(m, name, count=120_000_000):
-    w = m.widgets[name]
-    fn, ctx = m.bound[(w, O['EVT_CLICK'])]
-    return m.call(fn, a0=ctx, a1=0, count=count)
-
-
-def page_field_tap(m, count=40_000_000):
-    w = m.widgets['ne_sfield']
-    fn, ctx = m.bound[(w, O['EVT_POINTER_UP'])]
-    return m.call(fn, a0=ctx, a1=0, count=count)
-
-
-def paint_text(m, off=0):
-    texts, _, _, _ = page_paint(m, off)
-    return [t for t, _ in texts]
-
-
-def text_y(m, needle, off=0):
-    texts, _, _, _ = page_paint(m, off)
-    for t, (x, y, w, h) in texts:
-        if needle in t: return y + h // 2
-    raise AssertionError(f'no painted text {needle!r} in {[t for t, _ in texts]}')
-
-
 def _body(x):
     return {'rc': 0, 'code': 200, 'body': json.dumps(x, ensure_ascii=False).encode()}
 
@@ -3422,48 +3350,6 @@ def _page_route(state=None):
                                                     {'name': 'Ep 2', 'mainSong': {'id': 1002}, 'duration': 90000, 'radio': {'name': 'Podcast Y', 'picUrl': 'https://p1.music.126.net/r/y'}}]})
         return _body({'code': 200})
     return ans
-
-
-CHART_ROWS = [
-    {'id': 3778678, 'name': '热歌榜', 'updateFrequency': '每天更新', 'coverImgUrl': 'https://p1.music.126.net/hot'},
-    {'id': 100, 'name': '民谣榜', 'updateFrequency': '每周更新', 'coverImgUrl': 'https://p1.music.126.net/folk'},
-    {'id': 19723756, 'name': '飙升榜', 'updateFrequency': '每天更新', 'coverImgUrl': 'https://p1.music.126.net/up'},
-    {'id': 101, 'name': '说唱榜', 'coverImgUrl': 'https://p1.music.126.net/rap'},
-    {'id': 2884035, 'name': '原创榜', 'updateFrequency': '每周更新', 'coverImgUrl': 'https://p1.music.126.net/orig'},
-    {'id': 200, 'name': '电音榜', 'updateFrequency': '每月更新', 'coverImgUrl': 'https://p1.music.126.net/elec'},
-    {'id': 3779629, 'name': '新歌榜', 'updateFrequency': '每天更新', 'coverImgUrl': 'https://p1.music.126.net/new'},
-]
-OFFICIAL_CHART_NAMES = ('飙升榜', '新歌榜', '原创榜', '热歌榜')
-OTHER_CHART_NAMES = ('民谣榜', '说唱榜', '电音榜')
-
-
-def _charts_route(state=None):
-    """The browse route plus /api/toplist with scrambleable chart fixtures and error overrides."""
-    state = state if state is not None else {}
-    base = _page_route(state)
-
-    def ans(req):
-        if req['url'].endswith('/api/toplist'):
-            state['toplist_requests'] = state.get('toplist_requests', 0) + 1
-            if 'toplist_answer' in state:
-                v = state['toplist_answer']
-                return v(req) if callable(v) else v
-            charts = state.get('charts', CHART_ROWS)
-            return _body({'code': 200, 'list': charts, 'artistToplist': {'id': 9, 'name': '云音乐歌手榜'}})
-        return base(req)
-    return ans
-
-
-def _open_logged(answers=None):
-    ans = answers if answers is not None else _page_route()
-    m = page_m([ans] if callable(ans) else ans, logged=True)
-    assert page_open(m) == 0
-    assert m.call(PSYMS['ne_api_step'], count=200_000_000) == 1
-    page_tick(m)
-    _drain_likes(m)
-    return m
-
-
 
 
 def playlist_ui_asset_tests(ctx):
