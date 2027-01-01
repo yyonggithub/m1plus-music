@@ -840,4 +840,51 @@ def refresh_and_fallback_tests(ctx):
         expect(cost[4000] < 20000000 and cost[1000] < cost[4000], f'the payload\'s part of an album-list load is {cost[4000]} instructions for 4000 albums')
 
 
-SECTIONS = [file_and_layout_tests, grid_and_tap_tests, refresh_and_fallback_tests]   # tools/check.py runs each as its own task
+def grid_art_tests(ctx):
+    """The shared cover-tile decoder (patch/grid.c grid_art_url / grid_art_res): a new picture owns the tile's bitmap,
+    replacing a populated tile's old bitmap (and freeing it), and a failed decode frees both the old and the temporary
+    bitmap instead of leaking them or leaving the old bitmap beside art 2."""
+    expect = ctx.expect
+
+    def tile_machine():
+        m = Machine(); m.load_image = 0
+        g = m.alloc(0x240); m.u.mem_write(g, bytes(0x240))
+        m.setword(STACK + 16, 0)
+        assert m.call(PSYMS['grid_init'], a0=g, a1=0, a2=1, a3=8, count=1000000) == 1
+        fresh = m.alloc(4)
+        m.setword(STACK + 16, fresh)
+        t = m.call(PSYMS['grid_tile'], a0=g, a1=0, a2=0, a3=0, count=1000000)
+        assert t
+        return m, g, t
+
+    def check(sym, first_name, second_name, missing_name):
+        m, g, t = tile_machine()
+        for name, rgb in ((first_name, (200, 40, 40)), (second_name, (40, 200, 90))):
+            m.images[name] = (8, 8, bytes(rgb + (255,)) * 64)
+        m.call(PSYMS[sym], a0=g, a1=t, a2=m.cstr(first_name), count=1000000)
+        first = m.word(t + 12)
+        expect(m.word(t + 16) == 1 and first and set(m.bitmaps) == {first}, f'{sym}: first decode populates the tile')
+        m.call(PSYMS[sym], a0=g, a1=t, a2=m.cstr(second_name), count=1000000)
+        second = m.word(t + 12)
+        destroyed = [c[1] for c in m.calls if c[0] == 'bitmap_destroy']
+        expect(m.word(t + 16) == 1 and second and second != first and second in m.bitmaps and set(m.bitmaps) == {second}
+               and destroyed == [first], f'{sym}: decoding into a populated tile frees the old bitmap and replaces it ({destroyed})')
+        m.call(PSYMS[sym], a0=g, a1=t, a2=m.cstr(missing_name), count=1000000)
+        destroyed = [c[1] for c in m.calls if c[0] == 'bitmap_destroy']
+        expect(m.word(t + 12) == 0 and m.word(t + 16) == 2 and not m.bitmaps and len(destroyed) == 2 and destroyed[0] == second
+               and m.names().count('bitmap_create_ex') == 1,
+               f'{sym}: a failed decode drops the old and temporary bitmaps and leaves the placeholder ({destroyed})')
+        if sym == 'grid_art_url':
+            m.call(PSYMS[sym], a0=g, a1=t, a2=m.cstr(first_name), count=1000000)
+            first = m.word(t + 12)
+            m.call(PSYMS[sym], a0=g, a1=t, a2=0, count=1000000)
+            destroyed = [c[1] for c in m.calls if c[0] == 'bitmap_destroy']
+            expect(m.word(t + 12) == 0 and m.word(t + 16) == 2 and not m.bitmaps and destroyed == [first] and 'bitmap_create_ex' not in m.names(),
+                   f'{sym}: NULL drops the populated tile\'s bitmap without allocating a new one ({destroyed})')
+        m.call(PSYMS['grid_free'], a0=g, count=1000000)
+
+    check('grid_art_url', 'file:///tmp/grid-one.jpg', 'file:///tmp/grid-two.jpg', 'file:///tmp/grid-missing.jpg')
+    check('grid_art_res', 'p_folder', 'p_default', 'missing_asset')
+
+
+SECTIONS = [file_and_layout_tests, grid_and_tap_tests, refresh_and_fallback_tests, grid_art_tests]   # tools/check.py runs each as its own task

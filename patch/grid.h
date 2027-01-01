@@ -67,9 +67,11 @@ void grid_free_art(grid_tile_t *t);
 grid_tile_t *grid_tile(grid_t *g, int a, int lo, int hi, int *fresh);
 /* The cover from the cache file of t->ckey (t->art 1), else the placeholder (t->art 2); a bitmap that cannot be made also gives 2. */
 void grid_art(grid_t *g, grid_tile_t *t);
-/* The same from a picture file at url ("file://<path>", any size the stock loader takes; NULL: no picture, the placeholder): the Podcasts page's covers. The caller has checked the size (pc_cover_ok). */
+/* The same from a picture file at url ("file://<path>", any size the stock loader takes; NULL: no picture, the placeholder): the Podcasts page's covers. The caller has checked the size (pc_cover_ok).
+ * Any bitmap the tile already had is freed first, whether the new decode succeeds or not. */
 void grid_art_url(grid_t *g, grid_tile_t *t, const char *url);
-/* The cover from the asset image `name` (a resource such as "p_folder", not a file), reduced like a cover and rounded: t->art 1 with its own bitmap, else 2 (the shared placeholder). */
+/* The cover from the asset image `name` (a resource such as "p_folder", not a file), reduced like a cover and rounded: t->art 1 with its own bitmap, else 2 (the shared placeholder).
+ * Replaces and frees any bitmap the tile already had first, as grid_art_url. */
 void grid_art_res(grid_t *g, grid_tile_t *t, const char *name);
 
 /* A mosaic cover (the Playlists page): the tile's nq distinct cover keys qkey[] (the caller sets them, qi 0), ONE source decoded per call into
