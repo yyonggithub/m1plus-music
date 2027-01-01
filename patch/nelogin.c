@@ -253,6 +253,8 @@ static void nl_start_logout(void) {
 static void nl_logout_go(void) {
     if (ne_playing_ours()) stop_player();
     ne_play_stop();
+    /* Drop a pending account refresh first: a late result must not overwrite the clear failure state. */
+    nl_drop_wait();
     if (ne_dl_clear() != 0) {
         nllog.failed = 1;
         if (nl.win) {

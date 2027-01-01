@@ -2472,6 +2472,108 @@ def login_ui_tests(ctx):
            and any(q['url'].endswith('/api/logout') for q in m.site.reqs[reqs0:]),
            'reopening after a failed clear lets Retry clear durably and finish logout')
 
+    # a pending account refresh cannot overwrite the failed-clear state after Sign Out
+    m = login_m([prof, {'rc': 0, 'code': 200, 'body': b'{"code":200}'}], jar=JAR)
+    rr, tick = login_open(m)
+    expect(rr == 0 and m.call(PSYMS['nelogin_state'], count=100000) == NL_LOGGED_IN_VIEW
+           and m.thread is not None,
+           'the logged-in page starts its account refresh before the sign-out clear failure test')
+    queue_one_download(m, '7903')
+    m.fail.add(('write', NE_DL_INDEX + '.tmp'))
+    m.confirm_yes = True
+    g0 = m.call(PSYMS['ne_auth_gen'], count=100000)
+    m.click('ne_login_logout')
+    expect(status_now(m) == 'Failed' and m.text('ne_login_retry') == 'Retry'
+           and m.call(PSYMS['ne_api_logged_in'], count=1_000_000) == 1 and NE_COOKIE in m.fs,
+           'the failed clear is reported while the account refresh is still pending')
+    login_step(m)
+    m.calls = []
+    login_tick(m, tick)
+    expect(m.call(PSYMS['nelogin_state'], count=100000) == NL_LOGGED_IN_VIEW
+           and status_now(m) == 'Failed' and shows(m, 'ne_login_status')
+           and shows(m, 'ne_login_retry') and m.text('ne_login_retry') == 'Retry'
+           and m.call(PSYMS['ne_api_logged_in'], count=1_000_000) == 1 and NE_COOKIE in m.fs
+           and m.call(PSYMS['ne_auth_gen'], count=100000) == g0
+           and not any(q['url'].endswith('/api/logout') for q in m.site.reqs),
+           'a late account response does not hide the failed clear or change Retry to QR sign-in')
+    m.fail.discard(('write', NE_DL_INDEX + '.tmp'))
+    m.site.answers = [{'rc': 0, 'code': 200, 'body': b'{"code":200}'}]
+    m.click('ne_login_retry'); login_step(m); m.calls = []; login_tick(m, tick)
+    expect(m.fs.get(NE_DL_INDEX) == b'M1DL1 1\n'
+           and ('navigator_back',) in m.calls and NE_COOKIE not in m.fs
+           and m.call(PSYMS['ne_api_logged_in'], count=1_000_000) == 0
+           and m.call(PSYMS['ne_auth_gen'], count=100000) == g0 + 1
+           and any(q['url'].endswith('/api/logout') for q in m.site.reqs)
+           and not any('/api/login/qrcode/unikey' in q['url'] for q in m.site.reqs),
+           'Retry after the late account response retries sign-out instead of starting QR sign-in')
+
+    # a clear failure after the page closed while an export deferred Sign Out is shown on reopen
+    def export_route(req):
+        u = req['url']
+        if u.endswith('/api/logout'):
+            return {'rc': 0, 'code': 200, 'body': b'{"code":200}'}
+        if u.endswith('/api/v3/song/detail'):
+            return {'rc': 0, 'code': 500, 'body': b''}
+        return {'rc': 0, 'code': 200, 'body': b'{"code":200}'}
+
+    m = login_m([prof, export_route], jar=JAR)
+    rr, tick = login_open(m); login_step(m); login_tick(m, tick)
+    _cache_file(m, '7904', 'flac', b'fLaC' + b'x' * 16)
+    _cache_index(m, [{'id': '7904', 'title': 'Move Out', 'sub': 'Artist', 'album': 'Album', 'art': '',
+                      'type': 'flac', 'size': 20, 'last': 1, 'saved': 1}])
+    lp = m.alloc(96)
+    m.call(PSYMS['ne_lyric_cache_path'], a0=m.cstr('7904'), a1=lp, a2=96, count=2_000_000)
+    m.fs[m.read_cstr(lp)] = b'\xef\xbb\xbf[00:01.00]x'
+    arr = m.alloc(4)
+    m.setword(arr, m.cstr('7904'))
+    expect(_s32(m.call(PSYMS['ne_export_arm'], a0=arr, a1=1, count=20_000_000)) == 1
+           and _s32(m.call(PSYMS['ne_export_begin'], a0=m.cstr('/mnt/mmc/Music'), count=20_000_000)) == 1
+           and m.call(PSYMS['ne_export_active'], count=1_000_000) == 1,
+           'an export starts before the closed-page sign-out clear failure test')
+    m.call(PSYMS['ne_export_sync'], count=20_000_000)
+    expect(m.call(PSYMS['ne_api_step'], count=20_000_000) == 1, 'the export detail request runs')
+    api_thread = m.thread
+    m.call(PSYMS['ne_export_sync'], count=20_000_000)
+    expect(m.call(PSYMS['ne_export_active'], count=1_000_000) == 1 and m.thread is not None
+           and m.thread != api_thread,
+           'the export reaches its card worker before Sign Out')
+    queue_one_download(m, '7905')
+    m.fail.add(('write', NE_DL_INDEX + '.tmp'))
+    m.confirm_yes = True
+    g0 = m.call(PSYMS['ne_auth_gen'], count=100000)
+    reqs0 = len(m.site.reqs)
+    m.click('ne_login_logout')
+    expect(m.call(PSYMS['ne_export_active'], count=1_000_000) == 1 and status_now(m) == 'Loading…'
+           and not any(q['url'].endswith('/api/logout') for q in m.site.reqs[reqs0:]),
+           'Sign Out waits for the active export before clearing downloads')
+    dfn, dctx = m.bound[(m.win, O['EVT_DESTROY'])]
+    m.call(dfn, a0=dctx, a1=0, count=5_000_000)
+    fn, arg = m.thread; m.thread = None
+    m.call(fn, a0=arg, count=1 << 30)
+    m.call(PSYMS['ne_export_sync'], count=20_000_000)
+    expect(m.call(PSYMS['ne_export_active'], count=1_000_000) == 0
+           and m.call(PSYMS['ne_api_logged_in'], count=1_000_000) == 1 and NE_COOKIE in m.fs
+           and m.call(PSYMS['ne_auth_gen'], count=100000) == g0
+           and not any(q['url'].endswith('/api/logout') for q in m.site.reqs[reqs0:]),
+           'the closed-page deferred Sign Out fails without logging out when the clear fails')
+    rr, tick = login_open(m)
+    expect(rr == 0 and m.call(PSYMS['nelogin_state'], count=100000) == NL_LOGGED_IN_VIEW
+           and status_now(m) == 'Failed' and shows(m, 'ne_login_status')
+           and shows(m, 'ne_login_nick') and shows(m, 'ne_login_vip') and shows(m, 'ne_login_logout')
+           and shows(m, 'ne_login_retry') and m.text('ne_login_retry') == 'Retry'
+           and m.call(PSYMS['ne_api_logged_in'], count=1_000_000) == 1 and NE_COOKIE in m.fs
+           and m.call(PSYMS['ne_auth_gen'], count=100000) == g0
+           and not any(q['url'].endswith('/api/logout') for q in m.site.reqs[reqs0:]),
+           'reopening after a closed-page clear failure shows Failed with Retry and keeps the session')
+    m.fail.discard(('write', NE_DL_INDEX + '.tmp'))
+    m.click('ne_login_retry'); login_step(m); m.calls = []; login_tick(m, tick)
+    expect(m.fs.get(NE_DL_INDEX) == b'M1DL1 1\n'
+           and ('navigator_back',) in m.calls and NE_COOKIE not in m.fs
+           and m.call(PSYMS['ne_api_logged_in'], count=1_000_000) == 0
+           and m.call(PSYMS['ne_auth_gen'], count=100000) == g0 + 1
+           and any(q['url'].endswith('/api/logout') for q in m.site.reqs[reqs0:]),
+           'Retry on reopen clears downloads durably and finishes the closed-page Sign Out')
+
     # transient poll network errors keep the QR with backoff; auth/blocked end it immediately
     key_ok = {'rc': 0, 'code': 200, 'body': b'{"code":200,"unikey":"kc"}'}
     m = login_m([key_ok, {'rc': 6, 'code': 0, 'body': b''}, {'rc': 0, 'code': 200, 'body': b'{"code":801}'}])
