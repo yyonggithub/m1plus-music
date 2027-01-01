@@ -254,12 +254,12 @@ static void lvk_block(void) {
     }
 }
 
-/* Whether the playing header or one of the visible rows is a NetEase record: its likes load from this page too. */
+/* Whether the playing header or any queued row is a NetEase record: its likes load from this page too. */
 static int lvk_ne_row(void) {
     void *rec = lvk.list && lvk.row >= 0 ? deque_at(lvk.list, (unsigned)lvk.row) : cc_playing();
     if (rec && ne_rec_ours(rec)) return 1;
     if (!lvk.list || !lvk_valid()) return 0;
-    for (unsigned i = 0; i < lvk.count && i < 32; ++i)
+    for (unsigned i = 0; i < lvk.count; ++i)
         if (ne_rec_ours(deque_at(lvk.list, i))) return 1;
     return 0;
 }
@@ -459,7 +459,7 @@ static void *lvk_hist_rec(const qh_entry *e) {
 
 static void lvk_fav_toggle(void *rec) {
     if (ne_rec_ours(rec) || lvk_cache(rec)) {
-        lvh_toast(TR("Not available while streaming"), 1500);
+        lvh_toast(TR("NetEase likes are read-only"), 1500);
         return;
     }
     int was = fs_has_rec(rec) != 0;

@@ -68,6 +68,7 @@ static struct {
 
 static const char *const LVCC_SPEED_NAME[PC_SPEEDS] = {"1\xc3\x97", "1.25\xc3\x97", "1.5\xc3\x97", "2\xc3\x97"};
 
+/* Server tracks (Subsonic, NetEase and cached playback) have no local favourite star or local album fallback. */
 static int lvcc_is_server(void *rec) {
     return rec && (ne_rec_ours(rec) || ne_cache_path_ours(cc_str(rec, REC_PATH)) ||
                    sba_rec_track(*(int *)((char *)rec + REC_ID))[0] != 0);

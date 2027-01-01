@@ -31,6 +31,7 @@ static struct {
     void *
         star; /* the star as a bitmap (sg_star: alpha the coverage, colour FS_STAR_RGB), made at the first paint; 0: none */
     void *star_win; /* the window the last failed try to make it was for: not tried again for the same one */
+    int star_light; /* the Light look the star was made for */
 } fs __attribute__((section(".scratch")));
 
 /* One byte into both hashes: FNV-1a, and a rotate-xor-multiply of its own. */
@@ -107,9 +108,14 @@ int fs_has_rec(void *rec) {
 }
 
 void fs_star_after(void *canvas, void *win, const grid_tile_t *t, int x, int y, int h, int view_h) {
-    int top = y + h / 2 - FS_STAR / 2 + FS_STAR_DY, cut = top < 0 ? -top : 0, end = FS_STAR, sx, src[4], dst[4];
+    int top = y + h / 2 - FS_STAR / 2 + FS_STAR_DY, cut = top < 0 ? -top : 0, end = FS_STAR, sx, src[4], dst[4],
+        light = pal_light();
     float w;
     if (!t->tw) return;
+    if (fs.star_light != light) {
+        if (fs.star) bitmap_destroy(fs.star);
+        fs.star = (void *)0, fs.star_win = (void *)0, fs.star_light = light;
+    }
     if (!fs.star && win != fs.star_win) {
         fs.star = nerowmenu_make_bmp(win, "sg_star", FS_STAR, FS_STAR_RGB);
         if (!fs.star) fs.star_win = win;

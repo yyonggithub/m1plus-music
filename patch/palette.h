@@ -18,6 +18,9 @@ int pal_active(void);
 
 /* The one colour mapping entry point: a colour (color_t: bytes r, g, b, a) as the painter should get it, background then accent. */
 unsigned pal_map(unsigned c);
+/* The destructive red role as color_t words (tools/pod_roles.py RED_RGB/RED_LIGHT_RGB, lvu_pal.red): #FF6B6B in Dark, #FF3B30 in Light. */
+#define PAL_RED_DARK 0xff6b6bffu
+#define PAL_RED_LIGHT 0xff303bffu
 
 /* 1 while the background is light: the setting is On, or Auto and it is day by the device clock, and the kill switch (/mnt/mmc/m1plus-off) and the bad-boot note are absent.
  * The first call reads the setting. */

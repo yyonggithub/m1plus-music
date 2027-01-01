@@ -264,7 +264,7 @@ int m1_make_marks(void *win, void *mark[2]) {
 }
 
 void *m1_make_chevron(void) {
-    unsigned *px;
+    unsigned *px, rgb = pal_map(POD_CHEV_RGB);
     int x, y, i, j, n, d;
     void *b = bitmap_create_ex(POD_CHEV_W, POD_CHEV_H, POD_CHEV_W * 4, BITMAP_RGBA8888);
     if (!b) return (void *)0;
@@ -283,7 +283,7 @@ void *m1_make_chevron(void) {
                     if (pod_seg2(sx, sy, 68, 64, 14, 114) < d) d = pod_seg2(sx, sy, 68, 64, 14, 114);
                     if (d <= 64) ++n; /* half the stroke's width: 1 px */
                 }
-            px[y * POD_CHEV_W + x] = (unsigned)(n * 255 / 16) << 24 | POD_CHEV_RGB;
+            px[y * POD_CHEV_W + x] = (unsigned)(n * 255 / 16) << 24 | rgb;
         }
     bitmap_unlock_buffer(b);
     return b;
@@ -973,11 +973,12 @@ void az_rail_paint(az_t *az, void *e) {
     }
 }
 
-/* The disc: SG_RAIL_DISC px, pal_fill() (the accent, Neutral #EEEEEC; made when the page opens), black letter on it as on every accent fill, four corners of radius SG_RAIL_DISC / 2 cut in the alpha (a disc). */
+/* The disc: SG_RAIL_DISC px, pal_fill() (the accent, Neutral #EEEEEC; made when the page opens) mapped through the palette (Light Neutral flips it dark),
+ * the selected letter on it, four corners of radius SG_RAIL_DISC / 2 cut in the alpha (a disc). */
 void az_make_disc(az_t *az) {
     unsigned char tab[(SG_RAIL_DISC / 2) * (SG_RAIL_DISC / 2)];
     unsigned *px;
-    unsigned x, y, k, r = SG_RAIL_DISC / 2;
+    unsigned x, y, k, r = SG_RAIL_DISC / 2, fill = ui_ink(pal_fill());
     void *b = bitmap_create_ex(SG_RAIL_DISC, SG_RAIL_DISC, SG_RAIL_DISC * 4, BITMAP_RGBA8888);
     if (!b) return;
     px = (unsigned *)bitmap_lock_buffer_for_write(b);
@@ -987,7 +988,7 @@ void az_make_disc(az_t *az) {
         return;
     }
     m1_corner_fill(tab, r);
-    for (y = 0; y < SG_RAIL_DISC * SG_RAIL_DISC; ++y) px[y] = pal_fill();
+    for (y = 0; y < SG_RAIL_DISC * SG_RAIL_DISC; ++y) px[y] = fill;
     for (k = 0; k < 4; ++k)
         for (y = 0; y < r; ++y)
             for (x = 0; x < r; ++x) {

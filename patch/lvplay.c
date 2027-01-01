@@ -198,7 +198,8 @@ static int lvp_kind(void *rec) {
     return LVN_MUSIC;
 }
 static int lvp_server(void *rec) {
-    return rec && (ne_cache_path_ours(cc_str(rec, REC_PATH)) || sba_rec_track(*(int *)((char *)rec + REC_ID))[0] != 0);
+    return rec && (ne_rec_ours(rec) || ne_cache_path_ours(cc_str(rec, REC_PATH)) ||
+                   sba_rec_track(*(int *)((char *)rec + REC_ID))[0] != 0);
 }
 static int lvp_speed(void) {
     int mode = *(volatile int *)PLAYSPEED_MODE;
@@ -318,8 +319,12 @@ static void lvp_track(void *rec) {
     if (ne_rec_ours(rec)) ne_likes_sync();
     lvp.m.fav = lvp_fav(rec);
     lvp.fav_gen = ne_rec_ours(rec) ? ne_likes_gen() : sba_gen();
-    lvp.m.home = lvt_on() ? lvt_home(rec) : lvp.m.home && !lvp.since; /* (a list lends the cover it opened from) */
-    if (*cc_str(rec, REC_ALBUM) && m1_tone_get(cc_album_key(rec), &tone)) lvp_colour(tone);
+    lvp.m.home = lvt_on() ? (!lvp_server(rec) && lvt_home(rec))
+                          : lvp.m.home && !lvp.since; /* (a list lends the cover it opened from) */
+    if (!lvp_server(rec) && *cc_str(rec, REC_ALBUM) && m1_tone_get(cc_album_key(rec), &tone))
+        lvp_colour(tone);
+    else if (lvp_server(rec))
+        lvp_colour(NP_NEUTRAL); /* (a server track never takes the library's album tone of its name) */
     lvp.since = time_now_ms() | 1, lvp.saw = 0, lvp.snap_cover = 0;
     lvp.ne_ready = 0, lvp.ne_path[0] = 0, lvp.ne_gen = 0, lvp.ne_ver = 0;
     lvp.m.back = lvp.back && time_now_ms() - lvp.back < LVP_BACK_MS, lvp.back = 0;
@@ -376,7 +381,7 @@ static int lvp_cover(void *rec) {
         lvp.ne_ready = 0;
         server = remote ? sba_now_cover(rec) : (const char *)0;
     }
-    const char *path = server ? server : np_cover_resolve(&busy, (const char *)0);
+    const char *path = server ? server : remote ? (const char *)0 : np_cover_resolve(&busy, (const char *)0);
     unsigned sig, fit, t, *to, now = time_now_ms();
     if (busy) lvp.saw = 1;
     if (busy) return 0;
@@ -410,7 +415,7 @@ static int lvp_cover(void *rec) {
     if (path) snprintf(url, sizeof url, "file://%s", path);
     fit = lvn_idle_mode() == LVN_IDLE_COVER ? LVU_W : 0;
     if (path && cc_decode_cover(lvp.win, url, (unsigned)side, to, fit, &pic))
-        lvp_colour(lvh_tone(*cc_str(rec, REC_ALBUM) ? cc_album_key(rec) : 0, to, side * side));
+        lvp_colour(lvh_tone(!lvp_server(rec) && *cc_str(rec, REC_ALBUM) ? cc_album_key(rec) : 0, to, side * side));
     else {
         cc_decode(lvp.win, GRID_PLACEHOLDER, 0, (unsigned)side, 1, to);
         lvp.tile = cover_place_kind();
@@ -435,7 +440,8 @@ void lvp_lend(const char *url) { snprintf(lvp.lent, sizeof lvp.lent, "%s", url);
 /* What the page opens with: the album page's cover, else the album's cache file (by the album's own key when the track's,
  * a guest's on it, has none). */
 static void lvp_first(void *rec) {
-    const unsigned *px = !rec || lvt_home(rec) ? lvt_cover() : (const unsigned *)0;
+    int srv = lvp_server(rec);
+    const unsigned *px = !rec || (!srv && lvt_home(rec)) ? lvt_cover() : (const unsigned *)0;
     char url[80];
     const char *file;
     unsigned key;
@@ -444,9 +450,11 @@ static void lvp_first(void *rec) {
         memcpy(lvp.small, px, AH_ART * AH_ART * 4);
         return;
     }
-    file = *lvp.lent ? lvp.lent : rec && *cc_str(rec, REC_ALBUM) ? cc_url(url, cc_album_key(rec)) : (const char *)0;
-    if (!file && rec && !lvp_server(rec) && (key = cc_album_rep_key(cc_str(rec, REC_ALBUM))) != 0)
-        file = cc_url(url, key);
+    file = srv                              ? (const char *)0
+           : *lvp.lent                      ? lvp.lent
+           : rec && *cc_str(rec, REC_ALBUM) ? cc_url(url, cc_album_key(rec))
+                                            : (const char *)0;
+    if (!file && rec && !srv && (key = cc_album_rep_key(cc_str(rec, REC_ALBUM))) != 0) file = cc_url(url, key);
     if (!file || !cc_decode(lvp.win, file, 1, AH_ART, 1, lvp.small)) {
         cc_decode(lvp.win, GRID_PLACEHOLDER, 0, AH_ART, 1, lvp.small);
         lvp.small_tile = cover_place_kind();
@@ -1118,12 +1126,8 @@ void lvp_fav_add(void *rec) {
 }
 
 static void lvp_star(void *rec) {
-    if (ne_rec_ours(rec)) { /* NetEase liked state is read-only */
-        lvh_toast(TR(ne_likes_ready() ? "Not available while streaming" : "Loading…"), 1200);
-        return;
-    }
-    if (ne_cache_path_ours(cc_str(rec, REC_PATH))) {
-        lvh_toast(TR("Not available while streaming"), 1200);
+    if (ne_rec_ours(rec) || ne_cache_path_ours(cc_str(rec, REC_PATH))) { /* NetEase likes are read-only */
+        lvh_toast(TR("NetEase likes are read-only"), 1200);
         return;
     }
     if (lvp_server(rec)) {
@@ -1347,7 +1351,7 @@ static void lvp_more_act(int act) {
     if (!rec) return;
     if (act == MORE_BACK)
         lvp_more(rec);
-    else if (act == MORE_ALBUM && lvt_home(rec))
+    else if (act == MORE_ALBUM && !lvp_server(rec) && lvt_home(rec))
         lvn_close(); /* it is under this page */
     else if (act == MORE_ALBUM || act == MORE_ARTIST) {
         if (!pm_goto(act == MORE_ARTIST)) pod_toast(TR("Not found"));

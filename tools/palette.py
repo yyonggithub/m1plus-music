@@ -15,6 +15,7 @@ An image is the theme's only when its name is a plain asset name (no '/' and no 
 """
 import os, sys
 import cdefs
+from pod_roles import RED_RGB, RED_LIGHT_RGB
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -27,6 +28,8 @@ TILE = tuple(C['ACC_TILE'].to_bytes(3, 'big'))   # the Library tiles' square (th
 TILE_R = TILE[0]
 WASH, DARK = C['ACC_WASH'], C['ACC_DARK']   # the Tinted background: percent of the accent in a dark neutral colour, and the brightest channel that still counts as dark
 CARD = tuple(C['ACC_CARD'].to_bytes(3, 'big'))   # the settings card colour
+RED_DARK = tuple(int(RED_RGB[i:i + 2], 16) for i in (1, 3, 5))   # the destructive red words (tools/pod_roles.py; lvu_pal.red in patch/lvgl/lvcore.c)
+RED_LIGHT = tuple(int(RED_LIGHT_RGB[i:i + 2], 16) for i in (1, 3, 5))
 ROLE_PRESS_ROW, ROLE_PROGRESS, ROLE_PRESS_PILL, ROLE_PRESS_QPILL, ROLE_FILL, ROLE_SHEET_PRESS = (C[k] for k in ('ROLE_PRESS_ROW', 'ROLE_PROGRESS', 'ROLE_PRESS_PILL', 'ROLE_PRESS_QPILL', 'ROLE_FILL', 'ROLE_SHEET_PRESS'))
 SHEET_A = C['ACC_SHEET_A']
 PILL, QPILL, SHUF = (tuple(C[k].to_bytes(3, 'big')) for k in ('ACC_PILL', 'ACC_QPILL', 'ACC_SHUF'))   # rest colours of the surfaces a pressed role tints: the flat pill, the Queue's off buttons, the Shuffle disc
@@ -189,6 +192,7 @@ def map_colour(c, bg='black', ac='neutral', cover=False):
     c = tuple(c)
     r = role(c, ac, bg)
     if r is not None: return r
+    if bg == 'light' and len(c) >= 3 and tuple(c[:3]) == RED_DARK: return RED_LIGHT + tuple(c[3:])
     if bg == 'light' and len(c) == 4 and c == (0, 0, 0, 0x82): return (0, 0, 0, 0x70)
     return flip(c) if bg == 'light' else wash(c, ac) if bg == 'tinted' and not cover else c
 

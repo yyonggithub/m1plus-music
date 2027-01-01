@@ -161,9 +161,13 @@ unsigned pal_map(unsigned c) {
     if (!pal.read) pal_load();
     acc = pal_accent_color(pal.acc_on);
     if (acc != ACC_NEUTRAL_WORD && pal_role(&c, acc)) return c;
-    if (pal.on)
-        c = c == 0x82000000u ? 0x70000000u : light_flip(c); /* modal scrim dims clearly in Light too, not white fog */
-    else if (pal.tint_on && acc != ACC_NEUTRAL_WORD && !pal_cover_page())
+    if (pal.on) {
+        if ((c & 0xffffffu) == (PAL_RED_DARK & 0xffffffu))
+            c = (c & 0xff000000u) | (PAL_RED_LIGHT & 0xffffffu); /* destructive red matches lvu_pal.red in Light */
+        else
+            c = c == 0x82000000u ? 0x70000000u
+                                 : light_flip(c); /* modal scrim dims clearly in Light too, not white fog */
+    } else if (pal.tint_on && acc != ACC_NEUTRAL_WORD && !pal_cover_page())
         c = pal_wash(c, acc);
     return c;
 }

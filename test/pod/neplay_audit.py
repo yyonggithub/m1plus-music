@@ -680,6 +680,163 @@ def queue_lookup_tests(ctx):
     m.destroy()
 
 
+def shared_playback_ui_tests(ctx):
+    """Shared playback UI isolation: NetEase covers/tones, lookup routing, read-only star hints and long mixed Queue likes scan."""
+    expect = ctx.expect
+    L = sibling('lvgl')
+    import pod_i18n
+    hint = 'NetEase likes are read-only'
+
+    # The read-only hint is a translated key for every language, not the streaming/loading wording.
+    expect(hint in pod_i18n.TEXT and len(pod_i18n.TEXT[hint]) == len(pod_i18n.LOCALES)
+           and all(pod_i18n.TEXT[hint][loc] for loc in pod_i18n.LOCALES)
+           and pod_i18n.TEXT[hint]['en_US'] == hint,
+           f'the read-only hint translation exists in all languages ({pod_i18n.TEXT.get(hint)})')
+
+    def ne_record(m, rid, album=None, artist=None, path=None, title='NE Track'):
+        return m.record(album=album or 'NE Album', artist=artist or 'NE Artist', path=path or f'https://m7.music.126.net/{rid:x}.flac',
+                        title=title, name=f'{rid:x}.flac', rid=rid)
+
+    def net_stubs(m, ids, liked=0, ready=0, gen=1, cover=(-1, None)):
+        iso = _iso(m)
+        idset = set(ids)
+        state = {'liked': liked, 'ready': ready, 'gen': gen, 'cover': cover}
+        calls = {'sync': 0, 'tone_get': [], 'lvh_tone': []}
+        iso.add('ne_rec_ours', lambda mm, a0, a1, a2, a3: int(bool(a0) and mm.word(a0 + O['REC_ID']) in idset))
+        def cover_fn(mm, a0, a1, a2, a3):
+            r, p = state['cover']
+            if r == 1: mm.u.mem_write(a1, p.encode() + b'\0')
+            return r
+        iso.add('ne_rec_cover', cover_fn)
+        iso.add('ne_now_cover', lambda mm, a0, a1, a2, a3: mm.cstr(state['cover'][1]) if state['cover'][0] == 1 else 0)
+        iso.add('ne_cover_gen', lambda mm, a0, a1, a2, a3: 1)
+        iso.add('ne_rec_cover_ver', lambda mm, a0, a1, a2, a3: 1)
+        iso.add('ne_rec_thumb', lambda mm, a0, a1, a2, a3: -1)
+        iso.add('ne_rec_liked', lambda mm, a0, a1, a2, a3: state['liked'])
+        iso.add('ne_likes_ready', lambda mm, a0, a1, a2, a3: state['ready'])
+        iso.add('ne_likes_gen', lambda mm, a0, a1, a2, a3: state['gen'])
+        def sync_fn(mm, a0, a1, a2, a3):
+            calls['sync'] += 1
+            return int(state['ready'])
+        iso.add('ne_likes_sync', sync_fn)
+        iso.add('ne_rec_song_id', lambda mm, a0, a1, a2, a3: (mm.u.mem_write(a1, b'3000\0'), 1)[1])
+        def get_tone(mm, a0, a1, a2, a3):
+            calls['tone_get'].append(a0)
+            return 0
+        iso.add('m1_tone_get', get_tone)
+        def lvh_tone(mm, a0, a1, a2, a3):
+            calls['lvh_tone'].append(a0)
+            return 0x887766
+        iso.add('lvh_tone', lvh_tone)
+        return iso, state, calls
+
+    # 1. NetEase Now Playing with the same album/artist as the open local album never reuses lvt_cover or its tone cache;
+    #    it opens on GRID_PLACEHOLDER and then takes its own NetEase cover/tone with a fresh tone key.
+    m = L.LVN(); m.album()  # local album D03 (Artist 96) is open, its cover and tone cached
+    nrid = 0x60000400
+    rec = ne_record(m, nrid, album='D03', artist='Artist 96')
+    local_key = album_key('Artist 96', 'D03')
+    iso, state, calls = net_stubs(m, {nrid})
+    m.play([rec], 0); m.status, m.pt = 2, (0, 200, 1)
+    m.loads.clear()
+    m.tap_at(290, 25)
+    expect(m.up() == 1 and 'p_default' in m.loads and not any(p in m.loads for p in (art_file(local_key), '/tmp/externpic.jpg')),
+           f'NetEase Now Playing opens on the placeholder, not the local same-name album cover ({m.loads[:6]})')
+    expect(local_key not in calls['tone_get'],
+           f'NetEase Now Playing does not read the local same-name tone cache key ({calls["tone_get"]})')
+    m.settle(); m.tick(80); m.settle()
+    ncover = '/mnt/mmc/.m1plus/ne-art/ne-own-500.jpg'
+    state['cover'] = (1, ncover)
+    m.present.add(ncover); m.files[ncover] = 5000
+    m.images['file://' + ncover] = (m.art, m.art, bytes((200, 20, 30, 255)) * (m.art * m.art))
+    m.tick(80); m.settle()
+    expect(L.box(m.frame(), L.rgba(200, 20, 30)) and calls['lvh_tone'] and calls['lvh_tone'][-1] == 0,
+           f'NetEase Now Playing takes its own cover and a fresh tone key, not the local album key ({calls["lvh_tone"]})')
+    m.destroy()
+
+    # 2. Look up Album/Artist on a NetEase Now Playing track routes to nemusic_open_lookup and keeps the page open.
+    def lookup_case(row, want, crid):
+        m = L.LVN(); m.install_libcstl(); m.album(); m.tap_at(120, L.NP_ROW); m.settle(); m.reports(1); m.tick(80); m.settle()
+        pq = m.word(pod.DATA['PLAY_QUEUE'][0])
+        rec = m.deques[pq][m.play_pos]
+        m.setword(rec + O['REC_ID'], crid); m.setword(rec + O['REC_PATH'], m.cstr(f'https://m7.music.126.net/{crid & 0xfff}.flac'))
+        m.setword(rec + O['REC_ALBUM'], m.cstr('D03')); m.setword(rec + O['REC_ARTIST'], m.cstr('Artist 96'))
+        iso = _iso(m); look = []
+        iso.add('ne_rec_ours', lambda mm, a0, a1, a2, a3: int(bool(a0) and mm.word(a0 + O['REC_ID']) == crid))
+        iso.add('ne_rec_song_id', lambda mm, a0, a1, a2, a3: (mm.u.mem_write(a1, b'3000\0'), 1)[1])
+        iso.add('ne_rec_cover', lambda mm, a0, a1, a2, a3: -1)
+        iso.add('ne_rec_liked', lambda mm, a0, a1, a2, a3: 0)
+        iso.add('ne_likes_ready', lambda mm, a0, a1, a2, a3: 0)
+        iso.add('ne_likes_gen', lambda mm, a0, a1, a2, a3: 1)
+        iso.add('ne_likes_sync', lambda mm, a0, a1, a2, a3: 0)
+        iso.add('nemusic_open_lookup', lambda mm, a0, a1, a2, a3: (look.append((mm.read_cstr(a0), a1, mm.read_cstr(a2))), 1)[1])
+        m.handlers.pop(PSYMS['pm_goto'], None)   # let the real pm_goto route to the stubbed NetEase lookup
+        m.tick(20); m.settle()
+        m.tap_at(276, 328); m.settle(); rows = L.menu(m)
+        if row in rows: L.pick(m, row); m.tick(6)
+        expect(m.up() == 1 and look == [want],
+               f'Look up {row} on a NetEase Now Playing track calls NetEase lookup and keeps the page ({m.up()}, {look})')
+        m.destroy()
+    lookup_case('player_albuminfo', ('3000', 0, 'D03'), 0x60000410)
+    lookup_case('player_songerinfo', ('3000', 1, 'Artist 96'), 0x60000411)
+
+    # 3. Read-only NetEase star: hidden until likes are ready (-1), then liked/unliked display with the translated hint.
+    m = L.LVN(); m.install_libcstl(); m.album(); m.tap_at(120, L.NP_ROW); m.settle(); m.reports(1); m.tick(80); m.settle()
+    pq = m.word(pod.DATA['PLAY_QUEUE'][0]); rec = m.deques[pq][m.play_pos]
+    srid = 0x60000420
+    m.setword(rec + O['REC_ID'], srid); m.setword(rec + O['REC_PATH'], m.cstr('https://m7.music.126.net/420.flac'))
+    iso, state, calls = net_stubs(m, {srid}, liked=1, ready=0, gen=1)
+    m.tick(60); m.settle(); m.calls = []; m.fav_rows = []; m.did.clear()
+    fav_off = 8 + 52
+    expect(s32(m.word(PSYMS['lvp'] + fav_off)) == -1, 'an unready NetEase Now Playing star is hidden (-1)')
+    m.tap_at(232, 328); m.tick(10)
+    expect(not m.read_cstr(PSYMS['lvh_tst']) and not m.fav_rows
+           and not [c for c in m.calls if c[0] in ('addMyFav', 'deleteMusicFromFav', 'checkFavExist')],
+           'a hidden unready NetEase star takes no tap and shows no toast')
+    state['ready'] = 1; state['liked'] = 1; state['gen'] += 1
+    m.tick(60); m.settle()
+    expect(s32(m.word(PSYMS['lvp'] + fav_off)) == 1, 'once ready the NetEase star shows the liked state')
+    m.tap_at(232, 328); m.tick(10)
+    expect(m.read_cstr(PSYMS['lvh_tst']) == hint and not m.fav_rows
+           and not [c for c in m.calls if c[0] in ('addMyFav', 'deleteMusicFromFav', 'checkFavExist')],
+           f'liked read-only star tap shows the translated read-only hint ({m.read_cstr(PSYMS["lvh_tst"])!r})')
+    state['liked'] = 0; state['gen'] += 1
+    m.tick(60); m.settle(); m.tap_at(232, 328); m.tick(10)
+    expect(s32(m.word(PSYMS['lvp'] + fav_off)) == 0 and m.read_cstr(PSYMS['lvh_tst']) == hint and not m.fav_rows,
+           f'unliked read-only star tap also shows the translated read-only hint ({m.read_cstr(PSYMS["lvh_tst"])!r})')
+    m.destroy()
+
+    # 4. Queue likes scan covers a long mixed queue: a NetEase row beyond the first 32 rows still triggers ne_likes_sync.
+    m = L.LVN(); m.install_libcstl(); m.album(); m.tap_at(120, L.NP_ROW); m.settle(); m.reports(1); m.tick(80); m.settle()
+    local = [m.record(album=f'Local {i}', artist='A', path=f'/mnt/mmc/l/{i}.flac', title=f'Local {i}', name=f'{i}.flac', rid=100 + i)
+             for i in range(40)]
+    qrid = 0x60000430
+    netrec = ne_record(m, qrid, title='NetEase Deep Row')
+    recs = local + [netrec]
+    m.play(recs, 0)
+    iso, state, calls = net_stubs(m, {qrid}, liked=0, ready=0, gen=1)
+    m.calls = []; m.did.clear()
+    m.tap_at(288, 420); m.settle(); m.tick(60)
+    expect(m.call(PSYMS['lyq_up'], count=1000) == 1 and calls['sync'] > 0,
+           f'a NetEase row past index 32 in a mixed queue triggers Queue likes sync ({calls["sync"]})')
+    m.destroy()
+
+    # 5. Control Center keeps the shared server-track rule for a NetEase stream record: no favourite star or local write.
+    ccmod = sibling('lvcc')
+    m = ccmod.LVCC(playing=True)
+    pq = m.word(pod.DATA['PLAY_QUEUE'][0]); rec = m.deques[pq][0]
+    crid = 0x60000440
+    m.setword(rec + O['REC_ID'], crid); m.setword(rec + O['REC_PATH'], m.cstr('https://m7.music.126.net/440.flac'))
+    iso, state, calls = net_stubs(m, {crid}, liked=1, ready=1, gen=1)
+    m.open_cc(); m.swipe(260, 40, 8, y=160); m.settle()
+    m.ops = []; m.calls = []; m.fav_rows = []
+    m.tap_at(276, 44); m.settle()
+    expect(not [o for o in m.ops if o[0] in ('addMyFav', 'deleteMusicFromFav')] and not m.fav_rows
+           and not [c for c in m.calls if c[0] in ('addMyFav', 'deleteMusicFromFav', 'checkFavExist')],
+           f'Control Center treats a NetEase stream as server/read-only with its star hidden ({m.ops})')
+    m.destroy()
+
+
 SECTIONS = [prefetch_tests, queue_replace_tests, offline_hook_tests, error_map_tests,
             lyric_state_tests, lyric_ui_tests, stream_tap_sync_tests, likes_playback_tests,
-            shared_ui_isolation_tests, queue_lookup_tests]
+            shared_ui_isolation_tests, queue_lookup_tests, shared_playback_ui_tests]

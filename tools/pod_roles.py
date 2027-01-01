@@ -3,7 +3,8 @@ near-black rest fill (SURFACE_RGB: cards, fields, flat pills, tiles) is one valu
 INK_RGB = '#FFFFFF'           # the ink of every label on black, the keyboard's text
 SUB_RGB = '#AAAAAA'           # the secondary text grey of every page: sub lines, footers, values, keys, credits, headers
 HINT_RGB = SUB_RGB            # a page's empty-state hint (label_status): one line 20 px, a wrapped caption 18 px
-RED_RGB = '#FF6B6B'           # the one red: a destructive row's label and glyph
+RED_RGB = '#FF6B6B'           # the one red in Dark: a destructive row's label and glyph
+RED_LIGHT_RGB = '#FF3B30'     # the one red in Light Mode: palette maps RED_RGB to it (matches lvu_pal.red)
 PLACEHOLDER_RGB = '#8E8E93'   # a field's placeholder and its unit
 CHEV_RGB = '#8A8A8A'          # the list chevron's grey
 DIM_RGB = '#7A7A7A'           # a row that cannot be chosen (a source's rows that cannot play, a covered Update Library row): the lowest grey that keeps 4.5:1 on black

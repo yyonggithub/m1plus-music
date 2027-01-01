@@ -1337,4 +1337,122 @@ def own_roles_tests(ctx):
         expect(set(h) <= allowed, f'in the sources the {k} role colour is only where it is defined ({h})')
 
 
-SECTIONS = [hooks_tests, flip_tests, style_tests, image_tests, model_tests, setting_tests, settings_tests, accent_map_tests, accent_image_tests, accent_setting_tests, accent_picker_tests, roles_tests, press_tests, own_roles_tests, tinted_tests, bar_follow_tests, findings_tests, rest_glyph_tests]
+def shared_light_roles_tests(ctx):
+    """The shared Light theme roles: destructive red, own star/dots bitmaps, A-Z selected disc/text and chevrons."""
+    expect = ctx.expect
+    import pod_roles
+
+    def bits(m, b):
+        data, w, h = m.bitmaps[b]
+        return w, h, struct.unpack(f'<{w * h}I', bytes(m.u.mem_read(data, w * h * 4)))
+
+    # Destructive red: Dark #FF6B6B, Light #FF3B30 (lvu_pal.red), mapped through pal_map and the model.
+    red, red_light = (255, 0x6b, 0x6b, 255), (255, 0x3b, 0x30, 255)
+    expect(pod_roles.RED_RGB == '#FF6B6B' and getattr(pod_roles, 'RED_LIGHT_RGB', None) == '#FF3B30',
+           f'pod_roles owns both destructive reds ({pod_roles.RED_RGB}, {getattr(pod_roles, "RED_LIGHT_RGB", None)})')
+    expect(L.map_colour(red, 'light', 'neutral') == red_light and L.map_colour(red, 'black', 'neutral') == red
+           and L.map_colour((255, 0x6b, 0x6b, 128), 'light', 'red') == (255, 0x3b, 0x30, 128),
+           f'the destructive red maps to #FF3B30 in Light, keeping alpha, and stays #FF6B6B in Dark/Tinted ({L.map_colour(red, "light", "neutral")})')
+    lm = LM(b'2\n', hook=True); dk = LM(hook=True)
+    expect(lm.call(PSYMS['pal_map'], a0=word(red), count=20000) == word(red_light)
+           and dk.call(PSYMS['pal_map'], a0=word(red), count=20000) == word(red),
+           'pal_map maps the destructive red in Light and leaves Dark as it is')
+    expect(contrast(red_light[:3], (L.PAPER,) * 3) >= 3 and contrast(red_light[:3], (L.PAPER,) * 3) > contrast(red[:3], (L.PAPER,) * 3),
+           f'the Light destructive red is readable on paper and stronger than #FF6B6B ({contrast(red_light[:3], (L.PAPER,) * 3):.2f}:1)')
+
+    # Own glyph bitmaps (the row "..." and the favourite star): Light decodes the alpha channel (box 3) and flips rgb;
+    # both are invalidated when the look changes.
+    sz = 24
+    cov = [(i * 13 + 7) % 250 + 3 for i in range(sz * sz)]
+    raw_light = b''.join(struct.pack('<4B', L.INK, L.INK, L.INK, c) for c in cov)
+    raw_dark = b''.join(struct.pack('<4B', 255, 255, 255, c) for c in cov)
+    rgb = lambda c: word(L.map_colour(px(c), 'light', 'neutral')) & 0xffffff
+    m = LM(b'2\n'); m.load_image = 0; m.images['rm_dots'] = (sz, sz, raw_light)
+    b = m.call(PSYMS['nerowmenu_make_bmp'], a0=0x23000000, a1=m.cstr('rm_dots'), a2=sz, a3=O['RM_DOTS_RGB'], count=20_000_000)
+    _, _, got = bits(m, b)
+    want = [(c << 24) | rgb(O['RM_DOTS_RGB']) for c in cov]
+    expect(got == tuple(want), f'nerowmenu_make_bmp Light uses the image alpha as coverage and the flipped #8C8C8C rgb ({[hex(p) for p in got[:4]]})')
+    m = LM(); m.load_image = 0; m.images['rm_dots'] = (sz, sz, raw_dark)
+    b = m.call(PSYMS['nerowmenu_make_bmp'], a0=0x23000000, a1=m.cstr('rm_dots'), a2=sz, a3=O['RM_DOTS_RGB'], count=20_000_000)
+    _, _, got = bits(m, b)
+    expect(got == tuple((c << 24) | (O['RM_DOTS_RGB'] & 0xffffff) for c in cov), 'nerowmenu_make_bmp Dark stays the source coverage and #8C8C8C rgb')
+
+    m = LM(b'2\n', hook=True); m.load_image = 0; m.images['rm_dots'] = (sz, sz, raw_light)
+    for n in ('rm_scrim', 'rm_card', 'rm_item0'): m.widgets[n] = m.alloc(0x180)
+    rm = m.alloc(0x800)
+    r = m.call(PSYMS['nerowmenu_bind_rows'], a0=rm, a1=0x23000000, a2=1, count=20_000_000)
+
+    def paint_rm(mm, menu):
+        mm.setword(STACK + 16, 0); mm.setword(STACK + 20, 44); mm.setword(STACK + 24, 100)
+        mm.call(PSYMS['nerowmenu_paint'], a0=mm.alloc(0x80), a1=menu, a2=300, a3=0, count=20_000_000)
+    paint_rm(m, rm)
+    old = m.blits[-1][0]
+    m.images['rm_dots'] = (sz, sz, raw_dark)
+    m.fs[BG_FILE] = b'0\n'; m.call(PSYMS['pal_bg_set'], a0=0, count=2_000_000)
+    paint_rm(m, rm)
+    new = m.blits[-1][0]
+    expect(r == 1 and new != old and old not in m.bitmaps,
+           f'the cached row "..." bitmap is rebuilt when Light/Dark changes ({old:#x} -> {new:#x})')
+    _, _, got = bits(m, new)
+    expect(got == tuple((c << 24) | (O['RM_DOTS_RGB'] & 0xffffff) for c in cov),
+           f'the rebuilt row "..." uses the Dark rgb and coverage ({[hex(p) for p in got[:3]]})')
+    m.call(PSYMS['nerowmenu_free'], a0=rm, count=2_000_000)
+
+    # fs_star_after: the favourite star follows the same Light decoding/flip and cache invalidation.
+    m = LM(b'2\n', hook=True); m.load_image = 0; m.images['sg_star'] = (O['FS_STAR'], O['FS_STAR'], b''.join(
+        struct.pack('<4B', L.INK, L.INK, L.INK, c) for c in cov[:O['FS_STAR'] * O['FS_STAR']]))
+    canvas = m.alloc(0x80); tile = m.alloc(0x100); m.u.mem_write(tile, bytes(0x100))
+    title = m.alloc(16); m.u.mem_write(title, struct.pack('<4I', ord('T'), ord('i'), ord('t'), 0))
+    m.setword(tile + 0x18, 3); m.setword(tile + 0x20, title)
+    m.setword(STACK + 16, 12); m.setword(STACK + 20, O['LIST_TITLE_H']); m.setword(STACK + 24, 100)
+    m.call(PSYMS['fs_star_after'], a0=canvas, a1=0x23000000, a2=tile, a3=10, count=20_000_000)
+    old = m.blits[-1][0]
+    _, _, got = bits(m, old)
+    star_rgb = word(L.map_colour(px(O['FS_STAR_RGB']), 'light', 'neutral')) & 0xffffff
+    scov = cov[:O['FS_STAR'] * O['FS_STAR']]
+    expect(got == tuple((c << 24) | star_rgb for c in scov),
+           f'fs_star_after Light uses the alpha coverage and flipped #8E8E93 rgb ({[hex(p) for p in got[:3]]})')
+    m.images['sg_star'] = (O['FS_STAR'], O['FS_STAR'], b''.join(
+        struct.pack('<4B', 255, 255, 255, c) for c in scov))
+    m.fs[BG_FILE] = b'0\n'; m.call(PSYMS['pal_bg_set'], a0=0, count=2_000_000)
+    m.setword(STACK + 16, 12); m.setword(STACK + 20, O['LIST_TITLE_H']); m.setword(STACK + 24, 100)
+    m.call(PSYMS['fs_star_after'], a0=canvas, a1=0x23000000, a2=tile, a3=10, count=20_000_000)
+    new = m.blits[-1][0]
+    _, _, got = bits(m, new)
+    expect(new != old and old not in m.bitmaps and got == tuple((c << 24) | (O['FS_STAR_RGB'] & 0xffffff) for c in scov),
+           f'the cached favourite star is rebuilt for Dark ({old:#x} -> {new:#x})')
+
+    # A-Z selected disc: mapped through the palette so Light Neutral pairs the dark disc with the light selected letter.
+    def disc(mode):
+        m = LM(mode, hook=True)
+        az = m.alloc(0x400); m.u.mem_write(az, bytes(0x400))
+        before = set(m.bitmaps)
+        m.call(PSYMS['az_make_disc'], a0=az, count=20_000_000)
+        b = next(iter(set(m.bitmaps) - before))
+        w, h, got = bits(m, b)
+        return got[(h // 2) * w + w // 2]
+    fill = 0xffeceeee
+    light_disc = disc(b'2\n'); dark_disc = disc(None)
+    light_text = word(L.map_colour(px(0xff000000), 'light', 'neutral'))
+    dark_text = word(L.map_colour(px(0xff000000), 'black', 'neutral'))
+    expect(light_disc == word(L.map_colour(px(fill), 'light', 'neutral')) and dark_disc == fill,
+           f'az_make_disc maps its Neutral fill through the palette ({light_disc:#x}, {dark_disc:#x})')
+    expect(contrast(px(light_disc)[:3], px(light_text)[:3]) >= 4.5 and contrast(px(dark_disc)[:3], px(dark_text)[:3]) >= 4.5,
+           f'A-Z selected disc/text keeps at least 4.5:1 in Light Neutral and Dark ({contrast(px(light_disc)[:3], px(light_text)[:3]):.1f}, {contrast(px(dark_disc)[:3], px(dark_text)[:3]):.1f})')
+
+    # Chevron: the generated list glyph follows the palette (#8A8A8A Dark, flipped in Light, like the pod_chev asset).
+    def chev(mode):
+        m = LM(mode)
+        b = m.call(PSYMS['m1_make_chevron'], count=20_000_000)
+        return bits(m, b)
+    w, h, light_px = chev(b'2\n')
+    _, _, dark_px = chev(None)
+    light_rgb = word(L.map_colour((0x8a, 0x8a, 0x8a, 0), 'light', 'neutral')) & 0xffffff
+    dark_rgb = 0x8a8a8a
+    expect((w, h) == (10, 16) and all((p & 0xffffff) == light_rgb for p in light_px)
+           and all((p & 0xffffff) == dark_rgb for p in dark_px)
+           and [p >> 24 for p in light_px] == [p >> 24 for p in dark_px] and any(p >> 24 for p in dark_px),
+           f'the shared chevron maps #8A8A8A through the palette in Light and keeps its coverage ({sorted({p & 0xffffff for p in light_px})}, {sorted({p & 0xffffff for p in dark_px})})')
+
+
+SECTIONS = [hooks_tests, flip_tests, style_tests, image_tests, model_tests, setting_tests, settings_tests, accent_map_tests, accent_image_tests, accent_setting_tests, accent_picker_tests, roles_tests, press_tests, own_roles_tests, tinted_tests, bar_follow_tests, findings_tests, rest_glyph_tests, shared_light_roles_tests]

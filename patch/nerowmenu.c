@@ -51,11 +51,11 @@ void nerowmenu_hold_move(const m1_tap_t *t, void *e) {
 }
 
 /* A glyph of the "..."'s size as a bitmap: the image is white on transparent (cc_decode flattens it over black, so the red channel is the coverage), the bitmap's alpha is that
- * coverage and its colour rgb. The "..." is rm_dots in RM_DOTS_RGB. */
+ * coverage and its colour rgb. The "..." is rm_dots in RM_DOTS_RGB. Light has the image dark: its alpha is the coverage, and rgb is flipped. */
 void *nerowmenu_make_bmp(void *win, const char *image, unsigned size, unsigned rgb) {
     unsigned *px, i;
     void *b = bitmap_create_ex(size, size, size * 4, BITMAP_RGBA8888);
-    int ok;
+    int ok, light = pal_light();
     if (!b) return b;
     px = (unsigned *)bitmap_lock_buffer_for_write(b);
     if (!px || bitmap_get_line_length(b) != size * 4) {
@@ -63,7 +63,8 @@ void *nerowmenu_make_bmp(void *win, const char *image, unsigned size, unsigned r
         bitmap_destroy(b);
         return (void *)0;
     }
-    ok = cc_decode(win, image, 1, size, 1, px);
+    if (light) rgb = light_flip(rgb);
+    ok = cc_decode(win, image, 1, size, light ? 3 : 1, px);
     for (i = 0; ok && i < size * size; ++i) px[i] = (px[i] & 0xff) << 24 | rgb;
     bitmap_unlock_buffer(b);
     if (!ok) {
@@ -256,13 +257,17 @@ static int rm_on_item(void *ctx, void *e) {
     return RET_OK;
 }
 
+/* rm->popup keeps its popup bit and the Light look its "..." bitmap was made for, so a look change rebuilds it. */
+#define RM_IS_POPUP 1
+#define RM_DOTS_LIGHT 2
+
 /* A widget of the menu: "<prefix>_<what><k>" (k < 0: no index), rm_* for the sheet, rp_* for the popup. */
 static void *rm_widget(const nerowmenu_t *rm, const char *what, int k) {
     char name[24];
     if (k < 0)
-        snprintf(name, sizeof name, "%s_%s", rm->popup ? "rp" : "rm", what);
+        snprintf(name, sizeof name, "%s_%s", (rm->popup & RM_IS_POPUP) ? "rp" : "rm", what);
     else
-        snprintf(name, sizeof name, "%s_%s%d", rm->popup ? "rp" : "rm", what, k);
+        snprintf(name, sizeof name, "%s_%s%d", (rm->popup & RM_IS_POPUP) ? "rp" : "rm", what, k);
     return widget_lookup(rm->win, name, 1);
 }
 
@@ -270,7 +275,7 @@ static int rm_bind(nerowmenu_t *rm, void *win, int rows, int popup) {
     int i, ok;
     if (rows <= 0 || rows > RM_MAX_ROWS) return 0;
     memset(rm, 0, sizeof *rm);
-    rm->win = win, rm->popup = popup;
+    rm->win = win, rm->popup = popup ? RM_IS_POPUP : 0;
     rm->scrim = rm_widget(rm, "scrim", -1);
     if (rm->scrim) widget_on(rm->scrim, EVT_CLICK, rm_on_scrim, rm);
     rm->card = rm_widget(rm, "card", -1);
@@ -303,6 +308,7 @@ static int rm_bind(nerowmenu_t *rm, void *win, int rows, int popup) {
     if (!ok) return 0;
     rm->dots = nerowmenu_make_glyph(win, "rm_dots", RM_DOTS_RGB);
     rm->on = rm->dots != (void *)0;
+    if (rm->on) rm->popup |= pal_light() ? RM_DOTS_LIGHT : 0;
     return rm->on;
 }
 
@@ -372,7 +378,7 @@ static void rm_layout(nerowmenu_t *rm, const signed char *seq, int len) {
         y += PM_ROW_H, ++n;
     }
     if (!rm->card || n < 1 || n >= (int)(sizeof glass / sizeof glass[0])) return;
-    if (rm->popup) {
+    if (rm->popup & RM_IS_POPUP) {
         rm_popup_fit(rm, seq, len, y, n);
         return;
     }
@@ -493,7 +499,18 @@ void nerowmenu_paint_bmp(void *canvas, void *bmp, int right, int flush, int y, i
 }
 
 void nerowmenu_paint(void *canvas, const nerowmenu_t *rm, int right, int flush, int y, int row_h, int view_h) {
-    if (rm->on) nerowmenu_paint_bmp(canvas, rm->dots, right, flush, y, row_h, view_h);
+    nerowmenu_t *m = (nerowmenu_t *)rm;
+    if (!rm->on) return;
+    if (!!(rm->popup & RM_DOTS_LIGHT) != !!pal_light()) {
+        if (m->dots) bitmap_destroy(m->dots);
+        m->dots = nerowmenu_make_glyph(m->win, "rm_dots", RM_DOTS_RGB);
+        if (!m->dots) {
+            m->on = 0;
+            return;
+        }
+        m->popup = (m->popup & RM_IS_POPUP) | (pal_light() ? RM_DOTS_LIGHT : 0);
+    }
+    nerowmenu_paint_bmp(canvas, m->dots, right, flush, y, row_h, view_h);
 }
 
 /* The third row's words and glyph: Add to Playlist for the stock library; for a source Download, Cancel Download (waiting or running) or Remove Download (on the card). */

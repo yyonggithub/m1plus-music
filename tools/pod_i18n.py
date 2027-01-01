@@ -2695,6 +2695,10 @@ TEXT.update([
        'No se pudo iniciar sesión', 'Impossibile accedere', 'ลงชื่อเข้าใช้ไม่ได้', 'Nie można się zalogować', 'Не удалось войти', 'Не вдалося увійти'),
     _t('Import failed', '导入失败', '匯入失敗', 'インポートに失敗しました', '가져오기 실패', "Échec de l'importation", 'Import fehlgeschlagen', 'Error al importar',
        'Importazione non riuscita', 'นำเข้าไม่สำเร็จ', 'Import nie powiódł się', 'Ошибка импорта', 'Помилка імпорту'),
+    _t('NetEase likes are read-only', '网易云音乐收藏为只读', '網易雲音樂收藏為只讀', 'NetEaseのお気に入りは閲覧専用です', 'NetEase 좋아요는 읽기 전용입니다',
+       'Les favoris NetEase sont en lecture seule', 'NetEase-Favoriten sind schreibgeschützt', 'Los favoritos de NetEase son de solo lectura',
+       'I preferiti di NetEase sono di sola lettura', 'รายการโปรดของ NetEase เป็นแบบอ่านอย่างเดียว', 'Ulubione NetEase są tylko do odczytu',
+       'Избранное NetEase доступно только для чтения', 'Обране NetEase доступне лише для читання'),
 ])
 
 TEXT.update([
