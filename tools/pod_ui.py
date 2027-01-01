@@ -3853,7 +3853,8 @@ def _nemusic_search_field():
 
 
 def _nemusic_search_clear():
-    return hidden(Widget('button', PK.SFIELD_X + PK.SFIELD_CLEAR_X, PK.SFIELD_Y, PK.SFIELD_CLEAR_W, PK.SFIELD_H, [
+    # 44 x 44 touch target centred on the 36 px field's clear glyph (x 220..264, y 3..47).
+    return hidden(Widget('button', PK.SFIELD_X + PK.SFIELD_CLEAR_X - 4, PK.SFIELD_Y - 4, 44, 44, [
         ('name', 'ne_sfield_clear'), ('enable', 'true'), ('style', 'img_btn_style'),
         ('style:pressed:icon', 'qk_clear'), ('style:normal:icon', 'qk_clear'), ('style:over:icon', 'qk_clear')]))
 
@@ -3883,16 +3884,16 @@ def build_nemusic_page(page):
     scan.set(*pod_i18n.text_prop('Scan with NetEase Cloud Music'))
     imp = _oa_pill('ne_import', 16, 152, 288, 40, 16)
     imp.set(*pod_i18n.text_prop('Import Cookie'))
-    sel = hidden(Widget('button', 278, o['SG_PILL_Y'], 32, o['SG_PILL_H'], [('name', 'ne_select'), ('enable', 'true')]))
+    sel = hidden(Widget('button', 272, o['SG_PILL_Y'] - 2, 44, 44, [('name', 'ne_select'), ('enable', 'true')]))
     flat_pill(sel, SG_PILL_RGB, SG_PILL_DOWN_RGB, 20, SG_PILL_OFF_RGB, INK_RGB, SG_PILL_PX, '#666666', icon='pod_ic_vsselect')
     view.children = [title, play, shuffle, sel, scan, imp]
     sv.children.append(view)
     root.children.append(lv)
     root.children.append(nav_fade(shown=False))
-    status = hidden(label('label_status', 12, room_y(64), SCREEN_W - 24, 64, '', 18, SUB_RGB, 'center'))
+    status = hidden(label('label_status', 12, 246, SCREEN_W - 24, 104, '', 18, SUB_RGB, 'center'))
     for st in ('normal', 'disable', 'focused'): styled(status, (st,), 'text_align_v', 'middle')
     root.children.append(status)
-    root.children.append(hidden(wf_image('ne_spin', (SCREEN_W - WF_SPIN_PX) // 2, room_y(WF_SPIN_PX), WF_SPIN_PX, WF_SPIN_PX, 'wf_spin0', 'default')))
+    root.children.append(hidden(wf_image('ne_spin', (SCREEN_W - WF_SPIN_PX) // 2, room_y(WF_SPIN_PX) - 26, WF_SPIN_PX, WF_SPIN_PX, 'wf_spin0', 'default')))
     root.children += style_labels((('label_row_title', LIST_TITLE_PX, INK_RGB), ('label_row_sub', LIST_SUB_PX, SUB_RGB),
                                    ('label_badge', 12, SUB_RGB, 'center'), ('label_chip_on', 16, INK_RGB, 'center'),
                                    ('label_chip_off', 16, SUB_RGB, 'center'), ('label_search_text', 18, INK_RGB, 'left'),
@@ -3908,8 +3909,8 @@ def build_nemusic_page(page):
     root.children.append(hidden(rail))
     root.children.append(bubble)
     scrim, card = view_sort_card(sort_keys=('Default', 'Title', 'Tracks', 'Plays'), view_keys=('Grid', 'List'),
-                                 act_keys=('Select', 'Select'),
-                                 act_glyphs=('pod_ic_vsselect', 'pod_ic_vsselect'))
+                                 act_keys=('Select', 'Refresh Data'),
+                                 act_glyphs=('pod_ic_vsselect', 'pod_ic_vsrefresh'))
     root.children.extend((scrim, card))
     bar = select_bar('ne_bar', [('ne_dl', 'dl'), ('ne_next', 'next'), ('ne_after', 'after')])
     # A 300 px view keeps Move to Folder at x 16 over the centred 180 px capsule.
@@ -3968,7 +3969,7 @@ def build_nelogin_page(page):
     root.children.append(navbar(page.title))
     card = hidden(Widget('view', (SCREEN_W - NEQR_CARD) // 2, 54, NEQR_CARD, NEQR_CARD, [('name', 'ne_qr_card'), ('sensitive', 'false')]))
     for st in STATES:
-        styled(card, (st,), 'bg_color', '#FFFFFF')
+        styled(card, (st,), 'bg_color', '#FFFFEC')   # warm white stays light in Light Mode (a neutral #FFFFFF flips to dark ink)
         styled(card, (st,), 'round_radius', '18')
         styled(card, (st,), 'border_width', '0')
     qr = Widget('view', NEQR_MARGIN, NEQR_MARGIN, NEQR_VIEW, NEQR_VIEW, [('name', 'ne_qr_code'), ('sensitive', 'false')])
@@ -3979,7 +3980,9 @@ def build_nelogin_page(page):
     root.children.append(_login_label('ne_login_status', 10, 346, SCREEN_W - 20, 44, 'Scan with NetEase Cloud Music', 15, INK_RGB))
     root.children.append(hidden(_login_label('ne_login_nick', 16, 108, SCREEN_W - 32, 40, 'Account', 24, INK_RGB)))
     root.children.append(hidden(_login_label('ne_login_vip', 16, 150, SCREEN_W - 32, 28, 'VIP member', 15, SUB_RGB)))
-    root.children.append(hidden(_login_button('ne_login_logout', 16, 270, SCREEN_W - 32, 42, 'Sign Out')))
+    logout = hidden(_login_button('ne_login_logout', 16, 270, SCREEN_W - 32, 42, 'Sign Out'))
+    for st in STATES: styled(logout, (st,), 'text_color', RED_RGB)
+    root.children.append(logout)
     root.children.append(_login_button('ne_login_retry', 16, 396, 140, 40, 'Refresh QR Code'))
     root.children.append(_login_button('ne_login_import', 164, 396, 140, 40, 'Import Cookie'))
     return root

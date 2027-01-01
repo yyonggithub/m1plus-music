@@ -2685,9 +2685,9 @@ TEXT.update([
        'Weryfikowanie…', 'Проверка…', 'Перевірка…'),
     _t('VIP member', 'VIP 会员', 'VIP 會員', 'VIP会員', 'VIP 회원', 'Membre VIP', 'VIP-Mitglied', 'Miembro VIP', 'Membro VIP', 'สมาชิก VIP', 'Członek VIP',
        'VIP-участник', 'VIP-учасник'),
-    _t('Sign out of NetEase Cloud Music?', '退出网易云音乐登录？', '登出網易雲音樂？', '网易云音楽からサインアウトしますか？', '넷이즈 클라우드 뮤직에서 로그아웃할까요?',
-       'Se déconnecter de Musique NetEase Cloud ?', 'Von NetEase Cloud Musik abmelden?', '¿Cerrar sesión en Música NetEase Cloud?', 'Uscire da Musica NetEase Cloud?',
-       'ออกจากระบบเพลง NetEase Cloud?', 'Wylogować się z Muzyki NetEase Cloud?', 'Выйти из Музыки NetEase Cloud?', 'Вийти з Музики NetEase Cloud?'),
+    _t('Sign out? Playback stops and downloads are cleared.', '退出登录？将停止播放并清除下载。', '登出？將停止播放並清除下載。', 'サインアウトしますか？再生を停止し、ダウンロードを削除します。', '로그아웃할까요? 재생이 중지되고 다운로드가 삭제됩니다.',
+       'Se déconnecter ? La lecture s’arrête et les téléchargements sont effacés.', 'Abmelden? Wiedergabe stoppt und Downloads werden gelöscht.', '¿Cerrar sesión? Se detiene la reproducción y se borran las descargas.', 'Uscire? La riproduzione si ferma e i download vengono eliminati.',
+       'ออกจากระบบ? การเล่นจะหยุดและลบไฟล์ดาวน์โหลด', 'Wylogować się? Odtwarzanie zostanie zatrzymane, a pobrane pliki usunięte.', 'Выйти? Воспроизведение остановится, загрузки будут удалены.', 'Вийти? Відтворення зупиниться, завантаження буде видалено.'),
     _t('Could not prepare stream queue', '无法准备播放队列', '無法準備播放佇列', '再生キューを準備できません', '재생 대기열을 준비할 수 없음', 'Impossible de préparer la file de lecture',
        'Warteschlange kann nicht vorbereitet werden', 'No se pudo preparar la cola de reproducción', 'Impossibile preparare la coda di riproduzione',
        'ไม่สามารถเตรียมคิวเล่นได้', 'Nie można przygotować kolejki odtwarzania', 'Не удалось подготовить очередь воспроизведения', 'Не вдалося підготувати чергу відтворення'),
@@ -2777,6 +2777,27 @@ TEXT.update([
        'Almacena en caché las canciones reproducidas en la tarjeta, hasta 8 GB.', 'Memorizza nella scheda i brani riprodotti, fino a 8 GB.',
        'แคชเพลงที่เล่นไว้บนการ์ด สูงสุด 8 GB', 'Zapisuje w pamięci odtworzone utwory na karcie, do 8 GB.', 'Кэширует прослушанные песни на карту, до 8 ГБ.',
        'Кешує прослухані пісні на карту, до 8 ГБ.'),
+])
+
+
+TEXT.update([
+    _t('Refreshing…', '正在刷新…', '正在重新整理…', '更新中…', '새로 고치는 중…', 'Actualisation…', 'Aktualisiere…', 'Actualizando…', 'Aggiornamento…', 'กำลังรีเฟรช…', 'Odświeżanie…', 'Обновление…', 'Оновлення…'),
+    _t('Refreshed', '已刷新', '已重新整理', '更新しました', '새로 고침됨', 'Actualisé', 'Aktualisiert', 'Actualizado', 'Aggiornato', 'รีเฟรชแล้ว', 'Odświeżono', 'Обновлено', 'Оновлено'),
+    _t('Type to search', '输入以搜索', '輸入以搜尋', '検索語を入力', '검색어를 입력하세요', 'Saisissez une recherche', 'Zum Suchen eingeben', 'Escribe para buscar', 'Digita per cercare', 'พิมพ์เพื่อค้นหา', 'Wpisz, aby wyszukać', 'Введите запрос', 'Введіть запит'),
+    _t('No cached songs', '没有缓存歌曲', '沒有快取歌曲', 'キャッシュ曲がありません', '캐시된 곡이 없습니다', 'Aucune chanson en cache', 'Keine zwischengespeicherten Titel', 'No hay canciones en caché', 'Nessun brano in cache', 'ไม่มีเพลงแคช', 'Brak utworów w pamięci', 'Нет сохранённых песен', 'Немає збережених пісень'),
+    _t('Page stack is full', '页面层级已满', '頁面層級已滿', 'ページの階層がいっぱいです', '페이지 단계가 가득 찼습니다', 'Pile de pages pleine', 'Seitenstapel ist voll', 'La pila de páginas está llena', 'La pila delle pagine è piena', 'หน้ารองซ้อนเต็มแล้ว', 'Stos stron jest pełny', 'Стек страниц заполнен', 'Стек сторінок заповнено'),
+    _t('Showing first 1000 artists', '仅显示前 1000 位歌手', '僅顯示前 1000 位歌手', '先頭 1000 人のアーティストを表示中', '처음 1000명의 아티스트만 표시', '1 000 premiers artistes affichés', 'Erste 1000 Künstler werden angezeigt', 'Primeros 1000 artistas', 'Primi 1000 artisti', 'แสดงศิลปิน 1000 คนแรก', 'Wyświetlono pierwszych 1000 wykonawców', 'Показаны первые 1000 исполнителей', 'Показано перших 1000 виконавців'),
+    _t('Showing first 1000 playlists', '仅显示前 1000 个歌单', '僅顯示前 1000 個歌單', '先頭 1000 件のプレイリストを表示中', '처음 1000개 재생목록만 표시', '1 000 premières playlists affichées', 'Erste 1000 Playlists werden angezeigt', 'Primeras 1000 listas', 'Prime 1000 playlist', 'แสดงเพลย์ลิสต์ 1000 รายการแรก', 'Wyświetlono pierwsze 1000 playlist', 'Показаны первые 1000 плейлистов', 'Показано перші 1000 плейлистів'),
+    _t('Showing first 1000 albums', '仅显示前 1000 张专辑', '僅顯示前 1000 張專輯', '先頭 1000 枚のアルバムを表示中', '처음 1000개 앨범만 표시', '1 000 premiers albums affichés', 'Erste 1000 Alben werden angezeigt', 'Primeros 1000 álbumes', 'Primi 1000 album', 'แสดงอัลบั้ม 1000 รายการแรก', 'Wyświetlono pierwsze 1000 albumów', 'Показаны первые 1000 альбомов', 'Показано перші 1000 альбомів'),
+    _t('Showing first 1000 songs', '仅显示前 1000 首歌曲', '僅顯示前 1000 首歌曲', '先頭 1000 曲を表示中', '처음 1000곡만 표시', '1 000 premiers titres affichés', 'Erste 1000 Titel werden angezeigt', 'Primeras 1000 canciones', 'Prime 1000 brani', 'แสดงเพลง 1000 เพลงแรก', 'Wyświetlono pierwsze 1000 utworów', 'Показаны первые 1000 песен', 'Показано перші 1000 пісень'),
+    _t('Showing first 1000 podcasts', '仅显示前 1000 个播客', '僅顯示前 1000 個播客', '先頭 1000 件のポッドキャストを表示中', '처음 1000개 팟캐스트만 표시', '1 000 premiers podcasts affichés', 'Erste 1000 Podcasts werden angezeigt', 'Primeros 1000 pódcasts', 'Primi 1000 podcast', 'แสดงพอดแคสต์ 1000 รายการแรก', 'Wyświetlono pierwsze 1000 podcastów', 'Показаны первые 1000 подкастов', 'Показано перші 1000 подкастів'),
+    _t('Cache usage', '缓存使用情况', '快取使用情況', 'キャッシュ使用量', '캐시 사용량', 'Utilisation du cache', 'Cache-Nutzung', 'Uso de caché', 'Uso della cache', 'การใช้งานแคช', 'Użycie pamięci', 'Использование кэша', 'Використання кешу'),
+    _t('NetEase Settings', '网易云设置', '網易雲設定', 'NetEase設定', 'NetEase 설정', 'Réglages NetEase', 'NetEase-Einstellungen', 'Ajustes de NetEase', 'Impostazioni NetEase', 'การตั้งค่า NetEase', 'Ustawienia NetEase', 'Настройки NetEase', 'Налаштування NetEase'),
+    _t('Remove this cached song while it is playing or queued?', '正在播放或排队中的缓存歌曲，仍要移除吗？', '正在播放或佇列中的快取歌曲，仍要移除嗎？', '再生中またはキューにあるキャッシュ曲を削除しますか？', '재생 중이거나 대기열에 있는 캐시된 곡을 제거할까요?', 'Retirer cette chanson en cache pendant sa lecture ou sa mise en file ?', 'Diesen zwischengespeicherten Titel entfernen, obwohl er läuft oder in der Warteschlange steht?', '¿Quitar esta canción en caché mientras se reproduce o está en cola?', 'Rimuovere questo brano in cache mentre è in riproduzione o in coda?', 'นำเพลงแคชนี้ออกขณะกำลังเล่นหรืออยู่ในคิว?', 'Usunąć ten utwór z pamięci, mimo że jest odtwarzany lub w kolejce?', 'Удалить сохранённую песню, хотя она играет или стоит в очереди?', 'Видалити збережену пісню, хоча вона грає або стоїть у черзі?'),
+    _t('Removed from cache', '已从缓存移除', '已從快取移除', 'キャッシュから削除しました', '캐시에서 제거됨', 'Retiré du cache', 'Aus dem Cache entfernt', 'Quitado de la caché', 'Rimosso dalla cache', 'นำออกจากแคชแล้ว', 'Usunięto z pamięci', 'Удалено из кэша', 'Видалено з кешу'),
+    _t('Active playback and downloads will be affected.', '正在进行的播放和下载会受到影响。', '正在進行的播放和下載會受到影響。', '再生中の曲とダウンロードに影響します。', '진행 중인 재생과 다운로드에 영향을 줍니다.', 'La lecture et les téléchargements en cours seront affectés.', 'Wiedergabe und laufende Downloads werden beeinträchtigt.', 'La reproducción y las descargas activas se verán afectadas.', 'Riproduzione e download in corso saranno interessati.', 'การเล่นและการดาวน์โหลดที่กำลังทำงานจะได้รับผลกระทบ', 'Odtwarzanie i pobieranie zostaną zakłócone.', 'Воспроизведение и загрузки будут затронуты.', 'Відтворення та завантаження буде порушено.'),
+    _t('%s of 8 GB · %s free', '已用 %s，共 8 GB · 剩余 %s', '已用 %s，共 8 GB · 剩餘 %s', '8 GB 中 %s · 空き %s', '8GB 중 %s · %s 남음', '%s sur 8 Go · %s libres', '%s von 8 GB · %s frei', '%s de 8 GB · %s libres', '%s di 8 GB · %s liberi', '%s จาก 8 GB · ว่าง %s', '%s z 8 GB · wolne %s', '%s из 8 ГБ · свободно %s', '%s з 8 ГБ · вільно %s'),
+    _t('%s · %s downloaded · %s free', '%s · 已下载 %s · 剩余 %s', '%s · 已下載 %s · 剩餘 %s', '%s · ダウンロード済み %s · 空き %s', '%s · %s 다운로드됨 · %s 남음', '%s · %s téléchargés · %s libres', '%s · %s geladen · %s frei', '%s · %s descargados · %s libres', '%s · %s scaricati · %s liberi', '%s · ดาวน์โหลดแล้ว %s · ว่าง %s', '%s · pobrano %s · wolne %s', '%s · загружено %s · свободно %s', '%s · завантажено %s · вільно %s'),
 ])
 
 

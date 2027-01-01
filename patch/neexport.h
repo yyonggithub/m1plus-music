@@ -31,6 +31,8 @@ int ne_export_begin(const char *target);
 void ne_export_disarm(void);
 /* 1 while the session is running. */
 int ne_export_active(void);
+/* The session's destination root while a session is open, NULL otherwise. */
+const char *ne_export_target(void);
 int ne_export_count(void);
 /* Copy row i into out; 1 when i is valid. */
 int ne_export_row(int i, ne_export_row_t *out);
@@ -39,6 +41,8 @@ unsigned ne_export_fail_count(void), ne_export_warn_count(void);
 void ne_export_cancel(void);
 /* Release the finished session's rows. */
 void ne_export_close(void);
+/* Restart failed (not warning-only Cache kept) rows of a finished session; 1 when a retry started. */
+int ne_export_retry(void);
 /* Translation key for an export error, or NULL when there is none. */
 const char *ne_export_err_key(int err);
 

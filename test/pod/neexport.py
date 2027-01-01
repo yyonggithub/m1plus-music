@@ -1762,12 +1762,13 @@ def flow_tests(ctx):
     calls = run_calls(m, cb)
     toasts = [c[1] for c in calls if c[0] == 'toast']
     r97 = row(m, 0)
-    expect(r97['state'] == 3 and r97['err'] == XE_KEPT and err_key(m, r97['err']) == 'Cache kept'
-           and s32(m.call(PSYMS['ne_export_fail_count'], count=1_000_000)) == 1
+    expect(r97['state'] == 2 and r97['err'] == XE_KEPT and err_key(m, r97['err']) == 'Cache kept'
+           and s32(m.call(PSYMS['ne_export_fail_count'], count=1_000_000)) == 0
+           and s32(m.call(PSYMS['ne_export_warn_count'], count=1_000_000)) == 1
            and p97 in m.fs and cache_path('97', 'mp3') in m.fs
            and m.call(PSYMS['ne_cache_lookup'], a0=m.cstr('97'), a1=0, count=2_000_000) == 1
-           and any(t.startswith('Moved 0 songs') and '1 failed' in t for t in toasts) and no_tmp(m),
-           f'a failed cache unlink fails the row Cache kept, keeps the cache and is not counted as Moved ({r97}, {toasts})')
+           and any(t.startswith('Moved 1 song') and '1 warning' in t and 'failed' not in t for t in toasts) and no_tmp(m),
+           f'a kept cache row is Moved with a warning, not a failure ({r97}, {toasts})')
 
     art98 = 'https://p1.music.126.net/export-98.jpg'
     m = make_m([{'id': '98', 'type': 'mp3', 'data': MP3_SRC, 'title': 'Gone Cache', 'artist': 'Gone Artist',
@@ -1809,11 +1810,12 @@ def flow_tests(ctx):
     m.on_fsync = None
     r99 = row(m, 0)
     m.card_mounted = True
-    expect(r99['state'] == 3 and r99['err'] == XE_KEPT and err_key(m, r99['err']) == 'Cache kept'
+    expect(r99['state'] == 2 and r99['err'] == XE_KEPT and err_key(m, r99['err']) == 'Cache kept'
            and p99 in m.fs and cache_path('99', 'mp3') in m.fs
            and m.call(PSYMS['ne_cache_lookup'], a0=m.cstr('99'), a1=0, count=2_000_000) == 1
-           and s32(m.call(PSYMS['ne_export_fail_count'], count=1_000_000)) == 1 and no_tmp(m),
-           f'an unmounted card at removal fails the row Cache kept and keeps the cache ({r99})')
+           and s32(m.call(PSYMS['ne_export_fail_count'], count=1_000_000)) == 0
+           and s32(m.call(PSYMS['ne_export_warn_count'], count=1_000_000)) == 1 and no_tmp(m),
+           f'an unmounted card at removal keeps the cache as a warning, not a failure ({r99})')
 
 
 def cached_select_tests(ctx):
@@ -1890,10 +1892,10 @@ def cached_select_tests(ctx):
     m = new_page()
     popup(m)
     got = labels(m, O['RM_POPUP_ROWS'])
-    expect(vis(m, 'rp_card') == (1, 1) and got == ['Select', 'Settings', 'Clear All', 'Recent', 'Most Played', 'A–Z']
+    expect(vis(m, 'rp_card') == (1, 1) and got == ['Select', 'Refresh Data', 'Clear All', 'Recent', 'Most Played', 'A–Z']
            and vis(m, 'rp_item5') == (1, 1)
            and m.props.get((m.widgets['rp_icon0'], 'image')) == 'pod_ic_vsselect',
-           f'the Cached Songs root popup has six rows with Select first ({got})')
+           f'the Cached Songs root popup has six rows with Select first and Refresh Data ({got})')
     NE.page_click(m, 'rp_item0')
     expect(vis(m, 'btn_selall') == (1, 1) and vis(m, 'ne_bar') == (1, 1)
            and m.wtext.get(m.widgets['label_title']) == 'Select Items'
@@ -1953,10 +1955,10 @@ def cached_select_tests(ctx):
     NE.page_tap(m, NE.text_y(m, 'Artist A'))
     expect(m.wtext.get(m.widgets['label_title']) == 'Artist A', 'the artist album level opens')
     popup(m)
-    got = labels(m, 5)
-    expect(vis(m, 'rp_card') == (1, 1) and got == ['Select', 'Settings', 'Recent', 'Most Played', 'A–Z']
-           and vis(m, 'rp_item5')[0] == 0,
-           f'the cached album level popup has five rows including Select ({got})')
+    got = labels(m, 6)
+    expect(vis(m, 'rp_card') == (1, 1) and got == ['Select', 'Refresh Data', 'Settings', 'Recent', 'Most Played', 'A–Z']
+           and vis(m, 'rp_item5')[0] == 1,
+           f'the cached album level popup has six rows including Select and Refresh Data ({got})')
     NE.page_click(m, 'rp_item0')
     NE.page_click(m, 'btn_selall')
     expect(m.wtext.get(m.widgets['label_title']) == '2 Selected', 'two albums are marked')
@@ -1971,10 +1973,10 @@ def cached_select_tests(ctx):
     NE.page_tap(m, NE.text_y(m, 'Album A1'))
     expect('Zeta' in NE.paint_text(m), 'the cached album tracks level opens')
     popup(m)
-    got = labels(m, 5)
-    expect(vis(m, 'rp_card') == (1, 1) and got == ['Select', 'Settings', 'Recent', 'Most Played', 'A–Z']
-           and vis(m, 'rp_item5')[0] == 0,
-           f'the cached tracks level popup has five rows including Select ({got})')
+    got = labels(m, 6)
+    expect(vis(m, 'rp_card') == (1, 1) and got == ['Select', 'Refresh Data', 'Settings', 'Recent', 'Most Played', 'A–Z']
+           and vis(m, 'rp_item5')[0] == 1,
+           f'the cached tracks level popup has six rows including Select and Refresh Data ({got})')
     NE.page_click(m, 'rp_item0')
     NE.page_tap(m, NE.text_y(m, 'Zeta'))
     expect(m.wtext.get(m.widgets['label_title']) == '1 Selected', 'a cached track row is marked')
@@ -2200,9 +2202,10 @@ def ui_flow_tests(ctx):
     expect(active(m) == 0 and any(t.startswith('Moved 2 songs') and '1 failed' in t and '1 warning' in t for t in toast_list),
            f'completing 2 moves with one failure and one warning shows the counted toast ({toast_list})')
     plain = NE.paint_text(m)
-    expect(plain.count('Done') >= 2 and 'Failed: File exists' in plain and vis(m, 'ne_cancel') == (0, 0)
+    expect(plain.count('Done') >= 2 and 'Failed: File exists' in plain and vis(m, 'ne_cancel') == (1, 1)
+           and m.wtext.get(m.widgets['ne_cancel']) == 'Retry'
            and vis(m, 'btn_return') == (1, 1),
-           f'the finished page shows Done rows, Failed: File exists, keeps Back and hides Cancel ({plain}, {vis(m, "ne_cancel")})')
+           f'the finished page shows Done rows, Failed: File exists, keeps Back and offers Retry for failures ({plain}, {vis(m, "ne_cancel")})')
     a_dst = f'{ROOT}/Move Artist/Move Album/Alpha Song.mp3'
     b_dst = f'{ROOT}/Move Artist/Move Album/Beta Song.mp3'
     expect(a_dst in m.fs and b_dst in m.fs and m.fs.get(conflict_dst) == b'OLD DEST'
@@ -2441,7 +2444,7 @@ def ui_flow_tests(ctx):
     expect(active(m) == 0 and any(c[0] == 'ne_cache_clear' for c in finish_calls)
            and f'{NDIR}/4402.mp3' not in m.fs and m.call(PSYMS['ne_cache_total'], count=2_000_000) == 0
            and no_tmp(m) and m.props.get((m.widgets['label_status'], 'visible')) == 1
-           and m.wtext.get(m.widgets['label_status']) == 'No Results',
+           and m.wtext.get(m.widgets['label_status']) == 'No cached songs',
            f'after cleanup finishes the pending Clear All removes the remaining cache ({finish_calls}, {m.wtext.get(m.widgets["label_status"])})')
 
     # 4b. A pending Clear All survives NetEase window destruction and reopen during the wait, then clears when cleanup ends.
@@ -2487,7 +2490,7 @@ def ui_flow_tests(ctx):
            f'cleanup clears the cache once even after destroy/reopen ({finish_calls})')
     NE.page_tap(m, NE.text_y(m, 'Cached Songs'))
     expect(NE.paint_text(m) == [] and m.props.get((m.widgets['label_status'], 'visible')) == 1
-           and m.wtext.get(m.widgets['label_status']) == 'No Results',
+           and m.wtext.get(m.widgets['label_status']) == 'No cached songs',
            f'the reopened page lists no cached rows after the surviving Clear All completed ({NE.paint_text(m)})')
 
     # 5. Actual Nelogin Sign Out with an active export worker cancels and waits for cleanup before ne_api_logout()/

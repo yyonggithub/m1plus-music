@@ -22,7 +22,7 @@
 
 static struct {
     void *win;
-    void *card, *qr_code, *status, *nick_w, *vip_w, *retry, *import, *logout;
+    void *card, *qr_code, *status, *nick_w, *vip_w, *retry, *import, *logout, *title;
     unsigned timer, timer_ms, gen;
     int state, waiting_kind;
     const char *status_key;
@@ -80,6 +80,7 @@ static void nl_update(void) {
     int logged = nl.state == NL_LOGGED_IN_VIEW;
     int qr_visible = nl.state == NL_SHOW_QR || nl.state == NL_SCANNED || nl.state == NL_EXPIRED;
     int code_visible = nl.state == NL_SHOW_QR || nl.state == NL_SCANNED;
+    if (nl.title) widget_set_tr_text(nl.title, logged ? "Account" : "Sign In");
     nl_show_view(nl.card, qr_visible);
     nl_show_view(nl.qr_code, code_visible);
     if (logged) {
@@ -307,7 +308,7 @@ static int nl_on_logout(void *ctx, void *e) {
     (void)ctx;
     (void)e;
     if (!nl.win || nl.logout_pending || nllog.pending) return RET_OK;
-    if (!pod_confirm(TR("Sign out of NetEase Cloud Music?"))) return RET_OK;
+    if (!pod_confirm(TR("Sign out? Playback stops and downloads are cleared."))) return RET_OK;
     ne_export_cancel();
     if (ne_export_active()) {
         nllog.pending = 1;
@@ -700,6 +701,7 @@ static int nl_open_page(int import) {
     widget_on(nl.win, EVT_WINDOW_TO_BG, nl_on_bg, (void *)0);
     m1_bind(nl.win, "btn_return", m1_on_back, (void *)0);
     m1_bind(nl.win, "btn_backtoplayer", m1_on_player, (void *)0);
+    nl.title = widget_lookup(nl.win, "label_title", 1);
     nl.card = widget_lookup(nl.win, "ne_qr_card", 1);
     nl.qr_code = widget_lookup(nl.win, "ne_qr_code", 1);
     nl.status = widget_lookup(nl.win, "ne_login_status", 1);

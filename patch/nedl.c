@@ -1151,6 +1151,17 @@ static void dl_process_url(unsigned now_ms) {
                 e->state = NE_DL_QUEUED;
                 e->error = 0;
                 dl.retry_at = now_ms + 5000;
+            } else if (r.code == NE_AUTH || r.code == NE_BLOCKED) {
+                /* One account failure applies to the whole queue: keep every waiting song failed with the same reason
+                 * instead of hammering the API once per entry. */
+                for (int i = 0; i < dl.n; ++i) {
+                    if (dl.e[i].state == NE_DL_QUEUED || dl.e[i].state == NE_DL_ACTIVE ||
+                        (dl.e[i].state == NE_DL_CANCELLING && i == idx)) {
+                        dl.e[i].state = NE_DL_FAILED;
+                        dl.e[i].error = r.code;
+                    }
+                }
+                dl_struct_bump();
             } else {
                 dl_fail_entry(e, r.code);
             }
@@ -1301,6 +1312,7 @@ int ne_dl_add(const ne_row_t *rows, int n) {
     for (int i = 0; i < n && dl.n < NE_DL_MAX; ++i) {
         const ne_row_t *r = &rows[i];
         if (r->kind != NE_ROW_SONG && r->kind != NE_ROW_PROGRAM) continue;
+        if (r->flags & NE_BADGE_TRIAL) continue;
         if (!dl_id_ok(r->id)) continue;
         int existing = dl_find(r->id);
         if (existing >= 0) {

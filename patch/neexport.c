@@ -271,6 +271,7 @@ static unsigned xe_mu[8] __attribute__((section(".scratch"), aligned(8)));
 static int xe_timer_cb(const void *unused);
 static void xe_update_timer(void);
 static void xe_finish(void);
+static void xe_cleanup_temps(const xe_job_t *j);
 static void *xe_worker(void *arg);
 
 static void xe_changed(void) { ++xe.ui_gen; }
@@ -280,6 +281,7 @@ static void xe_free_songs(void) {
     xe.songs = (xe_song_t *)0;
     xe.n = 0;
     xe.cur = 0;
+    xe.target[0] = 0;
 }
 
 static void xe_drop_req(void) {
@@ -368,6 +370,19 @@ int ne_export_arm(const char *const *ids, int n) {
         free(songs);
         return 0;
     }
+    {
+        unsigned long long need = 0;
+        for (int i = 0; i < k; ++i) {
+            ne_cache_ent_t ent;
+            if (ne_cache_lookup(songs[i].id, &ent)) need += ent.size;
+        }
+        unsigned kb = 0;
+        if (m1_free_kb("/mnt/mmc", &kb) && ((unsigned long long)kb << 10) < need) {
+            ne_cache_export_clear();
+            free(songs);
+            return 0;
+        }
+    }
     xe.songs = songs;
     xe.n = k;
     xe.cur = 0;
@@ -410,6 +425,8 @@ int ne_export_begin(const char *target) {
 }
 
 int ne_export_active(void) { return xe.active; }
+
+const char *ne_export_target(void) { return xe.target[0] ? xe.target : (const char *)0; }
 
 int ne_export_count(void) { return xe.songs ? xe.n : 0; }
 
@@ -473,6 +490,37 @@ void ne_export_close(void) {
     xe.req_kind = 0;
     xe.req_gen = 0;
     ne_cache_export_clear();
+}
+
+int ne_export_retry(void) {
+    if (xe.active || !xe.songs || xe.n <= 0) return 0;
+    int first = -1;
+    for (int i = 0; i < xe.n; ++i) {
+        xe_song_t *s = &xe.songs[i];
+        if (s->state != 3 || s->err == NE_XE_KEPT) continue;
+        s->state = 0;
+        s->pct = 0;
+        s->err = 0;
+        s->warned = 0;
+        s->stage = XS_WAIT;
+        s->cover_waits = 0;
+        s->lyric_tried = 0;
+        s->cover_cache[0] = 0;
+        s->lrc_cache[0] = 0;
+        if (first < 0) first = i;
+    }
+    if (first < 0) return 0;
+    xe.cur = first;
+    xe.cancel = 0;
+    xe.finished = 0;
+    xe.active = 1;
+    xe_update_timer();
+    if (!xe.timer) {
+        xe.active = 0;
+        return 0;
+    }
+    xe_changed();
+    return 1;
 }
 
 const char *ne_export_err_key(int err) {
@@ -589,6 +637,7 @@ static int xe_job_start(xe_song_t *s) {
     j->year = s->year;
     xe.job = j;
     s->stage = XS_WORKER;
+    xe_cleanup_temps(j);
     unsigned long th = 0;
     if (pthread_create(&th, (const void *)0, xe_worker, j) != 0) {
         xe.job = (xe_job_t *)0;
@@ -640,8 +689,10 @@ static void xe_step(void) {
                         kept = 1;
                 }
                 if (kept) {
-                    s->state = 3;
+                    s->state = 2;
+                    s->pct = 100;
                     s->err = NE_XE_KEPT;
+                    s->warned = 1;
                 } else {
                     s->state = 2;
                     s->pct = 100;
@@ -691,6 +742,10 @@ static void xe_step(void) {
             return;
         }
         xe_song_t *s = &xe.songs[xe.cur];
+        if (s->state == 2) {
+            xe.cur++;
+            continue;
+        }
         if (s->stage == XS_WAIT) {
             s->state = 1;
             s->pct = 0;

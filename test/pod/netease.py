@@ -35,7 +35,7 @@ def registry_tests(ctx):
            and P.PAGES[P.NESET_PAGE_INDEX] is P.NESET_PAGE,
            'the five pages are appended at the end of PAGE_ORDER')
     expect((P.NEMUSIC_PAGE.kind, P.NELOGIN_PAGE.kind, P.NEQUAL_PAGE.kind, P.NECACHE_PAGE.kind, P.NESET_PAGE.kind) == ('nemusic', 'nelogin', 'cards', 'cards', 'cards')
-           and P.NESET_PAGE.title == 'Settings'
+           and P.NESET_PAGE.title == 'NetEase Settings'
            and [r.label for r in P.NESET_PAGE.rows] == ['Audio Quality', 'Cache']
            and [(r.action, r.arg) for r in P.NESET_PAGE.rows] == [(P.ACT_NEQUAL, P.NEQUAL_PAGE_INDEX), (P.ACT_NECACHE, P.NECACHE_PAGE_INDEX)]
            and [P.row_kind(r) for r in P.NESET_PAGE.rows] == ['value', 'value']
@@ -2036,7 +2036,7 @@ def login_m(answers=None, jar=None):
     if jar is not None: m.fs[NE_COOKIE] = jar.encode() if isinstance(jar, str) else jar
     m.site = ApiSite(m, answers)
     m.curl_site = m.site
-    names = ['btn_return', 'btn_backtoplayer', 'ne_qr_card', 'ne_qr_code', 'ne_login_status', 'ne_login_nick',
+    names = ['btn_return', 'btn_backtoplayer', 'label_title', 'ne_qr_card', 'ne_qr_code', 'ne_login_status', 'ne_login_nick',
              'ne_login_vip', 'ne_login_retry', 'ne_login_import', 'ne_login_logout']
     m.widgets = {n: 0x30000000 + 0x100 * i for i, n in enumerate(names)}
     m.win = m.window
@@ -2081,7 +2081,7 @@ def login_ui_tests(ctx):
            and all(W(n) is not None for n in ('btn_return', 'btn_backtoplayer', 'ne_login_status', 'ne_login_nick', 'ne_login_vip', 'ne_login_retry', 'ne_login_import', 'ne_login_logout')),
            'the Sign In asset has the navbar, card, code, status, account and action controls')
     expect((card.x, card.y, card.w, card.h) == (16, 54, 288, 288) and (qr.x, qr.y, qr.w, qr.h) == (9, 9, 270, 270)
-           and all(card.get(f'style:{st}:bg_color') == '#FFFFFF' and card.get(f'style:{st}:round_radius') == '18' for st in ('normal', 'pressed', 'focused')),
+           and all(card.get(f'style:{st}:bg_color') == '#FFFFEC' and card.get(f'style:{st}:round_radius') == '18' for st in ('normal', 'pressed', 'focused')),
            'the white rounded NEQR_CARD 288 x 288 at x 16 holds the 270 x 270 code view 9 px inset (6 px modules, 4-module quiet zone)')
     expect(W('ne_qr_card').get('visible') == 'false' and W('ne_qr_card').get('sensitive') == 'false'
            and all(W(n).get('visible') == 'false' and W(n).get('sensitive') == 'false' for n in ('ne_login_nick', 'ne_login_vip', 'ne_login_logout')),
@@ -3354,8 +3354,8 @@ def refresh_tests(ctx):
     md.site.reqs.clear(); md.site.answers = [lambda req: _url_answer(_url_ids(req), host='fresh.music.126.net')]
     md.call(PSYMS['ne_play_step'], a0=700000, count=80_000_000)
     md.call(PSYMS['ne_api_step'], count=200_000_000)
-    expect(len(md.site.reqs) == 1 and _url_ids(md.site.reqs[0]) == ['1206', '1207'],
-           f'dark playback prefetches only the next two queue URLs ({md.site.reqs and _url_ids(md.site.reqs[0])})')
+    expect(len(md.site.reqs) == 1 and _url_ids(md.site.reqs[0]) == ['1206', '1207', '1208', '1209'],
+           f'dark playback prefetches the next four queue URLs ({md.site.reqs and _url_ids(md.site.reqs[0])})')
     m3.play([recs3[0], recs3[1], recs3[3], recs3[2]], 0)
     m3.call(PSYMS['ne_play_step'], a0=700000, count=80_000_000)
     expect(m3.read_cstr(m3.word(recs3[2] + O['REC_PATH'])) == 'https://fresh.music.126.net/1202.flac'
@@ -3443,10 +3443,11 @@ def refresh_tests(ctx):
            and mq.read_cstr(mq.word(recsq[2] + O['REC_TITLE'])) == 'Song 1802'
            and ('free', oldp) in mq.calls and ('free', oldtitle) in mq.calls
            and mq.word(pod.DATA['MCL_PRELOAD_NEXT'][0]) == 1, 'replace swaps the path only, frees the old strings and leaves a non-next preload alone')
-    expect(_s32(mq.call(PSYMS['pod_queue_replace_path'], a0=rid(0), a1=mq.cstr('https://new.example/x.flac'), count=2_000_000)) == -1
+    expect(_s32(mq.call(PSYMS['pod_queue_replace_path'], a0=rid(0), a1=mq.cstr('https://new.example/x.flac'), count=5_000_000)) == 0
+           and mq.read_cstr(mq.word(recsq[0] + O['REC_PATH'])) == 'https://new.example/x.flac'
            and _s32(mq.call(PSYMS['pod_queue_replace_path'], a0=999, a1=mq.cstr('https://new.example/x.flac'), count=2_000_000)) == -1
            and _s32(mq.call(PSYMS['pod_queue_replace_path'], a0=rid(1), a1=mq.cstr(''), count=2_000_000)) == -1,
-           'replace refuses the playing row, a missing id and an empty path')
+           'replace updates the playing row by REC_ID without moving playback; a missing id and an empty path are refused')
     mq.setword(pod.DATA['MCL_PRELOAD'][0], 1); mq.setword(pod.DATA['MCL_PRELOAD_NEXT'][0], 1)
     mq.calls = []
     expect(_s32(mq.call(PSYMS['pod_queue_replace_path'], a0=rid(1), a1=mq.cstr('https://new.example/1801.flac'), count=5_000_000)) == 0
@@ -3539,25 +3540,36 @@ def lifecycle_tests(ctx):
     expect = ctx.expect
 
     # pause/stop keep the mapping, snapshot and timer alive but do not refresh future URLs
-    m, specs, recs = _session([2000, 2001, 2002], now=1000)
+    exp = {str(i): {'expi': 2} for i in (2000, 2001, 2002)}
+    m, specs, recs = _session([2000, 2001, 2002], now=1000, extra=exp)
     m.play_status = 3
     m.call(PSYMS['ne_play_step'], a0=2000, count=80_000_000)
     expect(m.call(PSYMS['ne_rec_ours'], a0=recs[1], count=1_000_000) == 1 and not any(c[0] == 'timer_remove' for c in m.calls),
            'paused playback keeps the session mapping and timer')
-    m.site.reqs.clear(); m.site.answers = [lambda req: _url_answer(_url_ids(req))]
-    m.call(PSYMS['ne_play_step'], a0=700000, count=80_000_000)
-    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 0 and not m.site.reqs,
-           'paused playback does not refresh future URLs')
+    m.site.answers = [lambda req: _url_answer(_url_ids(req), extra=exp)]
+    # consume the initial paused refresh, then prove paused playback refreshes again after 10 s (not 1.5 s)
+    if m.call(PSYMS['ne_api_step'], count=200_000_000) == 1:
+        m.call(PSYMS['ne_play_step'], a0=2000, count=80_000_000)
+    m.site.reqs.clear(); m.site.answers = [lambda req: _url_answer(_url_ids(req), extra=exp)]
+    m.call(PSYMS['ne_play_step'], a0=6000, count=80_000_000)
+    expect(m.call(PSYMS['ne_api_step'], count=20_000_000) == 0 and not m.site.reqs,
+           'paused playback waits its slower 10 s refresh interval')
+    m.call(PSYMS['ne_play_step'], a0=12000, count=80_000_000)
+    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1 and len(m.site.reqs) == 1,
+           'paused playback refreshes future URLs after 10 s')
+    m.call(PSYMS['ne_play_step'], a0=12000, count=80_000_000)
     m.play_status = 1
-    m.call(PSYMS['ne_play_step'], a0=700500, count=80_000_000)
+    m.site.reqs.clear()
+    m.call(PSYMS['ne_play_step'], a0=12500, count=80_000_000)
     expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 0 and not m.site.reqs
            and m.call(PSYMS['ne_rec_ours'], a0=recs[2], count=1_000_000) == 1 and not any(c[0] == 'timer_remove' for c in m.calls),
            'stopped playback keeps the session while its rows remain in the queue and refreshes nothing')
     m.play_status = 2
-    m.call(PSYMS['ne_play_step'], a0=701000, count=80_000_000)
+    m.site.answers = [lambda req: _url_answer(_url_ids(req), extra=exp)]
+    m.call(PSYMS['ne_play_step'], a0=14000, count=80_000_000)
     expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1 and len(m.site.reqs) == 1,
            'resuming playback refreshes future URLs again')
-    m.call(PSYMS['ne_play_step'], a0=701500, count=80_000_000)
+    m.call(PSYMS['ne_play_step'], a0=14000, count=80_000_000)
 
     # external queue replacement deactivates without writing the new queue
     loc = m.record(rid=5, path='/mnt/mmc/local.flac', title='Local')
@@ -3980,7 +3992,7 @@ def favorites_ui_tests(ctx):
     page_tap(m, text_y(m, 'Favorites'))
     expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the failing playlist resolution runs')
     page_tick(m)
-    expect(m.props.get((m.widgets['label_status'], 'visible')) == 1 and m.wtext.get(m.widgets['label_status']) == "Can't connect"
+    expect(m.props.get((m.widgets['label_status'], 'visible')) == 1 and m.wtext.get(m.widgets['label_status']).startswith("Can't connect")
            and 'Song A' not in paint_text(m),
            f'a failed Favorites resolution shows Can\'t connect ({m.wtext.get(m.widgets["label_status"])})')
     state['fail_playlist'] = False
@@ -4091,7 +4103,7 @@ def favorites_ui_tests(ctx):
     page_tap(m, text_y(m, 'Favorites'))
     expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the failing account request runs')
     page_tick(m)
-    expect(m.props.get((m.widgets['label_status'], 'visible')) == 1 and m.wtext.get(m.widgets['label_status']) == "Can't connect",
+    expect(m.props.get((m.widgets['label_status'], 'visible')) == 1 and m.wtext.get(m.widgets['label_status']).startswith("Can't connect"),
            f'Favorites shows the account failure ({m.wtext.get(m.widgets["label_status"])})')
     state['account_fail'] = False
     page_click(m, 'label_status')
@@ -4190,7 +4202,7 @@ def ui_tests(ctx):
            and f('vs_scrim').get('visible') == 'false' and f('vs_card').get('visible') == 'false'
            and f('vs_sub0').get('visible') == 'false' and f('vs_label0').get('tr_text') == 'Default'
            and [f(f'vs_label{i}').get('tr_text') for i in range(4)] == ['Default', 'Title', 'Tracks', 'Plays']
-           and [f(f'vs_label{i}').get('tr_text') for i in (6, 7)] == ['Select', 'Select']
+           and [f(f'vs_label{i}').get('tr_text') for i in (6, 7)] == ['Select', 'Refresh Data']
            and all(f(f'rm_label{i}').get('tr_text') not in ('Like', 'Unlike', 'Add to Playlist', 'Remove from Playlist') for i in range(8))
            and 'ne_like' not in [w.name for w in tree.walk()]
            and f('sg_rail').get('visible') == 'false' and f('sg_bubble').get('visible') == 'false'
@@ -4214,7 +4226,7 @@ def ui_tests(ctx):
            and [c.name for c in sf.children] == ['ne_sfield_mag', 'ne_sfield_hint', 'ne_sfield_text']
            and (f('ne_sfield_mag').x, f('ne_sfield_mag').y) == (12, 10)
            and (sh.x, sh.w, st.x, st.w) == (36, 129, 36, 129)
-           and (sc.x, sc.y, sc.w, sc.h) == (224, 7, 36, 36) and sc.get('visible') == 'false'
+           and (sc.x, sc.y, sc.w, sc.h) == (220, 3, 44, 44) and sc.get('visible') == 'false'
            and 'ne_search_close' not in [w.name for w in tree.walk()],
            'the hidden NetEase search field is the largest m1plus Search capsule centered between Back (50) and the standalone Now Playing disc (269), 9 px clear on both sides, with an inner clear button and no exterior X')
     expect(f('label_chip_on').get('style:normal:text_color') == '#FFFFFF' and f('label_chip_on').get('style:normal:font_size') == '16'
@@ -4393,7 +4405,7 @@ def ui_tests(ctx):
     page_open(f2); f2.call(PSYMS['ne_api_step'], count=200_000_000); page_tick(f2)
     page_tap(f2, text_y(f2, 'Recommendations')); page_tap(f2, text_y(f2, 'Recommended Playlists'))
     f2.call(PSYMS['ne_api_step'], count=200_000_000); page_tick(f2)
-    expect(f2.props.get((f2.widgets['label_status'], 'visible')) == 1 and f2.wtext.get(f2.widgets['label_status']) == "Can't connect", 'a failed list shows the reason')
+    expect(f2.props.get((f2.widgets['label_status'], 'visible')) == 1 and f2.wtext.get(f2.widgets['label_status']).startswith("Can't connect"), 'a failed list shows the reason')
     page_click(f2, 'label_status')
     expect(f2.wtext.get(f2.widgets['label_status']) == 'Loading…' and f2.props.get((f2.widgets['ne_spin'], 'visible')) == 1, 'tapping the failure line retries the list')
 
@@ -4429,7 +4441,7 @@ def ui_tests(ctx):
     expect('Song A' in paint_text(m) and 'Song B' in paint_text(m), 'an album opens its songs')
     page_click(m, 'btn_more')
     labels = [m.wtext.get(m.widgets[f'vs_label{i}']) for i in range(8)]
-    expect(vis(m, 'vs_card') == (1, 1) and vis(m, 'vs_item6') == (1, 1) and vis(m, 'vs_item7') == (0, 0)
+    expect(vis(m, 'vs_card') == (1, 1) and vis(m, 'vs_item6') == (1, 1) and vis(m, 'vs_item7') == (1, 1)
            and not any(x in labels for x in ('Collect', 'Uncollect', 'Add to My Albums', 'Remove from My Albums'))
            and 'Collect' not in paint_text(m) and 'Uncollect' not in paint_text(m),
            f'the NetEase album page offers no album or song write action ({labels})')
@@ -4713,6 +4725,7 @@ def isolation_tests(ctx):
         iso.add('ne_rec_cover', cover_fn)
         iso.add('ne_rec_thumb', thumb_fn)
         iso.add('ne_rec_liked', lambda mm, a0, a1, a2, a3: (calls['liked'].append(rid_of(mm, a0)), state['liked'])[1])
+        iso.add('ne_likes_ready', lambda mm, a0, a1, a2, a3: state.get('likes_ready', 0))
         iso.add('ne_rec_size', lambda mm, a0, a1, a2, a3: (calls['size'].append(rid_of(mm, a0)), state['size'])[1])
 
         def sid_fn(mm, a0, a1, a2, a3):
@@ -4789,6 +4802,8 @@ def isolation_tests(ctx):
     state['cover'] = (0, None)
     p = m.call(PSYMS['np_cover_file'], a0=busy, count=8_000_000) & 0xffffffff
     expect(p == 0, 'np_cover_file: a pending NetEase cover is NULL (not a stale stock file)')
+    expect(_s32(m.call(PSYMS['lvp_fav'], a0=nrec, count=2_000_000)) == -1, 'lvp_fav: an unloaded likes set returns neutral -1')
+    state['likes_ready'] = 1
     expect(_s32(m.call(PSYMS['lvp_fav'], a0=nrec, count=2_000_000)) == 0, 'lvp_fav: an unliked NetEase record is not favourite')
     state['liked'] = 1
     expect(_s32(m.call(PSYMS['lvp_fav'], a0=nrec, count=2_000_000)) == 1, 'lvp_fav: a liked NetEase record is favourite')
@@ -4808,6 +4823,7 @@ def isolation_tests(ctx):
     iso.add('ne_rec_thumb', lambda mm, a0, a1, a2, a3: -1)
     iso.add('ne_rec_liked', liked_fn)
     iso.add('ne_likes_gen', lambda mm, a0, a1, a2, a3: state['gen'])
+    iso.add('ne_likes_ready', lambda mm, a0, a1, a2, a3: 1)
     m.tick(60); m.settle()
     expect(_s32(m.call(PSYMS['lvp_fav'], a0=rec, count=2_000_000)) == 1, 'the NetEase record starts liked')
     m.calls = []; m.fav_rows = []
@@ -5756,7 +5772,7 @@ def paging_tests(ctx):
         page_tick(m)
     h = m.props.get((m.sv, 'virtual_h'), 0)
     expect([c[1] for c in calls] == list(range(0, 1000, 50)), f'exactly 20 pages are requested ({len(calls)})')
-    expect('Showing first 1000 tracks' in paint_text(m, max(0, h - O['GRID_VIEW_H'])), 'the 1000-row cap paints the truncation caption')
+    expect('Showing first 1000 playlists' in paint_text(m, max(0, h - O['GRID_VIEW_H'])), 'the 1000-row cap paints the playlist truncation caption')
     scroll_bottom(m); page_tick(m)
     expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 0 and len(calls) == 20, 'the cap stops further page requests')
 
@@ -5766,7 +5782,7 @@ def paging_tests(ctx):
     enter(m, 'My Music', 'Created Playlists'); first_page(m)
     h = m.props.get((m.sv, 'virtual_h'), 0)
     t = paint_text(m, max(0, h - O['GRID_VIEW_H']))
-    expect('PL 1000' in t and 'Showing first 1000 tracks' not in t,
+    expect('PL 1000' in t and 'Showing first 1000 playlists' not in t,
            f'an exact 1000-row list with more=false paints no truncation caption ({t})')
 
     # Back to a deep scroll restores cached pages; a failed catch-up clamps the offset so the loaded rows and error footer stay on screen
@@ -6075,20 +6091,20 @@ def charts_tests(ctx):
 
     def flaky(req):
         calls['n'] += 1
-        return _body({'code': 301}) if calls['n'] == 1 else _body({'code': 200, 'list': CHART_ROWS})
+        return {'rc': 0, 'code': 500, 'body': b''} if calls['n'] == 1 else _body({'code': 200, 'list': CHART_ROWS})
     m = _open_logged(_charts_route({'toplist_answer': flaky}))
     enter(m, 'Charts', 'Official Charts')
     first_page(m)
     texts = paint_text(m)
-    expect(m.props.get((m.widgets['label_status'], 'visible')) == 1 and m.wtext.get(m.widgets['label_status']) == 'Could not sign in'
-           and texts == [], f'an auth failure shows Could not sign in with no painted rows ({texts})')
+    expect(m.props.get((m.widgets['label_status'], 'visible')) == 1 and m.wtext.get(m.widgets['label_status']) == "Can't connect\nTap to Retry"
+           and texts == [], f'a transient failure shows Tap to Retry with no painted rows ({texts})')
     page_click(m, 'label_status')
     expect(m.wtext.get(m.widgets['label_status']) == 'Loading…' and m.props.get((m.widgets['ne_spin'], 'visible')) == 1
            and calls['n'] == 1, 'tapping the error status line starts a fresh chart list request')
     expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the retried chart list job runs')
     page_tick(m)
     texts = paint_text(m)
-    expect('飙升榜' in texts and 'Could not sign in' not in texts and calls['n'] == 2
+    expect('飙升榜' in texts and 'Tap to Retry' not in texts and calls['n'] == 2
            and m.props.get((m.widgets['label_status'], 'visible')) == 0,
            f'a successful chart list retry replaces the error with rows ({texts})')
 
@@ -6097,7 +6113,7 @@ def charts_tests(ctx):
         m = _open_logged(_charts_route({'toplist_answer': {'rc': 0, 'code': 200, 'body': payload}}))
         enter(m, 'Charts', 'Official Charts')
         first_page(m)
-        expect(m.props.get((m.widgets['label_status'], 'visible')) == 1 and m.wtext.get(m.widgets['label_status']) == "Can't connect",
+        expect(m.props.get((m.widgets['label_status'], 'visible')) == 1 and m.wtext.get(m.widgets['label_status']).startswith("Can't connect"),
                f'a {label} toplist answer paints Can\'t connect')
 
     # a result for a chart list left via Back is cancelled and cannot paint into the category page
@@ -6319,7 +6335,7 @@ def artist_ui_tests(ctx):
 
     mf = open_artists({'artist_list': flaky})
     mf.call(PSYMS['ne_api_step'], count=200_000_000); page_tick(mf)
-    expect(mf.props.get((mf.widgets['label_status'], 'visible')) == 1 and mf.wtext.get(mf.widgets['label_status']) == "Can't connect"
+    expect(mf.props.get((mf.widgets['label_status'], 'visible')) == 1 and mf.wtext.get(mf.widgets['label_status']).startswith("Can't connect")
            and 'Artist 1' not in paint_text(mf), 'a failed artist list shows Can\'t connect')
     page_click(mf, 'label_status')
     expect(mf.wtext.get(mf.widgets['label_status']) == 'Loading…' and mf.props.get((mf.widgets['ne_spin'], 'visible')) == 1,
@@ -7096,7 +7112,7 @@ def search_tests(ctx):
     open_query(me)
     tap_chip(me, 'Albums')
     me.call(PSYMS['ne_api_step'], count=200_000_000); page_tick(me)
-    expect(me.wtext.get(me.widgets['label_status']) == "Can't connect" and selected_chip(me, 'Albums')
+    expect(me.wtext.get(me.widgets['label_status']).startswith("Can't connect") and selected_chip(me, 'Albums')
            and me.props.get((me.widgets['ne_play'], 'visible')) == 0,
            'a failed Albums search shows the mapped error and keeps its category selected')
     page_click(me, 'label_status')
@@ -7775,9 +7791,9 @@ def cache_tests(ctx):
            f'the logged root ends with Cached Songs and has no Audio Quality ({texts})')
     reqs = len(m.site.reqs)
     page_tap(m, text_y(m, 'Cached Songs'))
-    expect(paint_text(m) == [] and m.wtext.get(m.widgets['label_status']) == 'No Results'
+    expect(paint_text(m) == [] and m.wtext.get(m.widgets['label_status']) == 'No cached songs'
            and len(m.site.reqs) == reqs,
-           'an empty cache page shows No Results with no API request')
+           'an empty cache page shows No cached songs with no API request')
     page_click(m, 'btn_return')
     expect('Cached Songs' in paint_text(m), 'Back from Cached Songs returns to the root')
 
@@ -7833,7 +7849,7 @@ def cache_tests(ctx):
     page_click(mc, 'rm_item3')
     t = paint_text(mc)
     expect('Remove A' not in t and f'{NE_AUDIO_DIR}/7101.flac' not in mc.fs
-           and mc.wtext.get(mc.widgets['label_status']) == 'No Results',
+           and mc.wtext.get(mc.widgets['label_status']) == 'No cached songs',
            f'Remove deletes that cached file and drops the row ({t})')
     page_click(mc, 'btn_return'); page_click(mc, 'btn_return')
     t = paint_text(mc)
@@ -7842,20 +7858,20 @@ def cache_tests(ctx):
     page_click(mc, 'btn_more')
     labels = [mc.wtext.get(mc.widgets[f'rp_label{i}']) for i in range(O['RM_POPUP_ROWS'])]
     expect(mc.props.get((mc.widgets['rp_card'], 'visible')) == 1
-           and labels == ['Select', 'Settings', 'Clear All', 'Recent', 'Most Played', 'A–Z'],
-           f'the Cached Songs popup offers Select first, then Settings, Clear All and sorting ({labels})')
+           and labels == ['Select', 'Refresh Data', 'Clear All', 'Recent', 'Most Played', 'A–Z'],
+           f'the Cached Songs popup offers Select, Refresh Data, Clear All and sorting ({labels})')
     mc.confirm_yes = False; page_click(mc, f'rp_item{labels.index("Clear All")}')
     expect('Artist B' in paint_text(mc) and f'{NE_AUDIO_DIR}/7102.mp3' in mc.fs,
            'Clear All cancel keeps the cached songs')
     page_click(mc, 'btn_more'); mc.confirm_yes = True; page_click(mc, f'rp_item{labels.index("Clear All")}')
     expect(f'{NE_AUDIO_DIR}/7102.mp3' not in mc.fs and paint_text(mc) == []
-           and mc.wtext.get(mc.widgets['label_status']) == 'No Results',
+           and mc.wtext.get(mc.widgets['label_status']) == 'No cached songs',
            'Clear All after confirmation removes the remaining cached file and shows the empty state')
     page_click(mc, 'btn_more')
-    labels = [mc.wtext.get(mc.widgets[f'rp_label{i}']) for i in range(4)]
-    expect(labels == ['Settings', 'Recent', 'Most Played', 'A–Z']
-           and mc.props.get((mc.widgets['rp_item4'], 'visible')) == 0,
-           f'the empty Cached Songs popup keeps Settings above sorting ({labels})')
+    labels = [mc.wtext.get(mc.widgets[f'rp_label{i}']) for i in range(5)]
+    expect(labels == ['Refresh Data', 'Settings', 'Recent', 'Most Played', 'A–Z']
+           and mc.props.get((mc.widgets['rp_item4'], 'visible')) == 1,
+           f'the empty Cached Songs popup keeps Refresh Data and Settings above sorting ({labels})')
     mc.confirm_yes = True
 
     # Task 2: a successful audio save requests one 500 px cover in ne-cache-art
@@ -8752,7 +8768,7 @@ def list_cache_ui_tests(ctx):
     expect('飙升榜' in paint_text(mo) and 'Loading…' not in paint_text(mo), 'an offline stale tick keeps rows with no loading/footer')
     page_click(mo, 'btn_return')
     page_tap(mo, text_y(mo, 'Other Charts'))
-    expect(mo.props.get((mo.widgets['label_status'], 'visible')) == 1 and mo.wtext.get(mo.widgets['label_status']) == 'No Wi-Fi'
+    expect(mo.props.get((mo.widgets['label_status'], 'visible')) == 1 and mo.wtext.get(mo.widgets['label_status']).startswith('No Wi-Fi')
            and not any(x in paint_text(mo) for x in OTHER_CHART_NAMES) and len(_list_files(mo)) == 1,
            'an offline cache miss keeps the existing No Wi-Fi error and writes no cache')
 
@@ -8999,8 +9015,10 @@ def list_cache_ui_tests(ctx):
            and len(md.site.reqs) == reqs_before and step_job(md) == 0,
            'a fresh M1NL4 detail cache hit paints cached tracks quietly and issues no detail request')
     page_click(md, 'btn_more')
-    expect(vis(md, 'vs_item6') == (1, 1) and vis(md, 'vs_item7') == (0, 0),
-           'a cached liked detail with no fresh metadata still restores Select and hides album and edit actions')
+    expect(vis(md, 'vs_item6') == (1, 1) and vis(md, 'vs_item7') == (1, 1)
+           and m.wtext.get(md.widgets['vs_label6']) == 'Select'
+           and m.wtext.get(md.widgets['vs_label7']) == 'Refresh Data',
+           'a cached liked detail with no fresh metadata still restores Select and Refresh Data while hiding album and edit actions')
     page_click(md, 'btn_more')
     dout = _list_out(md, 0xaa)
     expect(_list_load(md, dinfo['key'], dout) == 1 and _list_read(md, dout)['detail_flags'] == flagged,
@@ -9170,7 +9188,7 @@ def list_cache_ui_tests(ctx):
     expect(page_open(m3) == 0, 'the different-owner offline page opens')
     page_tap(m3, text_y(m3, 'Recommendations'))
     page_tap(m3, text_y(m3, 'Recommended Playlists'))
-    expect(m3.props.get((m3.widgets['label_status'], 'visible')) == 1 and m3.wtext.get(m3.widgets['label_status']) == 'No Wi-Fi'
+    expect(m3.props.get((m3.widgets['label_status'], 'visible')) == 1 and m3.wtext.get(m3.widgets['label_status']).startswith('No Wi-Fi')
            and 'Daily 推荐' not in paint_text(m3) and m1.fs[owner_files[0]] == owner_raw and not m3.site.reqs,
            'a different uid does not hit the old account cache and leaves its file untouched')
 
@@ -10721,9 +10739,9 @@ def download_ui_tests(ctx):
     m.call(PSYMS['ne_api_step'], count=200_000_000); page_tick(m)
     page_click(m, 'btn_more')
     expect(vis(m, 'vs_card') == (1, 1) and vis(m, 'rp_card') == (0, 0)
-           and vis(m, 'vs_item6') == (1, 1) and vis(m, 'vs_item7') == (0, 0)
+           and vis(m, 'vs_item6') == (1, 1) and vis(m, 'vs_item7') == (1, 1)
            and m.wtext.get(m.widgets['vs_label6']) == 'Select'
-           and m.props.get((m.widgets['vs_card'], 'style:normal:bg_image')) == 'vs_glass5',
+           and m.props.get((m.widgets['vs_card'], 'style:normal:bg_image')) == 'vs_glass6',
            'a song list card offers Select only, not Download or the account popup')
     page_click(m, 'vs_item6')
     page_click(m, 'btn_selall')
@@ -10767,6 +10785,9 @@ def download_ui_tests(ctx):
         u = req['url']
         if u.endswith('/api/song/enhance/player/url/v1') or u.startswith('https://m7.') or u.startswith('http://m7.'):
             return _dl_site(m, state)(req)
+        if u.endswith('/api/v3/discovery/recommend/songs'):
+            a = json.loads(SONG_A); a['fee'] = 0; a.pop('freeTrialInfo', None)
+            return _body({'code': 200, 'data': {'dailySongs': [a, json.loads(SONG_B)]}})
         return route_(req)
     m.site = ApiSite(m, [ans2]); m.curl_site = m.site
     page_open(m); m.call(PSYMS['ne_api_step'], count=200_000_000); page_tick(m)
@@ -10880,9 +10901,9 @@ def cached_group_tests(ctx):
            'Most Played sorts artist groups by summed play count then recent use')
     page_click(m, 'btn_more')
     labels = [m.wtext.get(m.widgets[f'rp_label{i}']) for i in range(O['RM_POPUP_ROWS'])]
-    expect(labels == ['Select', 'Settings', 'Clear All', 'Recent', 'Most Played', 'A–Z']
+    expect(labels == ['Select', 'Refresh Data', 'Clear All', 'Recent', 'Most Played', 'A–Z']
            and [m.props.get((m.widgets[f'rp_icon{i}'], 'image')) for i in range(3, 6)] == ['', 'sg_tick', ''],
-           f'the cached ... popup groups Select, Settings, Clear All and sort rows ({labels})')
+           f'the cached ... popup groups Select, Refresh Data, Clear All and sort rows ({labels})')
     page_click(m, 'btn_return')
     sort_by(m, 'A–Z')
     expect(order(m, ['Artist A', 'Artist B', 'Artist C', 'Unknown']) == ['Artist A', 'Artist B', 'Artist C', 'Unknown'],
@@ -10933,8 +10954,8 @@ def cached_group_tests(ctx):
            'Back keeps A–Z on the Cached Songs artist root')
     page_click(m, 'btn_more')
     labels = [m.wtext.get(m.widgets[f'rp_label{i}']) for i in range(O['RM_POPUP_ROWS'])]
-    expect(labels == ['Select', 'Settings', 'Clear All', 'Recent', 'Most Played', 'A–Z'],
-           f'the cached root ... popup groups Select, Settings, Clear All and sorting ({labels})')
+    expect(labels == ['Select', 'Refresh Data', 'Clear All', 'Recent', 'Most Played', 'A–Z'],
+           f'the cached root ... popup groups Select, Refresh Data, Clear All and sorting ({labels})')
     page_click(m, 'btn_return')
     page_click(m, 'btn_return')
     expect('Cached Songs' in paint_text(m), 'Back from the cached root returns to the NetEase main page')
@@ -10945,11 +10966,11 @@ def cached_group_tests(ctx):
            'a reopened page resets the sort to Recent')
     sort_by(m, 'Most Played'); hit(m, 'Artist A')
     page_click(m, 'btn_more')
-    labels = [m.wtext.get(m.widgets[f'rp_label{i}']) for i in range(5)]
-    expect(labels == ['Select', 'Settings', 'Recent', 'Most Played', 'A–Z']
-           and m.props.get((m.widgets['rp_icon3'], 'image')) == 'sg_tick'
-           and m.props.get((m.widgets['rp_item5'], 'visible')) == 0,
-           f'a cached subpage popup puts Select and Settings above sorting ({labels})')
+    labels = [m.wtext.get(m.widgets[f'rp_label{i}']) for i in range(6)]
+    expect(labels == ['Select', 'Refresh Data', 'Settings', 'Recent', 'Most Played', 'A–Z']
+           and m.props.get((m.widgets['rp_icon4'], 'image')) == 'sg_tick'
+           and m.props.get((m.widgets['rp_item5'], 'visible')) == 1,
+           f'a cached subpage popup puts Select, Refresh Data and Settings above sorting ({labels})')
     page_click(m, 'btn_return'); page_click(m, 'btn_return')
     hit(m, 'Artist C')
     expect('Unknown' in paint_text(m) and '1 song' in paint_text(m), 'an empty album groups under Unknown')
@@ -10976,8 +10997,8 @@ def cached_group_tests(ctx):
     expect('Zeta' not in paint_text(m) and 'Alpha' in paint_text(m), 'removing one song rebuilds the album song list')
     page_tap(m, text_y(m, 'Alpha'), x=300); page_click(m, 'rm_item3')
     expect(paint_text(m) == []
-           and m.wtext.get(m.widgets['label_status']) == 'No Results',
-           'removing the last song shows sort chips and No Results on the album page')
+           and m.wtext.get(m.widgets['label_status']) == 'No cached songs',
+           'removing the last song shows sort chips and No cached songs on the album page')
     page_click(m, 'btn_return')
     expect('Zeta Album' not in paint_text(m) and 'Alpha Album' in paint_text(m),
            'Back drops the emptied album group')
@@ -11031,13 +11052,13 @@ def cached_group_tests(ctx):
     m.confirm_yes = True
     page_click(m, 'btn_more'); page_click(m, 'rp_item2')
     expect(paint_text(m) == []
-           and m.wtext.get(m.widgets['label_status']) == 'No Results',
-           'Clear All from the cached root shows No Results')
+           and m.wtext.get(m.widgets['label_status']) == 'No cached songs',
+           'Clear All from the cached root shows No cached songs')
     page_click(m, 'btn_more')
-    labels = [m.wtext.get(m.widgets[f'rp_label{i}']) for i in range(4)]
-    expect(labels == ['Settings', 'Recent', 'Most Played', 'A–Z']
-           and m.props.get((m.widgets['rp_item4'], 'visible')) == 0,
-           f'the empty cached root popup keeps Settings above sorting ({labels})')
+    labels = [m.wtext.get(m.widgets[f'rp_label{i}']) for i in range(5)]
+    expect(labels == ['Refresh Data', 'Settings', 'Recent', 'Most Played', 'A–Z']
+           and m.props.get((m.widgets['rp_item4'], 'visible')) == 1,
+           f'the empty cached root popup keeps Refresh Data and Settings above sorting ({labels})')
 
 
 def audit_fix_tests(ctx):
@@ -11514,13 +11535,13 @@ def view_sort_tests(ctx):
     expect(vis(m, 'vs_card') == (1, 1) and vis(m, 'vs_scrim') == (1, 1) and vis(m, 'rp_card') == (0, 0),
            'a sortable list "..." opens the card and scrim, not the popup')
     expect(labels(m) == ['Default', 'Title', 'Tracks', 'Plays']
-           and all(vis(m, f'vs_item{i}')[0] == 1 for i in (0, 1, 2, 3, 4, 5))
-           and vis(m, 'vs_item6') == (0, 0) and vis(m, 'vs_item7') == (0, 0)
-           and glass(m) == 'vs_glass6',
-           f'the playlist card labels and offers its four sorts and Grid/List only, six rows ({labels(m)}, {glass(m)})')
-    expect(actions(m)[0] == 'Select' and 'Add to My Albums' not in actions(m)
-           and all(m.props.get((m.widgets[f'vs_item{i}'], 'y')) == 50 * k for k, i in enumerate((4, 5, 0, 1, 2, 3))),
-           'the shared NetEase card carries Select only, hidden while Grid/List and the sorts pack in six rows')
+           and all(vis(m, f'vs_item{i}')[0] == 1 for i in (0, 1, 2, 3, 4, 5, 7))
+           and vis(m, 'vs_item6') == (0, 0) and vis(m, 'vs_item7') == (1, 1)
+           and glass(m) == 'vs_glass7',
+           f'the playlist card labels and offers its four sorts, Grid/List and Refresh Data ({labels(m)}, {glass(m)})')
+    expect(actions(m)[0] == 'Select' and actions(m)[1] == 'Refresh Data' and 'Add to My Albums' not in actions(m)
+           and all(m.props.get((m.widgets[f'vs_item{i}'], 'y')) == 50 * k for k, i in enumerate((7, 4, 5, 0, 1, 2, 3))),
+           'the shared NetEase card carries Refresh Data below the hidden Select and packs the view rows and sorts')
     expect(ticks(m) == [1, 0, 0, 0, 1, 0] and all(sub_text(m, i) is None for i in range(4)),
            f'the playlist card starts on Default and Grid, with no direction line under Default ({ticks(m)})')
     m.click('vs_item2')
@@ -11545,10 +11566,10 @@ def view_sort_tests(ctx):
     m = open_page({'albums': al_rows}); enter(m, 'My Music', 'Albums'); load(m)
     card_open(m)
     expect(labels(m) == ['Default', 'Title', 'Artist', 'Year']
-           and all(vis(m, f'vs_item{i}')[0] == 1 for i in (0, 1, 2, 3, 4, 5))
-           and vis(m, 'vs_item6') == (0, 0) and vis(m, 'vs_item7') == (0, 0)
-           and glass(m) == 'vs_glass6',
-           f'the album card labels Default/Title/Artist/Year and offers Grid/List ({labels(m)}, {glass(m)})')
+           and all(vis(m, f'vs_item{i}')[0] == 1 for i in (0, 1, 2, 3, 4, 5, 7))
+           and vis(m, 'vs_item6') == (0, 0) and vis(m, 'vs_item7') == (1, 1)
+           and glass(m) == 'vs_glass7',
+           f'the album card labels Default/Title/Artist/Year and offers Grid/List and Refresh Data ({labels(m)}, {glass(m)})')
     m.click('vs_item3'); card_open(m)
     expect(sub_text(m, 3) == 'Newest First', 'Year reads Newest First')
     m.click('vs_item3'); card_open(m)
@@ -11566,7 +11587,7 @@ def view_sort_tests(ctx):
     card_open(m)
     expect(vis(m, 'vs_item2') == (0, 0) and vis(m, 'vs_item0')[0] == 1 and vis(m, 'vs_item1')[0] == 1 and vis(m, 'vs_item3')[0] == 1
            and vis(m, 'vs_item4')[0] == 1 and vis(m, 'vs_item5')[0] == 1
-           and vis(m, 'vs_item6') == (0, 0) and vis(m, 'vs_item7') == (0, 0),
+           and vis(m, 'vs_item6') == (0, 0) and vis(m, 'vs_item7') == (1, 1),
            'an artist album list hides the Artist sort row and keeps the other rows')
 
     m = open_page({'daily': song_rows}); enter(m, 'Recommendations', 'Daily Recommendations'); load(m)
@@ -11574,11 +11595,11 @@ def view_sort_tests(ctx):
     expect(labels(m) == ['Default', 'Title', 'Artist', 'Album']
            and all(vis(m, f'vs_item{i}')[0] == 1 for i in range(4))
            and vis(m, 'vs_item4')[0] == 0 and vis(m, 'vs_item5')[0] == 0
-           and vis(m, 'vs_item6') == (1, 1) and vis(m, 'vs_item7') == (0, 0)
-           and actions(m)[0] == 'Select' and glass(m) == 'vs_glass5'
-           and all(m.props.get((m.widgets[f'vs_item{i}'], 'y')) == 50 * k for k, i in enumerate((6, 0, 1, 2, 3)))
-           and vis(m, 'vs_hair')[0] == 1 and m.props.get((m.widgets['vs_hair'], 'y')) == 50,
-           f'the song card offers Select then the four sorts, five rows in vs_glass5 ({labels(m)}, {glass(m)})')
+           and vis(m, 'vs_item6') == (1, 1) and vis(m, 'vs_item7') == (1, 1)
+           and actions(m) == ['Select', 'Refresh Data'] and glass(m) == 'vs_glass6'
+           and all(m.props.get((m.widgets[f'vs_item{i}'], 'y')) == 50 * k for k, i in enumerate((6, 7, 0, 1, 2, 3)))
+           and vis(m, 'vs_hair')[0] == 1 and m.props.get((m.widgets['vs_hair'], 'y')) == 100,
+           f'the song card offers Select, Refresh Data then the four sorts, six rows in vs_glass6 ({labels(m)}, {glass(m)})')
     m.click('vs_item2'); card_open(m)
     expect(sub_text(m, 2) == 'A–Z', 'song Artist reads A–Z')
     m.click('vs_item2'); card_open(m)
@@ -12064,7 +12085,10 @@ def az_view_tests(ctx):
            'song lists never paint the grid and still use the A-Z row geometry')
     ms.calls = []; ms.click('btn_more')
     expect(vis(ms, 'vs_item4')[0] == 0 and vis(ms, 'vs_item5')[0] == 0
-           and vis(ms, 'vs_item6') == (1, 1) and vis(ms, 'vs_item7') == (0, 0), 'the song card offers Select and no Grid/List rows')
+           and vis(ms, 'vs_item6') == (1, 1) and vis(ms, 'vs_item7') == (1, 1)
+           and ms.wtext.get(ms.widgets['vs_label6']) == 'Select'
+           and ms.wtext.get(ms.widgets['vs_label7']) == 'Refresh Data',
+           'the song card offers Select and Refresh Data and no Grid/List rows')
     ms.click('vs_scrim')
 
     # 8. Long localized subtitles fit the cell and an empty list is safe
@@ -12172,31 +12196,31 @@ def selection_tests(ctx):
     # 1. the Select entry appears on every supported list, never on Downloads
     m = open_daily()
     open_card(m)
-    expect(vis(m, 'vs_item6') == (1, 1) and vis(m, 'vs_item7') == (0, 0)
+    expect(vis(m, 'vs_item6') == (1, 1) and vis(m, 'vs_item7') == (1, 1)
            and m.wtext.get(m.widgets['vs_label6']) == 'Select' and vis(m, 'vs_card')[0] == 1,
            'a song list card offers Select only')
     m.click('vs_scrim')
 
     m = open_logged()
     enter(m, 'Recommendations', 'Recommended Playlists'); load(m); open_card(m)
-    expect(vis(m, 'vs_item6') == (0, 0) and vis(m, 'vs_item7') == (0, 0),
+    expect(vis(m, 'vs_item6') == (0, 0) and vis(m, 'vs_item7') == (1, 1),
            'a playlist list card has no Select or other action row')
     m.click('vs_scrim')
     m = open_logged()
     enter(m, 'My Music', 'Albums'); load(m); open_card(m)
-    expect(vis(m, 'vs_item6') == (0, 0) and vis(m, 'vs_item7') == (0, 0), 'an album list card has no Select or album action row')
+    expect(vis(m, 'vs_item6') == (0, 0) and vis(m, 'vs_item7') == (1, 1), 'an album list card has no Select or album action row')
     m.click('vs_scrim')
 
     m = open_logged()
     enter(m, 'Recommendations', 'Recommended Playlists'); load(m)
     page_tap(m, text_y(m, 'PL 1')); load(m); open_card(m)
-    expect(vis(m, 'vs_item6') == (1, 1) and vis(m, 'vs_item7') == (0, 0),
+    expect(vis(m, 'vs_item6') == (1, 1) and vis(m, 'vs_item7') == (1, 1),
            'a playlist tracks list offers Select')
     m.click('vs_scrim')
     m = open_logged()
     enter(m, 'My Music', 'Albums'); load(m)
     page_tap(m, text_y(m, 'Album 1')); load(m); open_card(m)
-    expect(vis(m, 'vs_item6') == (1, 1) and vis(m, 'vs_item7') == (0, 0),
+    expect(vis(m, 'vs_item6') == (1, 1) and vis(m, 'vs_item7') == (1, 1),
            'an album tracks list opened from My Albums offers Select and no album write action')
     m.click('vs_scrim')
 
@@ -12209,8 +12233,8 @@ def selection_tests(ctx):
     labels = [m.wtext.get(m.widgets[f'rp_label{i}']) for i in range(O['RM_POPUP_ROWS'])]
     expect(vis(m, 'rp_card') == (1, 1) and vis(m, 'vs_card') == (0, 0)
            and vis(m, 'vs_item6')[0] == 0 and vis(m, 'vs_item7')[0] == 0
-           and labels == ['Select', 'Settings', 'Clear All', 'Recent', 'Most Played', 'A–Z'],
-           f'Cached Songs keeps its popup "..." and offers Select ({labels})')
+           and labels == ['Select', 'Refresh Data', 'Clear All', 'Recent', 'Most Played', 'A–Z'],
+           f'Cached Songs keeps its popup "..." and offers Select and Refresh Data ({labels})')
     page_click(m, 'rp_scrim')
 
     # Recently Played is a cloud list: its popup carries Select
@@ -12925,7 +12949,7 @@ def upnext_tests(ctx):
     m = daily_page({'likes': ['1001']}, cached=[1001, 1002])
     local_playing(m)
     page_tap(m, text_y(m, 'Song A'), x=300)
-    expect(pvis(m, 'rm_card') and menu_labels(m) == ['Play Now', 'Play Next', 'Play After', 'Download']
+    expect(pvis(m, 'rm_card') and menu_labels(m) == ['Play Now', 'Play Next', 'Play After', 'Already downloaded']
            and m.props.get((m.widgets['rm_icon1'], 'image')) == 'rm_ic_next'
            and m.props.get((m.widgets['rm_icon2'], 'image')) == 'rm_ic_after'
            and m.props.get((m.widgets['rm_card'], 'style:normal:bg_image')) == 'pc_sheet4'
@@ -13017,7 +13041,7 @@ def upnext_tests(ctx):
         m = daily_page(cached=[1001])
         local_playing(m); prep(m)
         page_tap(m, text_y(m, 'Song A'), x=300)
-        expect(pvis(m, 'rm_card') and menu_labels(m) == ['Play Now', 'Download']
+        expect(pvis(m, 'rm_card') and menu_labels(m) == ['Play Now', 'Already downloaded']
                and m.props.get((m.widgets['rm_card'], 'style:normal:bg_image')) == 'pc_sheet2'
                and pvis(m, 'rm_hair0') and not pvis(m, 'rm_hair1'),
                f'{label}: refused state omits Play Next / Play After from the sheet ({menu_labels(m)})')
@@ -13121,7 +13145,617 @@ def readonly_contract_tests(ctx):
     expect('ne_api_scrobble' in PSYMS and 'ne_api_likes' in PSYMS, 'scrobble and likes reads are retained')
 
 
+
+def batch2_light_error_tests(ctx):
+    """Batch 2 Light palette fills/QR, loading and error ergonomics, status wrap and Tap to Retry routing."""
+    expect = ctx.expect
+    import palette as L
+
+    def word(r, g, b, a=255): return r | g << 8 | b << 16 | a << 24
+    def flipw(c):
+        r, g, b, a = c & 255, c >> 8 & 255, c >> 16 & 255, c >> 24 & 255
+        f = L.flip((r, g, b, a))
+        return word(*(tuple(f) + (a,) if len(f) == 3 else f))
+
+    # Light mode flips the NetEase filters and search header through ui_fill_color instead of raw dark fills.
+    font = Ttf(os.path.join(WORK, 'rootfs/release/assets/default/raw/fonts/default.ttf'))
+    m = page_m(_artist_route({}), logged=True)
+    m.fs['/mnt/data/m1plus/appearance-background'] = b'2\n'
+    chip_on, chip_off = m.widgets['label_chip_on'], m.widgets['label_chip_off']
+    m.measure_w = lambda w, t: StbText(font, 16).layout(t)[1] if w in (chip_on, chip_off) else len(t) * 8
+    page_open(m); m.call(PSYMS['ne_api_step'], count=200_000_000); page_tick(m); _drain_likes(m)
+    page_tap(m, text_y(m, 'Artists'))
+    fills = page_paint(m)[3]
+    expect(any(f[0] == flipw(0xff2e2c2c) for f in fills) and not any(f[0] == 0xff2e2c2c for f in fills),
+           'Light mode maps the selected artist filter pill through ui_fill_color rather than painting raw #2C2C2E')
+
+    ms = page_m(_page_route(), logged=True)
+    ms.fs['/mnt/data/m1plus/appearance-background'] = b'2\n'
+    page_open(ms); ms.call(PSYMS['ne_api_step'], count=200_000_000); page_tick(ms); _drain_likes(ms)
+    ms.traps[PSYMS['keyboard_open']] = 'kb'; ms.handlers[PSYMS['keyboard_open']] = 'kb_trap'; ms.trap_log = []
+    page_tap(ms, text_y(ms, 'Search'))
+    kb = next(t for t in ms.trap_log if t[0] == 'kb')
+    ms.call(kb[4], a0=ms.cstr('q'), count=80_000_000)
+    sfills = page_paint(ms)[3]
+    expect(any(f[0] == flipw(0xff000000) for f in sfills) and any(f[0] == flipw(0xffeae5e5) for f in sfills)
+           and any(f[0] == flipw(0xff1e1c1c) for f in sfills)
+           and not any(f[0] in (0xff000000, 0xffeae5e5, 0xff1e1c1c) for f in sfills),
+           'Light mode maps the search header and selected/unselected chip fills through the palette')
+
+    # QR keeps its raw white paper and dark modules in Light mode; the card is a light non-neutral white.
+    mq = login_m([{'rc': 0, 'code': 200, 'body': b'{"code":200,"unikey":"kc"}'}])
+    mq.fs['/mnt/data/m1plus/appearance-background'] = b'2\n'
+    rr, tick = login_open(mq); login_step(mq); login_tick(mq, tick)
+    fn, cctx = mq.bound[(mq.widgets['ne_qr_code'], O['EVT_AFTER_PAINT'])]
+    e = mq.alloc(0x30); mq.u.mem_write(e, bytes(0x30)); mq.setword(e + O['EVENT_PAINT_CANVAS'], mq.alloc(64))
+    mq.fills = []; mq.fill_color = 0; mq.call(fn, a0=cctx, a1=e, count=20_000_000)
+    qfills = list(mq.fills)
+    expect(qfills[0] == (0xffffffff, 0, 0, 270, 270) and any(f[0] == 0xff000000 for f in qfills[1:])
+           and not L.neutral((255, 255, 236)),
+           'the QR painter still writes raw white paper and dark modules in Light mode while the card stays a light warm white')
+
+    # Spinner and status no longer overlap; the status wraps and carries Tap to Retry.
+    tree = awtk_ui.parse(open(os.path.join(WORK, 'rootfs/release/assets/default/raw/ui/m1plus_nemusic.bin'), 'rb').read())
+    st, sp = tree.find('label_status'), tree.find('ne_spin')
+    expect(st is not None and sp is not None and sp.y + sp.h <= st.y and st.h >= 80,
+           f'the loading spinner sits clear above the taller wrapping status label (spin {sp.y}+{sp.h}, status {st.y}+{st.h})')
+    m = page_m([], logged=False); page_open(m)
+    expect(('label_set_line_wrap', m.widgets['label_status'], 1) in m.calls
+           and ('widget_set_prop_bool', m.widgets['label_status'], 'word_wrap', 1) in m.calls,
+           'the NetEase status label enables line and word wrap at open')
+
+    # Ordinary error retry: status shows Tap to Retry, tapping retries the current list request.
+    state = {'toplist_answer': {'rc': 0, 'code': 500, 'body': b''}}
+    me = _open_logged(_charts_route(state))
+    page_tap(me, text_y(me, 'Charts')); page_tap(me, text_y(me, 'Official Charts'))
+    me.call(PSYMS['ne_api_step'], count=200_000_000); page_tick(me)
+    expect(me.wtext.get(me.widgets['label_status']) == "Can't connect\nTap to Retry",
+           f'a failed list error shows the reason and Tap to Retry ({me.wtext.get(me.widgets["label_status"])!r})')
+    state['toplist_answer'] = _body({'code': 200, 'list': CHART_ROWS})
+    page_click(me, 'label_status')
+    expect(me.wtext.get(me.widgets['label_status']) == 'Loading…'
+           and me.call(PSYMS['ne_api_step'], count=200_000_000) == 1,
+           'tapping an ordinary error line retries the current list request')
+    page_tick(me)
+    expect('飙升榜' in paint_text(me), 'the retried list paints its rows')
+
+    def add_login_widgets(mm):
+        for n in ('btn_return', 'btn_backtoplayer', 'label_title', 'ne_qr_card', 'ne_qr_code', 'ne_login_status', 'ne_login_nick',
+                  'ne_login_vip', 'ne_login_retry', 'ne_login_import', 'ne_login_logout'):
+            mm.widgets[n] = mm.alloc(0x180)
+
+    # NE_AUTH: tapping the error opens the normal sign-in page instead of retrying the broken list.
+    ma = _open_logged(_charts_route({'toplist_answer': _body({'code': 301})}))
+    add_login_widgets(ma)
+    page_tap(ma, text_y(ma, 'Charts')); page_tap(ma, text_y(ma, 'Official Charts'))
+    ma.call(PSYMS['ne_api_step'], count=200_000_000); page_tick(ma)
+    expect(ma.wtext.get(ma.widgets['label_status']).startswith('Could not sign in\nTap to Retry'),
+           'an auth failure shows Could not sign in with Tap to Retry')
+    ma.calls = []
+    page_click(ma, 'label_status')
+    expect(('window_open', 'm1plus_nelogin') in ma.calls, 'tapping an auth error opens the sign-in page directly')
+
+    # NE_BLOCKED: tapping the error opens Cookie import directly.
+    mb = _open_logged(_charts_route({'toplist_answer': _body({'code': -462})}))
+    add_login_widgets(mb)
+    mb.fs[NE_IMPORT] = b'Cookie: MUSIC_U=imp; __csrf=c\n'
+    page_tap(mb, text_y(mb, 'Charts')); page_tap(mb, text_y(mb, 'Official Charts'))
+    mb.call(PSYMS['ne_api_step'], count=200_000_000); page_tick(mb)
+    expect(mb.wtext.get(mb.widgets['label_status']).startswith('NetEase requested verification'),
+           f'a blocked failure shows the human-verification reason ({mb.wtext.get(mb.widgets["label_status"])!r})')
+    mb.site.answers = [_profile()]
+    mb.calls = []
+    page_click(mb, 'label_status')
+    expect(('window_open', 'm1plus_nelogin') in mb.calls
+           and mb.call(PSYMS['nelogin_state'], count=100000) == NL_VERIFYING,
+           'tapping a blocked error opens the sign-in page directly in import mode')
+
+
+def batch2_state_tests(ctx):
+    """Batch 2 selection remapping, refresh/scroll, Favorites TTL, search pending chips, touch targets and account/settings polish."""
+    expect = ctx.expect
+
+    def daily_route(ids_box, base_state=None):
+        base = _page_route(base_state)
+        def ans(req):
+            if req['url'].endswith('/api/v3/discovery/recommend/songs'):
+                songs = []
+                for sid in ids_box['ids']:
+                    a = json.loads(SONG_B); a['id'] = int(sid); a['name'] = f'Song {sid}'
+                    songs.append(a)
+                return _body({'code': 200, 'data': {'dailySongs': songs}})
+            return base(req)
+        return ans
+
+    def enter(m, l1, row):
+        page_tap(m, text_y(m, l1)); page_tap(m, text_y(m, row))
+
+    def load(m, want=1):
+        r = m.call(PSYMS['ne_api_step'], count=200_000_000)
+        if want is not None: expect(r == want, f'the list request returns {want} ({r})')
+        page_tick(m)
+
+    def selected_title(m): return m.wtext.get(m.widgets['label_title'])
+
+    def utext(s): return s.encode('latin-1').decode('utf-8') if isinstance(s, str) else s
+
+    def dl_ids(m):
+        out = m.alloc(ROWS_SIZE); m.u.mem_write(out, bytes(ROWS_SIZE))
+        n = _s32(m.call(PSYMS['ne_dl_rows'], a0=out, count=10_000_000))
+        got = [_row(m, m.word(out) + i * ROW_SIZE)['id'] for i in range(n)]
+        m.call(PSYMS['ne_rows_free'], a0=out, count=1_000_000)
+        m.call(PSYMS['ne_dl_clear'], count=10_000_000)
+        return got
+
+    # 1. Background refresh reorders rows: selection follows the song id.
+    box = {'ids': ['1001', '1002']}
+    m = _open_logged(daily_route(box))
+    enter(m, 'Recommendations', 'Daily Recommendations'); load(m)
+    expect(any(f for f in _list_files(m)), 'the daily list cache is written')
+    page_click(m, 'btn_return')
+    m.wall += NE_LIST_TTL_S + 1
+    box['ids'] = ['1002', '1001', '1003']
+    page_tap(m, text_y(m, 'Daily Recommendations'))
+    expect('Song 1001' in paint_text(m), 'the stale cached rows paint before the background refresh')
+    page_click(m, 'btn_more'); page_click(m, 'vs_item6')
+    page_tap(m, text_y(m, 'Song 1001'))
+    expect(selected_title(m) == '1 Selected', 'one row is marked before the background refresh lands')
+    m.call(PSYMS['ne_api_step'], count=200_000_000); page_tick(m)
+    expect(selected_title(m) == '1 Selected' and page_paint(m)[3],
+           'the selected song stays marked after a reordering background refresh')
+    page_click(m, 'ne_dl')
+    expect(dl_ids(m) == ['1001'],
+           'Download after a reordering refresh queues the originally marked song id')
+
+    # A selected id that disappears from the refreshed list exits selection safely.
+    box = {'ids': ['1001', '1002']}
+    m = _open_logged(daily_route(box))
+    enter(m, 'Recommendations', 'Daily Recommendations'); load(m)
+    page_click(m, 'btn_return')
+    m.wall += NE_LIST_TTL_S + 1
+    box['ids'] = ['1002']
+    page_tap(m, text_y(m, 'Daily Recommendations'))
+    page_click(m, 'btn_more'); page_click(m, 'vs_item6')
+    page_tap(m, text_y(m, 'Song 1001'))
+    expect(selected_title(m) == '1 Selected', 'the soon-pruned row is marked')
+    m.call(PSYMS['ne_api_step'], count=200_000_000); page_tick(m)
+    expect(not any(vis(m, 'ne_bar')) and selected_title(m) != '1 Selected'
+           and 'Song 1001' not in paint_text(m),
+           'a refresh that removes the only marked id exits selection safely')
+
+    # 2. Favorites prune removes a marked row: selection drops it / exits.
+    state = {'likes': ['1001']}
+    base_route = _page_route(state)
+    attempts = {'n': 0}
+    def retry_route(req):
+        if req['url'].endswith('/api/song/like/get'):
+            attempts['n'] += 1
+            if attempts['n'] == 1:
+                return {'rc': 0, 'code': 500, 'body': b''}
+        return base_route(req)
+    m = _open_logged(retry_route)
+    enter(m, 'My Music', 'Favorites'); load(m); load(m)
+    expect('Song A' in paint_text(m) and 'Song B' in paint_text(m), 'Favorites shows both rows before likes settle')
+    page_click(m, 'btn_more'); page_click(m, 'vs_item6')
+    page_tap(m, text_y(m, 'Song B'))
+    expect(selected_title(m) == '1 Selected', 'Song B is marked before pruning')
+    m.clock += 30000; page_tick(m)
+    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'the retried likes fetch runs')
+    page_tick(m)
+    expect('Song B' not in paint_text(m) and not any(vis(m, 'ne_bar')),
+           'Favorites pruning clears a selected row that vanished and exits selection')
+
+    # 3. Paging append under Title sort keeps the selected song id marked.
+    calls = {'offsets': []}
+    base = _page_route()
+    def search_route(req):
+        if req['url'].endswith('/api/search/get'):
+            form = form_dict(req)
+            off = int(form.get('offset', '0'))
+            calls['offsets'].append(off)
+            def song(sid, name):
+                return {'id': sid, 'name': name, 'ar': [{'name': 'Artist'}], 'al': {'name': 'Album', 'picUrl': 'https://p1.music.126.net/s'},
+                        'dt': 1000, 'fee': 0}
+            if off == 0:
+                return _body({'code': 200, 'result': {'songs': [song(1002, 'Song B'), song(1001, 'Song A')], 'hasMore': True}})
+            return _body({'code': 200, 'result': {'songs': [song(1003, 'Song 0')], 'hasMore': False}})
+        return base(req)
+    m = _open_logged(search_route)
+    m.traps[PSYMS['keyboard_open']] = 'kb'; m.handlers[PSYMS['keyboard_open']] = 'kb_trap'
+    m.traps[PSYMS['keyboard_set_categories']] = 'cats'; m.handlers[PSYMS['keyboard_set_categories']] = 'cats_trap'
+    m.trap_log = []
+    page_tap(m, text_y(m, 'Search'))
+    cats = next(t for t in m.trap_log if t[0] == 'cats')
+    kb = next(t for t in m.trap_log if t[0] == 'kb')
+    m.call(cats[2], a0=2, count=20_000_000)
+    m.call(kb[4], a0=m.cstr('q'), count=80_000_000)
+    load(m)
+    page_click(m, 'ne_select')  # Search Songs has the compact Select button
+    page_tap(m, text_y(m, 'Song A'))
+    expect(selected_title(m) == '1 Selected', 'Song A is marked in the search list')
+    h = m.props.get((m.sv, 'virtual_h'), O['GRID_VIEW_H'])
+    off = max(0, h - O['GRID_VIEW_H'] - 40)
+    m.props[(m.sv, 'yoffset')] = off; scroll_to(m, off)
+    page_tick(m)
+    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1 and 2 in calls['offsets'], 'scrolling queues the next search page')
+    page_tick(m)
+    expect(selected_title(m) == '1 Selected', 'paging append keeps the selected song id marked')
+    page_click(m, 'ne_dl')
+    expect(dl_ids(m) == ['1001'], 'Download after paging append queues the originally marked song id')
+
+    # 4. Root foreground preserves the scroll offset.
+    m = _open_logged(_page_route())
+    h = m.props.get((m.sv, 'virtual_h'), O['GRID_VIEW_H'])
+    off = max(1, h - O['GRID_VIEW_H'])
+    m.props[(m.sv, 'yoffset')] = off; scroll_to(m, off)
+    fn, fctx = m.bound[(m.window, O['EVT_WINDOW_TO_FG'])]
+    m.call(fn, a0=fctx, a1=0, count=120_000_000)
+    expect(m.props.get((m.sv, 'yoffset')) == off, f'root foreground refresh keeps the scroll offset ({m.props.get((m.sv, "yoffset"))} != {off})')
+
+    # 5. Sortable list Refresh Data: in-progress and failure feedback, scroll retained.
+    ids = [str(1001 + i) for i in range(8)]
+    box = {'ids': ids}
+    m = _open_logged(daily_route(box))
+    enter(m, 'Recommendations', 'Daily Recommendations'); load(m)
+    off = 120
+    m.props[(m.sv, 'yoffset')] = off; scroll_to(m, off)
+    page_click(m, 'btn_more')
+    expect(vis(m, 'vs_item7') == (1, 1) and m.wtext.get(m.widgets['vs_label7']) == 'Refresh Data',
+           'a sortable NetEase list exposes Refresh Data in its card')
+    m.calls = []
+    m.click('vs_item7') if hasattr(m, 'click') else page_click(m, 'vs_item7')
+    toasts_now = [utext(x) for x in toasts(m)]
+    expect(vis(m, 'vs_card') == (0, 0) and 'Refreshing…' in toasts_now
+           and m.wtext.get(m.widgets['label_status']) == 'Refreshing…'
+           and m.props.get((m.widgets['ne_spin'], 'visible')) == 1,
+           f'Refresh Data gives immediate and visible in-progress feedback ({toasts_now}, {m.wtext.get(m.widgets["label_status"])})')
+    expect(m.props.get((m.sv, 'yoffset')) == off, 'explicit refresh keeps the current scroll offset')
+    m.call(PSYMS['ne_api_step'], count=200_000_000); page_tick(m)
+    expect('Refreshed' in [utext(x) for x in toasts(m)] and m.props.get((m.sv, 'yoffset')) == off
+           and m.props.get((m.widgets['label_status'], 'visible')) == 0,
+           'explicit refresh success toasts and keeps the scroll offset')
+    # Explicit refresh failure keeps cached rows and shows the actionable error.
+    box['fail'] = False
+    def fail_route(req):
+        if req['url'].endswith('/api/v3/discovery/recommend/songs') and box.get('fail'):
+            return {'rc': 0, 'code': 500, 'body': b''}
+        return daily_route(box)(req)
+    # (use a fresh cached page whose next request fails via the route above)
+    m2 = _open_logged(fail_route)
+    enter(m2, 'Recommendations', 'Daily Recommendations'); load(m2)
+    expect(_list_files(m2), 'the explicit-refresh failure fixture saves its cache')
+    page_click(m2, 'btn_return')
+    box['fail'] = True
+    page_tap(m2, text_y(m2, 'Daily Recommendations'))
+    page_click(m2, 'btn_more'); page_click(m2, 'vs_item7')
+    m2.call(PSYMS['ne_api_step'], count=200_000_000); page_tick(m2)
+    pt = paint_text(m2)
+    expect('Song 1001' in pt and m2.wtext.get(m2.widgets['label_status']).startswith("Can't connect\nTap to Retry"),
+           f'an explicit refresh failure keeps the cached rows and shows Tap to Retry ({m2.wtext.get(m2.widgets["label_status"])!r}, {pt[:8]}, files={_list_files(m2)})')
+
+    # 6. Favorites/liked playlist cache follows TTL/force instead of being skipped.
+    m = _open_logged(_page_route({'likes': ['1001']}))
+    enter(m, 'My Music', 'My Music') if False else page_tap(m, text_y(m, 'My Music'))
+    page_tap(m, text_y(m, 'Favorites'))
+    load(m); load(m)
+    reqs = len([q for q in m.site.reqs if q['url'].endswith('/api/v6/playlist/detail')])
+    page_click(m, 'btn_return')
+    m.wall += NE_LIST_TTL_S + 1
+    page_tap(m, text_y(m, 'Favorites'))
+    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1
+           and len([q for q in m.site.reqs if q['url'].endswith('/api/v6/playlist/detail')]) == reqs + 1,
+           'an expired Favorites cache still runs its background playlist refresh')
+    page_tick(m)
+
+    # 7. Keyboard category choices stay pending and do not leak on cancel.
+    m = _open_logged(_page_route())
+    m.traps[PSYMS['keyboard_open']] = 'kb'; m.handlers[PSYMS['keyboard_open']] = 'kb_trap'
+    m.traps[PSYMS['keyboard_set_categories']] = 'cats'; m.handlers[PSYMS['keyboard_set_categories']] = 'cats_trap'
+    m.trap_log = []; m.trap_args = []
+    page_tap(m, text_y(m, 'Search'))
+    cats = next(t for t in m.trap_log if t[0] == 'cats')
+    kb_i = next(i for i, t in enumerate(m.trap_log) if t[0] == 'kb')
+    m.call(cats[2], a0=3, count=20_000_000)
+    cancel_fn = m.trap_args[kb_i][0]
+    expect(cancel_fn != 0, 'the NetEase search keyboard has a cancel callback for its pending category')
+    m.call(cancel_fn, count=10_000_000)
+    m.trap_log = []; m.trap_args = []
+    page_tap(m, text_y(m, 'Search'))
+    cats2 = next(t for t in m.trap_log if t[0] == 'cats')
+    expect(cats2[1] == 0, f'cancelling a keyboard category choice keeps the previous Artists selection ({cats2})')
+
+    # 8. Search chips accept a padded same-chip release and reject a release on another chip.
+    def chip_rect(m, label, off=0):
+        texts, _, _, _ = page_paint(m, off)
+        for t, (x, y, w, h) in texts:
+            if t == label and h == 26: return x, y, w, h
+        raise AssertionError(f'no chip {label!r}')
+    m = _open_logged(_page_route())
+    m.traps[PSYMS['keyboard_open']] = 'kb'; m.handlers[PSYMS['keyboard_open']] = 'kb_trap'
+    m.traps[PSYMS['keyboard_set_categories']] = 'cats'; m.handlers[PSYMS['keyboard_set_categories']] = 'cats_trap'
+    m.trap_log = []
+    page_tap(m, text_y(m, 'Search'))
+    kb = next(t for t in m.trap_log if t[0] == 'kb')
+    m.call(kb[4], a0=m.cstr('Jay'), count=80_000_000)
+    page_tick(m)
+    x, y, w, h = chip_rect(m, 'Albums')
+    page_touch(m, [('EVT_POINTER_DOWN', y + 40), ('EVT_POINTER_UP', y + 40)], x=x + w // 2)
+    expect(m.call(PSYMS['ne_api_step'], count=200_000_000) == 1, 'a padded 44 px search chip target selects its category')
+    page_tick(m)
+    # down on Songs, release on Albums (different chip) does not switch to Albums
+    xs, ys, ws, hs = chip_rect(m, 'Songs')
+    xa, ya, wa, ha = chip_rect(m, 'Albums')
+    m.setword(m.sv + O['SC_YOFF'], 0); m.setword(m.view + 4, 0)
+    def ev(name, x_, y_, t):
+        e = m.alloc(0x30); m.u.mem_write(e, bytes(0x30)); m.setword(e, 0xff if name == 'EVT_POINTER_DOWN' else 0x103)
+        m.setword(e + 8, t); m.setword(e + 0x18, x_); m.setword(e + 0x1c, y_)
+        fn, cctx = m.bound[(m.view, O[name])]; m.call(fn, a0=cctx, a1=e, count=80_000_000)
+    before = len(m.site.reqs)
+    ev('EVT_POINTER_DOWN', xs + ws // 2, ys + hs // 2, 1000)
+    ev('EVT_POINTER_UP', xa + wa // 2, ya + ha // 2, 1040)
+    expect(len(m.site.reqs) == before, 'releasing on a different search category chip does not select it')
+    # clear field -> Type to search (not No Results)
+    page_click(m, 'ne_sfield_clear')
+    expect(m.wtext.get(m.widgets['label_status']) == 'Type to search' and 'No Results' not in paint_text(m),
+           'an empty search query shows Type to search instead of No Results')
+
+    # 9. Touch targets: clear button 44x44, Select 44x44, toolbar/asset geometry.
+    tree = awtk_ui.parse(open(os.path.join(WORK, 'rootfs/release/assets/default/raw/ui/m1plus_nemusic.bin'), 'rb').read())
+    sc, sel = tree.find('ne_sfield_clear'), tree.find('ne_select')
+    expect((sc.x, sc.y, sc.w, sc.h) == (220, 3, 44, 44) and (sel.x, sel.y, sel.w, sel.h) == (272, 50, 44, 44),
+           f'the search clear and Select controls have 44 px touch targets ({sc.x, sc.y, sc.w, sc.h}, {sel.x, sel.y, sel.w, sel.h})')
+
+    # 10. Account title, destructive Sign Out and confirm wording.
+    from awtk_ui import parse as parse_ui
+    asset = parse_ui(open(os.path.join(WORK, 'rootfs/release/assets/default/raw/ui/m1plus_nelogin.bin'), 'rb').read())
+    logout = asset.find('ne_login_logout')
+    expect(logout is not None and all(logout.get(f'style:{st}:text_color') == '#FF6B6B' for st in ('normal', 'pressed', 'focused', 'disable')),
+           'Sign Out uses the destructive red text colour in every state')
+    prof = _profile()
+    m = login_m([prof, _body({'code': 200})], jar='MUSIC_U=token; __csrf=c')
+    rr, tick = login_open(m); login_step(m); login_tick(m, tick)
+    expect(m.text('label_title') == 'Account', f'the logged-in account page title is Account ({m.text("label_title")!r})')
+    m.confirm_yes = False; m.calls = []; page_click(m, 'ne_login_logout') if False else m.click('ne_login_logout')
+    confirms = [c[1] for c in m.calls if c[0] == 'confirm']
+    expect(confirms and 'Playback stops' in confirms[-1] and 'downloads' in confirms[-1],
+           f'the Sign Out confirmation explains playback and download effects ({confirms})')
+    # leaving the account view for QR sign-in restores Sign In
+    m2 = login_m([prof, {'rc': 0, 'code': 200, 'body': b'{"code":200,"unikey":"new"}'}], jar='MUSIC_U=token; __csrf=c')
+    rr, tick = login_open(m2); login_step(m2); login_tick(m2, tick)
+    m2.click('ne_login_retry')
+    expect(m2.text('label_title') == 'Sign In', f'leaving the account view restores the Sign In title ({m2.text("label_title")!r})')
+
+    # 11. NetEase Settings title/restack and destroy; cache page usage note.
+    mns = Machine()
+    names = ['btn_return', 'btn_backtoplayer', 'label_title', 'pod_row0', 'pod_row1', 'pod_label0', 'pod_label1', 'pod_value0', 'pod_value1', 'pod_note0_t']
+    mns.widgets = {n: 0x30000000 + 0x100 * i for i, n in enumerate(names)}
+    mns.call(PSYMS['pod_open_neset'], count=6_000_000)
+    expect(('window_open', 'm1plus_neset') in mns.calls, 'the NetEase Settings page opens')
+    target = mns.icon('m1plus_neset_page'); mns.children[mns.wm] = [target]; mns.top_window = 0xabc00003
+    sw = []
+    iso = _Iso(mns)
+    iso.add_addr(pod.FUNCTIONS['window_manager_switch_to'][2], 'window_manager_switch_to', lambda mm, a0, a1, a2, a3: (sw.append((a0, a1, a2, a3)), 0)[1])
+    mns.calls = []
+    mns.call(PSYMS['pod_open_neset'], count=6_000_000)
+    expect(not any(c[:2] == ('window_open', 'm1plus_neset') for c in mns.calls)
+           and sw == [(mns.wm, mns.top_window, target, 0)],
+           f'reopening NetEase Settings restacks it by root widget name ({sw})')
+    # cache info note on the Cache picker
+    mm = Machine(); mm.free_mb = 512
+    _cache_file(mm, '7001', 'flac', b'fLaC' + b'a' * 40)
+    _cache_index(mm, [{'id': '7001', 'title': 'Cached', 'size': 44, 'last': 1, 'saved': 1}])
+    mm.widgets = {n: 0x30000000 + 0x100 * i for i, n in enumerate(['btn_return', 'btn_backtoplayer', 'pod_row0', 'pod_row1',
+                                                                   'pod_check0', 'pod_check1', 'pod_note0_t'])}
+    import pod_pages as PB
+    row = mm.alloc(12); mm.setword(row, mm.cstr('pod_row')); mm.setword(row + 4, PB.ACT_NECACHE); mm.setword(row + 8, PB.NECACHE_PAGE_INDEX)
+    mm.call(PSYMS['on_row'], a0=row, count=6_000_000)
+    notes = [c[2] for c in mm.calls if c[0] == 'widget_set_text_utf8' and c[1] == mm.widgets['pod_note0_t']]
+    expect(notes and '8 GB' in notes[-1] and 'free' in notes[-1] and ('MB' in notes[-1] or 'GB' in notes[-1]),
+           f'the Cache picker shows usage, limit and free space ({notes})')
+
+    # 12. Cached Songs footer reports usage/limit/free; Clear All confirmation includes effects.
+    mc = page_m([], logged=False); mc.free_mb = 512
+    _cache_file(mc, '7101', 'flac', b'fLaC' + b'a' * 40); _cache_file(mc, '7102', 'mp3', b'ID3' + b'b' * 40)
+    _cache_index(mc, [{'id': '7101', 'title': 'A', 'sub': 'Artist', 'album': 'Album', 'size': 44, 'last': 2, 'saved': 1, 'type': 'flac'},
+                      {'id': '7102', 'title': 'B', 'sub': 'Artist', 'album': 'Album', 'size': 43, 'last': 1, 'saved': 2, 'type': 'mp3'}])
+    page_open(mc); page_tap(mc, text_y(mc, 'Cached Songs'))
+    t = paint_text(mc)
+    expect(any('8 GB' in x and 'free' in x for x in t), f'Cached Songs shows the cache limit and free space ({t})')
+    mc.confirm_yes = False
+    page_click(mc, 'btn_more'); mc.calls = []
+    labels = [mc.wtext.get(mc.widgets[f'rp_label{i}']) for i in range(O['RM_POPUP_ROWS'])]
+    page_click(mc, f'rp_item{labels.index("Clear All")}')
+    confirms = [c[1] for c in mc.calls if c[0] == 'confirm']
+    expect(confirms and '2 songs' in confirms[-1] and 'MB' in confirms[-1] and 'playback' in confirms[-1] and 'downloads' in confirms[-1],
+           f'Clear All confirms count, size and playback/download effects ({confirms})')
+
+    # 13. Remove cached song currently playing asks first and toasts success.
+    mr = page_m([], logged=False)
+    _cache_file(mr, '7201', 'mp3', b'ID3' + b'c' * 40)
+    _cache_index(mr, [{'id': '7201', 'title': 'Playing Cache', 'sub': 'Artist', 'album': 'Album', 'size': 43, 'dur': 1000,
+                       'last': 2, 'saved': 1, 'type': 'mp3'}])
+    page_open(mr); page_tap(mr, text_y(mr, 'Cached Songs')); page_tap(mr, text_y(mr, 'Artist')); page_tap(mr, text_y(mr, 'Album'))
+    # start cached playback so the song is in the live queue/playing position
+    mr.call(PSYMS['ne_play_start_cached'], a0=0, a1=0, a2=0, a3=0, count=1_000_000) if False else None
+    # place a NetEase record for this cached song into the queue via the cached playback path
+    page_tap(mr, text_y(mr, 'Playing Cache'))
+    recs = mr.played[0] if mr.played else []
+    expect(recs, 'tapping the cached song creates a playback record')
+    mr.play(recs, 0); mr.play_status = 2
+    page_tap(mr, text_y(mr, 'Playing Cache'), x=300)
+    page_click(mr, 'rm_item3')
+    confirms = [c[1] for c in mr.calls if c[0] == 'confirm']
+    expect(confirms and 'playing or queued' in confirms[-1] and f'{NE_AUDIO_DIR}/7201.mp3' in mr.fs,
+           f'removing a playing cached song asks first and keeps it on No ({confirms})')
+    mr.confirm_yes = True; mr.calls = []
+    page_tap(mr, text_y(mr, 'Playing Cache'), x=300); page_click(mr, 'rm_item3')
+    expect(f'{NE_AUDIO_DIR}/7201.mp3' not in mr.fs and 'Removed from cache' in toasts(mr),
+           'confirming removal deletes the cache file and toasts success')
+
+
+def batch2_download_tests(ctx):
+    """Batch 2 download humanization: trial filtering everywhere, cached menu state, row taps, progress bytes/summary, auth queue and export UI hooks."""
+    expect = ctx.expect
+    audio = b'fLaC' + bytes(range(120))
+
+    def utext(s): return s.encode('latin-1').decode('utf-8') if isinstance(s, str) else s
+
+    # ne_dl_add itself filters trial rows while keeping its added-count contract.
+    m, st = _dl_m({'audio': audio})
+    rows = _rows_buf(m, _specs([101, 102]))
+    m.u.mem_write(rows + O_FLAGS, bytes([NE_BADGE_TRIAL]))
+    expect(_s32(m.call(PSYMS['ne_dl_add'], a0=rows, a1=2, count=10_000_000)) == 1
+           and m.call(PSYMS['ne_dl_count'], count=1_000_000) == 1
+           and m.call(PSYMS['ne_dl_state'], a0=m.cstr('101'), count=1_000_000) == 0
+           and m.call(PSYMS['ne_dl_state'], a0=m.cstr('102'), count=1_000_000) == NE_DL_QUEUED,
+           'ne_dl_add skips TRIAL rows and queues only the playable song')
+
+    def dl_page(st, patched=None, logged=False):
+        m = page_m([], logged=logged)
+        m.free_mb = 1024
+        base = _dl_site(m, st)
+        def ans(req):
+            if patched:
+                r = patched(req)
+                if r is not None: return r
+            return base(req)
+        m.site = ApiSite(m, [ans]); m.curl_site = m.site
+        return m
+
+    # Download row menu: trial rows skip; cached rows show Already downloaded instead of Download.
+    mc = page_m(_page_route(), logged=True)
+    _cache_file(mc, '1002', 'flac', b'fLaC' + b'c' * 40)
+    _cache_index(mc, [{'id': '1002', 'title': 'Song B', 'sub': 'Solo', 'album': 'Album B', 'size': 44, 'dur': 1000,
+                       'last': 2, 'saved': 1, 'type': 'flac'}])
+    page_open(mc); mc.call(PSYMS['ne_api_step'], count=200_000_000); page_tick(mc); _drain_likes(mc)
+    page_tap(mc, text_y(mc, 'Recommendations')); page_tap(mc, text_y(mc, 'Daily Recommendations'))
+    mc.call(PSYMS['ne_api_step'], count=200_000_000); page_tick(mc)
+    page_tap(mc, text_y(mc, 'Song A'), x=300)
+    expect(mc.wtext.get(mc.widgets['rm_label3']) == 'Download', 'a trial row starts with Download in its sheet')
+    mc.calls = []; page_click(mc, 'rm_item3')
+    expect('Skipped 1 song' in [utext(x) for x in toasts(mc)]
+           and mc.call(PSYMS['ne_dl_count'], count=1_000_000) == 0,
+           f'tapping Download on a TRIAL row skips it and toasts the skip count ({toasts(mc)})')
+    page_tap(mc, text_y(mc, 'Song B'), x=300)
+    expect(mc.wtext.get(mc.widgets['rm_label3']) == 'Already downloaded'
+           and mc.props.get((mc.widgets['rm_icon3'], 'image')) == 'pod_ic_vsselect',
+           f'a cached song row shows Already downloaded instead of Download ({mc.wtext.get(mc.widgets["rm_label3"])})')
+    mc.calls = []; page_click(mc, 'rm_item3')
+    expect('Already downloaded' in [utext(x) for x in toasts(mc)]
+           and mc.call(PSYMS['ne_dl_count'], count=1_000_000) == 0,
+           'tapping Already downloaded does not enqueue a duplicate')
+
+    # Recently Played popup Download all skips its trial row and counts the skip.
+    mr = _open_logged(_page_route())
+    page_tap(mr, text_y(mr, 'My Music')); page_tap(mr, text_y(mr, 'Recently Played'))
+    mr.call(PSYMS['ne_api_step'], count=200_000_000); page_tick(mr)
+    page_click(mr, 'btn_more')
+    labels = [mr.wtext.get(mr.widgets[f'rp_label{i}']) for i in range(O['RM_POPUP_ROWS'])]
+    expect('Download' in labels, f'the Recently Played popup offers Download ({labels})')
+    page_click(mr, f'rp_item{labels.index("Download")}')
+    tt = [utext(x) for x in toasts(mr)]
+    out = mr.alloc(ROWS_SIZE); mr.u.mem_write(out, bytes(ROWS_SIZE))
+    n = _s32(mr.call(PSYMS['ne_dl_rows'], a0=out, count=10_000_000))
+    got = [_row(mr, mr.word(out) + i * ROW_SIZE)['id'] for i in range(n)]
+    mr.call(PSYMS['ne_rows_free'], a0=out, count=1_000_000)
+    expect(got == ['1003'] and 'Skipped 1 song' in tt,
+           f'the popup Download-all skips the TRIAL song and queues the rest with a skip toast ({got}, {tt})')
+
+    # Downloads page: row tap pause/resume, summary header and progress.
+    st = {'audio': audio, 'extra': {'7301': {'size': len(audio)}, '7302': {'size': len(audio)}}}
+    m = dl_page(st)
+    rows = _rows_buf(m, _specs([7301, 7302], title='Queue Song'))
+    expect(_s32(m.call(PSYMS['ne_dl_add'], a0=rows, a1=2, count=10_000_000)) == 2, 'two downloads queue for the page')
+    page_open(m); page_tap(m, text_y(m, 'Downloads'))
+    t = paint_text(m)
+    expect(any('2 songs' in x and 'downloaded' in x and 'free' in x for x in t),
+           f'the Downloads page header summarises count/downloaded/space ({t})')
+    m.call(PSYMS['ne_dl_step'], a0=1000, count=80_000_000)
+    m.call(PSYMS['ne_api_step'], count=200_000_000)
+    m.call(PSYMS['ne_dl_step'], a0=1001, count=80_000_000)
+    page_tick(m)
+    t = paint_text(m)
+    expect(any(x.startswith('Downloading') and '%' in x for x in t), f'an active download paints its percentage ({t})')
+    page_tap(m, text_y(m, 'Queue Song'), x=100)
+    expect(m.call(PSYMS['ne_dl_state'], a0=m.cstr('7301'), count=1_000_000) == NE_DL_PAUSED,
+           'tapping a Downloads row pauses the active transfer')
+    if m.thread is not None: _dl_worker(m)
+    m.call(PSYMS['ne_dl_step'], a0=1100, count=80_000_000)
+    t = paint_text(m)
+    expect(any(x.startswith('Paused') for x in t), f'a paused row keeps its paused state text ({t})')
+    page_tap(m, text_y(m, 'Queue Song'), x=100)
+    expect(m.call(PSYMS['ne_dl_state'], a0=m.cstr('7301'), count=1_000_000) == NE_DL_QUEUED,
+           'tapping the paused Downloads row resumes it')
+
+    # Unknown total size shows downloaded bytes (paused shows bytes, not a fake percentage).
+    st = {'audio': audio, 'extra': {'7401': {'size': 0}}, 'chunk': 64}
+    mu = dl_page(st)
+    sid = mu.cstr('7401')
+    st['xfer'] = lambda u, sent, total: mu.nested(PSYMS['ne_dl_pause'], sid) if sent >= 64 else None
+    rows = _rows_buf(mu, _specs([7401], title='Unknown Size'))
+    mu.call(PSYMS['ne_dl_add'], a0=rows, a1=1, count=10_000_000)
+    page_open(mu); page_tap(mu, text_y(mu, 'Downloads'))
+    mu.call(PSYMS['ne_dl_step'], a0=1000, count=80_000_000)
+    mu.call(PSYMS['ne_api_step'], count=200_000_000)
+    mu.call(PSYMS['ne_dl_step'], a0=1001, count=80_000_000)
+    _dl_worker(mu)
+    mu.call(PSYMS['ne_dl_step'], a0=1100, count=80_000_000)
+    t = paint_text(mu)
+    expect(mu.call(PSYMS['ne_dl_state'], a0=mu.cstr('7401'), count=1_000_000) == NE_DL_PAUSED
+           and any('Paused' in x and '64 B' in x for x in t),
+           f'an unknown-size paused download shows downloaded bytes ({t})')
+
+    # Account auth failure marks the whole queue failed uniformly and stops after one URL attempt.
+    urls = {'n': 0}
+    def auth_patch(req):
+        if req['url'].endswith('/api/song/enhance/player/url/v1'):
+            urls['n'] += 1
+            return _body({'code': 301})
+        return None
+    st = {'audio': audio}
+    ma = dl_page(st, auth_patch)
+    rows = _rows_buf(ma, _specs([7501, 7502], title='Auth Song'))
+    ma.call(PSYMS['ne_dl_add'], a0=rows, a1=2, count=10_000_000)
+    page_open(ma); page_tap(ma, text_y(ma, 'Downloads'))
+    ma.call(PSYMS['ne_dl_step'], a0=1000, count=80_000_000)
+    ma.call(PSYMS['ne_api_step'], count=200_000_000)
+    ma.call(PSYMS['ne_dl_step'], a0=1100, count=80_000_000)
+    t = paint_text(ma)
+    expect(urls['n'] == 1
+           and ma.call(PSYMS['ne_dl_state'], a0=ma.cstr('7501'), count=1_000_000) == NE_DL_FAILED
+           and ma.call(PSYMS['ne_dl_state'], a0=ma.cstr('7502'), count=1_000_000) == NE_DL_FAILED
+           and ma.call(PSYMS['ne_dl_error'], a0=ma.cstr('7502'), count=1_000_000) == NE_AUTH
+           and sum('Failed: Could not sign in' in x for x in t) == 2,
+           f'an auth failure fails the whole queue uniformly after one request ({urls["n"]}, {t})')
+
+    # Export Moving Songs shows the destination path.
+    me = page_m([], logged=False)
+    _cache_file(me, '7601', 'flac', b'fLaC' + b'e' * 40)
+    _cache_index(me, [{'id': '7601', 'title': 'Export Song', 'sub': 'Artist', 'album': 'Album', 'size': 44, 'dur': 1000,
+                       'last': 2, 'saved': 1, 'type': 'flac'}])
+    page_open(me)
+    ptrs = me.alloc(8); me.setword(ptrs, me.cstr('7601'))
+    expect(_s32(me.call(PSYMS['ne_export_arm'], a0=ptrs, a1=1, count=20_000_000)) == 1, 'the export session arms')
+    expect(_s32(me.call(PSYMS['ne_export_begin'], a0=me.cstr('/mnt/mmc/Music'), count=20_000_000)) == 1, 'the export begins')
+    page_tick(me)
+    t = paint_text(me)
+    expect(me.wtext.get(me.widgets['nemusic_title']) == 'Moving Songs' and '/mnt/mmc/Music' in t,
+           f'the Moving Songs frame paints its destination path ({t})')
+    expect(me.call(PSYMS['ne_export_target'], count=1_000_000) != 0
+           and me.read_cstr(me.call(PSYMS['ne_export_target'], count=1_000_000)) == '/mnt/mmc/Music',
+           'the export target getter exposes the destination root')
+
+    # Export space precheck refuses an arm that cannot fit the cached sources.
+    tiny = page_m([], logged=False)
+    _cache_file(tiny, '7602', 'flac', b'fLaC' + b'x' * 100)
+    _cache_index(tiny, [{'id': '7602', 'title': 'Big', 'sub': 'A', 'album': 'B', 'size': 104, 'dur': 1000,
+                         'last': 1, 'saved': 1, 'type': 'flac'}])
+    tiny.free_mb = 0
+    p2 = tiny.alloc(8); tiny.setword(p2, tiny.cstr('7602'))
+    expect(_s32(tiny.call(PSYMS['ne_export_arm'], a0=p2, a1=1, count=20_000_000)) == 0,
+           'an export arm is refused when free card space cannot hold the sources')
+
 SECTIONS = [registry_tests, qr_tests, parse_tests, cookie_tests, format_tests, http_tests, api_tests, lookup_tests, readonly_contract_tests, artist_tests, login_tests, login_ui_tests,
             likes_api_tests, likes_state_tests, favorites_ui_tests, favorites_queue_tests, cover_tests, queue_tests, refresh_tests, lifecycle_tests, playlist_ui_asset_tests, ui_tests, menu_integration_tests, isolation_tests, review_fix_tests, lyric_tests, paging_tests, view_sort_tests, az_view_tests, selection_tests,
             charts_tests, artist_ui_tests, search_tests, cache_tests, list_cache_tests, stream_cache_tests, stream_play_tests, dark_cache_tests, download_tests, download_ui_tests,
-            cached_group_tests, audit_fix_tests, audit2_fix_tests, upnext_tests]
+            cached_group_tests, audit_fix_tests, audit2_fix_tests, upnext_tests, batch2_light_error_tests, batch2_state_tests, batch2_download_tests]

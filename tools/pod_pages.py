@@ -1771,11 +1771,12 @@ NETEASE_QUALITY_LABELS = ('Standard', 'Higher', 'Very High', 'Lossless', 'Hi-Res
 NEQUAL_PAGE = Page('m1plus_netquality', 'm1plus_netquality_page', 'Audio Quality', layout=[Row(n, ACT_NEQUALSET, i) for i, n in enumerate(NETEASE_QUALITY_LABELS)])
 NETEASE_CACHE_MODE_LABELS = ('While Playing', 'Off')
 NECACHE_PAGE = Page('m1plus_necache', 'm1plus_necache_page', 'NetEase Cache',
-                    layout=[Row('While Playing', ACT_NECACHESET, 1), Row('Off', ACT_NECACHESET, 0)])
+                    layout=[Row('While Playing', ACT_NECACHESET, 1), Row('Off', ACT_NECACHESET, 0),
+                            Note('Cache usage', lines=2)])
 NEMUSIC_PAGE_INDEX = page_index('m1plus_nemusic')
 NELOGIN_PAGE_INDEX = page_index('m1plus_nelogin')
 NEQUAL_PAGE_INDEX = page_index('m1plus_netquality')
-NESET_PAGE = Page('m1plus_neset', 'm1plus_neset_page', 'Settings',
+NESET_PAGE = Page('m1plus_neset', 'm1plus_neset_page', 'NetEase Settings',
                   layout=[Row('Audio Quality', ACT_NEQUAL, NEQUAL_PAGE_INDEX), Row('Cache', ACT_NECACHE, NECACHE_PAGE_INDEX),
                           Note('Caches played songs on the card, up to 8 GB.', lines=2)])
 NESET_PAGE_INDEX = page_index('m1plus_neset')
