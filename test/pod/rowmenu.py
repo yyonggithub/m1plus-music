@@ -24,22 +24,25 @@ class Trap:
     up_ret, pk_ret = ADDED, -1
 
     def trap_setup(self):
-        self.up_calls, self.pk_calls, self.si_calls = [], [], []
+        self.up_calls, self.pk_calls, self.pk_list_calls, self.si_calls = [], [], [], []
         self.handlers[PSYMS['songinfo_open']] = 'songinfo_open'
         self.up_ret, self.pk_ret = ADDED, -1
         self.handlers[PSYMS['upnext_add']] = 'upnext_add'
         self.handlers[PSYMS['picker_open']] = 'picker_open'
+        if 'picker_open_list' in PSYMS: self.handlers[PSYMS['picker_open_list']] = 'picker_open_list'
         self.strings['msg_addfailed'] = 'Adding Failed'
 
     def _hook(self, u, address, size, _):
         name = self.handlers.get(address)
-        if name not in ('upnext_add', 'picker_open', 'songinfo_open'): return super()._hook(u, address, size, _)
+        if name not in ('upnext_add', 'picker_open', 'picker_open_list', 'songinfo_open'): return super()._hook(u, address, size, _)
         a0, a1, a2 = (u.reg_read(r) for r in (UC_MIPS_REG_A0, UC_MIPS_REG_A1, UC_MIPS_REG_A2))
         if name == 'songinfo_open':
             self.si_calls.append(a0); self.calls.append(('songinfo_open', a0)); ret = 0
         elif name == 'upnext_add':
             rows = list(self.deques.get(a0, []))
             self.up_calls.append((rows, a1)); self.calls.append(('upnext_add', a1, len(rows))); ret = self.up_ret
+        elif name == 'picker_open_list':
+            self.pk_list_calls.append((a0, a2, list(self.deques.get(a1, [])))); self.calls.append(('picker_open_list', a0, a2)); ret = self.pk_ret
         else:
             self.pk_calls.append((a0, a1, bytes(self.u.mem_read(a2, (a1 + 7) // 8)))); self.calls.append(('picker_open', a0, a1)); ret = self.pk_ret
         u.reg_write(UC_MIPS_REG_V0, ret & 0xffffffff); u.reg_write(UC_MIPS_REG_PC, u.reg_read(UC_MIPS_REG_RA))

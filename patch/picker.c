@@ -148,6 +148,18 @@ int picker_open(int cls, unsigned count, const unsigned char *sel) {
     return pk_open(cls, cc_copy_list(list), count, sel);
 }
 
+int picker_open_list(int cls, void *list, unsigned count) {
+    unsigned char *sel;
+    int r;
+    if (pk.on || !count || !list || deque_size(list) != count) return -1;
+    sel = calloc((count + 7) / 8, 1);
+    if (!sel) return -1;
+    memset(sel, 0xff, (count + 7) / 8);
+    r = pk_open(cls, cc_copy_list(list), count, sel);
+    free(sel);
+    return r;
+}
+
 int picker_open_rec(int cls, void *rec) {
     static const unsigned char one = 1;
     if (pk.on || !rec) return -1;

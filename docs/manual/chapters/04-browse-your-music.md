@@ -74,7 +74,7 @@ Open **Extras → Folders** to browse the microSD card's directory structure dir
 <!-- shots: folders-browser:Folders Browser | Browse the microSD card's directory tree with Folder Album Covers. -->
 
 - Tap a song to play the folder in order from that track (even when Shuffle is on; playlist files keep Shuffle).
-- Touch and hold a song for the usual song menu, or a folder to **Play**, **Shuffle**, **Add to Playlist**, **Play Next**, **Play After** or **Pin Folder**. Folder actions apply to songs directly inside that folder (not subfolders), and **Play** / **Shuffle** also open the folder.
+- Touch and hold a song for the usual song menu, or a folder to **Play**, **Shuffle**, **Add to Playlist**, **Play Next**, **Play After** or **Pin Folder**. **Play** and **Shuffle** open the folder and use its direct songs; **Add to Playlist**, **Play Next** and **Play After** include songs in subfolders too, in the current display order, skipping hidden files and folders. The same applies when you select folders in **Select** mode and add them to a playlist.
 - **Folder Album Cover:** Enabled by default under **Settings → Library → Folder Album Cover**, showing cached album art on folders (using the first library song inside, including subfolders) and audio files (their album's cover). Rows without a cached cover keep their icon.
 
 ## Search and the on-screen keyboard

@@ -17,6 +17,7 @@
 #include "rowmenu.h"
 #include "folders.h"
 #include "pins.h"
+#include "fnv.h"
 
 #define FO_CLASS 1 /* the stock folder page's class (loadSongList, batch_delete_file, the picker) */
 #define FO_SQL_PATH 300 /* the longest path a library lookup is made for */
@@ -137,8 +138,7 @@ void fol_free(fo_level_t *l) {
     l->count = l->nvis = 0, l->nfile = 0, l->first_file = -1;
 }
 
-int fol_index(fo_level_t *l) {
-    void *list = *(void **)PDEQ_SHOWLIST;
+static int fo_index_list(fo_level_t *l, void *list) {
     unsigned i;
     int ok = 1;
     fol_free(l);
@@ -158,6 +158,152 @@ int fol_index(fo_level_t *l) {
     }
     fo_order(l);
     return ok;
+}
+
+int fol_index(fo_level_t *l) { return fo_index_list(l, *(void **)PDEQ_SHOWLIST); }
+
+typedef struct {
+    unsigned dev, ino;
+} fo_dir_id_t;
+
+typedef struct {
+    void *songs; /* the deque being built */
+    unsigned *tab; /* song slots, by path and CUE span: index + 1 into songs */
+    unsigned cap, count;
+    fo_dir_id_t *seen;
+    unsigned nseen, cseen;
+    int fail;
+} fo_walk_t;
+
+static unsigned fo_song_hash(const char *path, int start, int end) {
+    unsigned h = m1_fnv(2166136261u, path);
+    h = (h ^ (unsigned)start) * FNV_PRIME;
+    return (h ^ (unsigned)end) * FNV_PRIME;
+}
+
+static void *fo_tab_rec(const fo_walk_t *w, unsigned v) { return deque_at(w->songs, v - 1); }
+
+static int fo_tab_grow(fo_walk_t *w, unsigned cap) {
+    unsigned *t = calloc(cap, sizeof *t), i;
+    if (!t) return 0;
+    for (i = 0; i < w->cap; ++i) {
+        unsigned v = w->tab[i], h;
+        void *rec;
+        if (!v) continue;
+        rec = fo_tab_rec(w, v);
+        h = fo_song_hash(cc_str(rec, REC_PATH), I(rec, REC_CUE_START), I(rec, REC_CUE_END)) & (cap - 1);
+        while (t[h]) h = (h + 1) & (cap - 1);
+        t[h] = v;
+    }
+    free(w->tab);
+    w->tab = t, w->cap = cap;
+    return 1;
+}
+
+/* Adds rec (copied) unless a song with its path and CUE span is already there. 0 without memory. */
+static int fo_add_song(fo_walk_t *w, void *rec) {
+    const char *path = cc_str(rec, REC_PATH);
+    int start = I(rec, REC_CUE_START), end = I(rec, REC_CUE_END);
+    unsigned h, slot;
+    if (!w->cap || (w->count + 1) * 4 > w->cap * 3)
+        if (!fo_tab_grow(w, w->cap ? w->cap * 2 : 64)) return 0;
+    h = fo_song_hash(path, start, end) & (w->cap - 1);
+    for (slot = h; w->tab[slot]; slot = (slot + 1) & (w->cap - 1)) {
+        void *old = fo_tab_rec(w, w->tab[slot]);
+        if (I(old, REC_CUE_START) == start && I(old, REC_CUE_END) == end && !strcmp(cc_str(old, REC_PATH), path))
+            return 1;
+    }
+    _deque_push_back(w->songs, rec);
+    w->tab[slot] = ++w->count;
+    return 1;
+}
+
+/* 1 added, 0 already seen, -1 without memory. The identity is the card's (dev, ino); a path the card cannot stat falls back to its own hash. */
+static int fo_seen_add(fo_walk_t *w, const char *path) {
+    unsigned st[40], dev = 0, ino, i;
+    memset(st, 0, sizeof st);
+    if (__xstat(3, path, st) == 0) {
+        dev = st[0], ino = st[0x10 / 4];
+    } else {
+        ino = m1_fnv(2166136261u, path);
+        if (!ino) ino = 1;
+    }
+    for (i = 0; i < w->nseen; ++i)
+        if (w->seen[i].dev == dev && w->seen[i].ino == ino) return 0;
+    if (w->nseen == w->cseen) {
+        unsigned c = w->cseen ? w->cseen * 2 : 16;
+        fo_dir_id_t *s = calloc(c, sizeof *s);
+        if (!s) return -1;
+        if (w->seen) memcpy(s, w->seen, w->cseen * sizeof *s);
+        free(w->seen);
+        w->seen = s, w->cseen = c;
+    }
+    w->seen[w->nseen].dev = dev, w->seen[w->nseen].ino = ino;
+    ++w->nseen;
+    return 1;
+}
+
+static int fo_walk_dir(fo_walk_t *w, const fo_level_t *page, const char *path) {
+    void *copy;
+    fo_level_t sub;
+    unsigned i;
+    int seen = fo_seen_add(w, path);
+    if (seen <= 0) return seen == 0;
+    if (toolsLoadDirectory(path) <= 0 || !*(void **)PDEQ_TOOLS_TMP) return 1;
+    copy = cc_copy_list(*(void **)PDEQ_TOOLS_TMP);
+    if (!copy) return 0;
+    memset(&sub, 0, sizeof sub);
+    sub.sort = page->eff, sub.rev = page->eff_rev, sub.first_file = -1;
+    if (!fo_index_list(&sub, copy)) {
+        fol_free(&sub), deque_destroy(copy);
+        return 0;
+    }
+    for (i = 0; i < sub.nvis; ++i) {
+        void *rec = deque_at(sub.list, (unsigned)sub.vis[i]);
+        int type = I(rec, REC_TYPE);
+        if (type == T_DIR) {
+            if (!fo_walk_dir(w, page, cc_str(rec, REC_PATH))) break;
+        } else if (type == T_FILE) {
+            if (!fo_add_song(w, rec)) break;
+        }
+    }
+    {
+        int ok = i == sub.nvis && !w->fail;
+        fol_free(&sub);
+        deque_destroy(copy);
+        return ok;
+    }
+}
+
+void *fol_expand(const fo_level_t *l, const unsigned char *bits, unsigned *n) {
+    fo_walk_t w;
+    unsigned i;
+    void *songs;
+    *n = 0;
+    if (!l || !l->list || !bits) return (void *)0;
+    memset(&w, 0, sizeof w);
+    w.songs = _create_deque("stSongInfo");
+    if (!w.songs) return (void *)0;
+    deque_init(w.songs);
+    for (i = 0; i < l->nvis && !w.fail; ++i) {
+        int rec_i = l->vis[i];
+        void *rec;
+        if (!(bits[rec_i >> 3] >> (rec_i & 7) & 1)) continue;
+        rec = deque_at(l->list, (unsigned)rec_i);
+        if (I(rec, REC_TYPE) == T_DIR) {
+            if (!fo_walk_dir(&w, l, cc_str(rec, REC_PATH))) w.fail = 1;
+        } else if (I(rec, REC_TYPE) == T_FILE) {
+            if (!fo_add_song(&w, rec)) w.fail = 1;
+        }
+    }
+    free(w.tab);
+    free(w.seen);
+    if (w.fail || !w.count) {
+        deque_destroy(w.songs);
+        return (void *)0;
+    }
+    songs = w.songs, *n = w.count;
+    return songs;
 }
 
 void fol_sort_load(fo_level_t *l) {

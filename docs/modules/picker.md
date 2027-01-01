@@ -1,10 +1,11 @@
 # Add to Playlist picker
 
 **Sources:** `patch/picker.c` / `picker.h` (the add and the copies), `patch/lvpick.c` (the page), `patch/playlists.c` (the
-list and order), `patch/songops.c` (`so_add`, `so_song_key`), `PICKER_PINS` in `tools/pod.py`.
+list and order), `patch/songops.c` (`so_add`, `so_add_list`, `so_song_key`), `PICKER_PINS` in `tools/pod.py`.
 
-Our picker replaces stock's for Add on the song lists (`so_add`) and Add to Playlist on Now Playing's More sheet
-(`picker_open_rec`, [More menu](playmore.md)).
+Our picker replaces stock's for Add on the song lists (`so_add`), the Folders page's expanded selection
+(`picker_open_list`, every row marked) and Add to Playlist on Now Playing's More sheet (`picker_open_rec`,
+[More menu](playmore.md)).
 
 ## The page
 

@@ -47,12 +47,15 @@ class FM(SG.SongsMachine):
     def __init__(self, *a, **k):
         super().__init__(*a, **k)
         self.handlers[PSYMS['rd_running']] = 'rd_running'
+        self.ino = {}
 
     def f_children(self, path):
         """The records of directory `path` as toolsLoadDirectory lists them (the TREE's order), into the queue deque 0xa08070; the count (0: nothing, the deque is cleared)."""
         recs = []
         for type, name, *cue in TREE.get(path, []):
-            r = self.record(path=f'{path}/{cue[0] if cue else name}', title=name if cue else '', name=name); self.setword(r + O['REC_TYPE'], type); recs.append(r)
+            r = self.record(path=f'{path}/{cue[0] if cue else name}', title=name if cue else '', name=name); self.setword(r + O['REC_TYPE'], type)
+            if cue: self.setword(r + O['REC_CUE_START'], cue[1]); self.setword(r + O['REC_CUE_END'], cue[2])
+            recs.append(r)
         if not self.word(TMP): self.setword(TMP, self.new_deque())
         self.deques[self.word(TMP)] = recs
         return len(recs)
@@ -114,7 +117,7 @@ class FM(SG.SongsMachine):
 
     def _hook(self, u, address, size, _):
         name = self.handlers.get(address, '')
-        if name not in ('folder_enter', 'folder_back', 'folder_reload', 'is_folderplaying', 'is_playing', 'toolsLoadDirectory', 'mclGetPlayType', 'rd_running'): return super()._hook(u, address, size, _)
+        if name not in ('folder_enter', 'folder_back', 'folder_reload', 'is_folderplaying', 'is_playing', 'toolsLoadDirectory', 'mclGetPlayType', 'rd_running', '__xstat'): return super()._hook(u, address, size, _)
         a0, a1, a2, a3 = (u.reg_read(r) for r in (UC_MIPS_REG_A0, UC_MIPS_REG_A1, UC_MIPS_REG_A2, UC_MIPS_REG_A3))
         ret = None
         if name == 'folder_enter':
@@ -133,6 +136,12 @@ class FM(SG.SongsMachine):
         elif name == 'is_playing':
             self.calls.append(('is_playing', a0, a1))
             ret = int(self.playing is not None and self.playing == (self.read_cstr(a2), self.read_cstr(a3)))
+        elif name == '__xstat':
+            path = self.read_cstr(a1)
+            if path in TREE or path in self.dirs or path in self.present or path in self.ino:
+                dev, ino = self.ino.get(path, (1, (zlib.crc32(path.encode('latin-1')) & 0xffffffff) or 1))
+                self.calls.append(('__xstat', path))
+                self.u.mem_write(a2, bytes(144)); self.setword(a2, dev); self.setword(a2 + 0x10, ino); ret = 0
         if ret is None: return super()._hook(u, address, size, _)
         u.reg_write(UC_MIPS_REG_V0, ret & 0xffffffff); u.reg_write(UC_MIPS_REG_PC, u.reg_read(UC_MIPS_REG_RA))
 
@@ -392,4 +401,58 @@ def pin_tests(ctx):
     for p in ('/mnt/mmc/Podcasts', '/mnt/mmc/Blank', '/mnt/mmc/Nope'): expect(files(p) == (None, 0), f'{p}: none')
 
 
-SECTIONS = [asset_tests, order_tests, cue_tests, playing_tests, delete_tests, album_tests, pin_tests]
+def expand_tests(ctx):
+    """fol_expand: marked folders and files in the page's order, recursive directories in that order, dot names skipped, CUE tracks kept, each song once, visited directories skipped."""
+    expect = ctx.expect
+    ROOT = '/mnt/mmc/Expand'
+    tree = {
+        ROOT: [(T_DIR, 'Band'), (T_DIR, 'Zeta'), (T_DIR, '.HiddenDir'), (T_DIR, 'Cue'), (T_FILE, 'root.flac'), (T_FILE, '.hidden.flac'), (T_LIST, 'list.m3u8')],
+        f'{ROOT}/Band': [(T_DIR, 'Album2'), (T_DIR, 'Album1'), (T_FILE, 'bonus.flac'), (T_FILE, '.dot.flac')],
+        f'{ROOT}/Band/Album1': [(T_DIR, 'CD2'), (T_FILE, '01.flac')],
+        f'{ROOT}/Band/Album1/CD2': [(T_FILE, 'cd2.flac')],
+        f'{ROOT}/Band/Album2': [(T_FILE, '02.flac')],
+        f'{ROOT}/Zeta': [(T_DIR, '.hidden'), (T_FILE, 'z.mp3')],
+        f'{ROOT}/.HiddenDir': [(T_FILE, 'secret.flac')],
+        f'{ROOT}/Cue': [(T_FILE, 'First', 'disc.flac', 0, 100), (T_FILE, 'Second', 'disc.flac', 100, 200), (T_DIR, '.cuehidden')],
+        f'{ROOT}/Cue/.cuehidden': [(T_FILE, 'nope.flac')],
+    }
+    TREE.update(tree)
+    try:
+        def expand(l, marks):
+            m = l.m; count = l.get('count'); raw = bytearray((count + 7) // 8)
+            ixs = {l.name(r): r for r in l.vis()}
+            for name in marks: raw[ixs[name] >> 3] |= 1 << (ixs[name] & 7)
+            bits = m.alloc(len(raw)); m.u.mem_write(bits, bytes(raw)); n = m.alloc(4)
+            d = l.call('fol_expand', bits, n) & 0xffffffff
+            return d, m.s32(n), ([m.read_cstr(m.word(r + O['REC_NAME'])) for r in m.deques.get(d, [])], m.deques.get(d, []))
+        marks = ['Band', 'Zeta', 'Cue', 'root.flac']
+        l = level(ROOT); d, n, (names, recs) = expand(l, marks)
+        want = ['cd2.flac', '01.flac', '02.flac', 'bonus.flac', 'First', 'Second', 'z.mp3', 'root.flac']
+        expect(d and n == len(want) and names == want, f'folders before files at every level, in page order; subdirectories in page order; dot names skipped ({n}, {names})')
+        cue = [r for r in recs if l.m.read_cstr(l.m.word(r + O['REC_PATH'])) == f'{ROOT}/Cue/disc.flac']
+        expect([(l.m.read_cstr(l.m.word(r + O['REC_NAME'])), l.m.word(r + O['REC_CUE_START']), l.m.word(r + O['REC_CUE_END'])) for r in cue]
+               == [('First', 0, 100), ('Second', 100, 200)], f'CUE tracks are audio records, one per track with its span ({cue})')
+        expect('secret.flac' not in names and 'nope.flac' not in names and 'list.m3u8' not in names, 'hidden directories and files, and playlist files, add nothing')
+        l = level(ROOT, b'a\n'); d, n, (names, _) = expand(l, marks)
+        want = ['z.mp3', 'First', 'Second', '02.flac', 'cd2.flac', '01.flac', 'bonus.flac', 'root.flac']
+        expect(names == want, f'Z-A: selected rows reversed and subdirectories reversed, still folders before files ({names})')
+
+        DUP = ROOT + '/Dup'
+        TREE[DUP] = [(T_FILE, 'A', 'dup.flac', 0, 100), (T_FILE, 'B', 'dup.flac', 0, 100), (T_FILE, 'C', 'dup.flac', 100, 200), (T_FILE, 'x.flac')]
+        l = level(DUP); d, n, (names, _) = expand(l, ['A', 'B', 'C', 'x.flac'])
+        expect(names == ['A', 'C', 'x.flac'] and n == 3, f'duplicate path and CUE span dropped, another span kept ({names})')
+
+        OVER = ROOT + '/Over'; REAL = OVER + '/Alpha'; ALIAS = OVER + '/Zeta'; LOOP = REAL + '/Loop'
+        TREE[OVER] = [(T_DIR, 'Alpha'), (T_DIR, 'Zeta')]
+        TREE[REAL] = [(T_DIR, 'Loop'), (T_FILE, 'a.flac')]
+        TREE[ALIAS] = [(T_FILE, 'alias.flac')]
+        TREE[LOOP] = [(T_DIR, 'Loop'), (T_FILE, 'loop.flac')]
+        l = level(OVER); l.m.ino[REAL] = l.m.ino[ALIAS] = l.m.ino[LOOP] = (1, 50)
+        d, n, (names, _) = expand(l, ['Alpha', 'Zeta'])
+        expect(names == ['a.flac'] and n == 1, f'an already visited directory is skipped: overlapping selections and a loop add no duplicate and end ({names})')
+    finally:
+        for k in list(tree) + [ROOT + '/Dup', ROOT + '/Over', ROOT + '/Over/Alpha', ROOT + '/Over/Zeta', ROOT + '/Over/Alpha/Loop']:
+            TREE.pop(k, None)
+
+
+SECTIONS = [asset_tests, order_tests, cue_tests, playing_tests, delete_tests, album_tests, pin_tests, expand_tests]

@@ -9,6 +9,10 @@
  * classinfo[0..1] and the navigation title the picker's stock queries change are put back when it closes. */
 int picker_open(int cls, unsigned count, const unsigned char *sel);
 
+/* The picker over a list the caller owns (the Folders page's expanded songs): the `count` records of `list` are copied and every one is marked.
+ * 1: open; -1: not opened (empty, count not the list's, no memory or page). The browsing record is put back as for picker_open. */
+int picker_open_list(int cls, void *list, unsigned count);
+
 /* The picker for one record that is in no shown list (Now Playing's Add to playlist: the playing row of the queue): the list is a one-row copy of rec, marked.
  * 1: open; -1: not opened. *pdeq_showlist is not read; the browsing record is put back as for picker_open. */
 int picker_open_rec(int cls, void *rec);

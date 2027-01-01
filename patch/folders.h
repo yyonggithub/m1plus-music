@@ -21,6 +21,9 @@ typedef struct {
 } fo_level_t;
 
 int fol_index(fo_level_t *l); /* of *pdeq_showlist, in the saved order; 0 without memory (then it is empty) */
+/* The marked rows of l, in the page's order, as a new deque of audio file records: marked folders walked recursively (dot names skipped, each directory
+ * level in the page's order, folders before files, CUE tracks as stock lists them), each song once by path and CUE span. NULL when none or no memory; *n the count. */
+void *fol_expand(const fo_level_t *l, const unsigned char *bits, unsigned *n);
 void fol_free(fo_level_t *l);
 int fol_valid(const fo_level_t *l); /* the list is still the one indexed */
 int fol_root(void), fol_m3u(void); /* the stock level: the storages; a playlist file's tracks */

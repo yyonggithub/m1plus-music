@@ -353,6 +353,19 @@ int so_add(int cls, unsigned count, const unsigned char *sel, unsigned nsel, int
     return 1;
 }
 
+int so_add_list(int cls, void *list, unsigned count, char *title_save, int *picker) {
+    if (!list || !count) {
+        pod_toast(TR("msg_addfailed"));
+        return 0;
+    }
+    memcpy(title_save, (void *)NAV_TITLE, 0x200);
+    if (picker_open_list(cls, list, count) > 0) {
+        *picker = 1;
+        return 1;
+    }
+    return -1;
+}
+
 void *so_row_deque(void *rec) {
     void *d = _create_deque("stSongInfo");
     if (!d) return (void *)0;

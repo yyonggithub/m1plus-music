@@ -80,11 +80,22 @@ at the root, on a playlist file's tracks, on a storage's own listing or on an em
 - Stock records carry no mtime, so Date Modified costs one `statx` per entry and is offered only on levels of at
   most `FO_STAT_MAX` entries.
 - The storages list is not sorted. A playlist file's tracks keep the file's order.
-- **Play order.** The queue `loadSongList` builds is put in the order shown (`fo_reorder`). **Add to Playlist**
-  appends in the folder's listing order, not the order shown.
+- **Play order.** The queue `loadSongList` builds is put in the order shown (`fo_reorder`).
 - **CUE images.** Stock lists one record per `.cue` TRACK, all with the image's path (`+0x48` / `+0x4c` hold
   start and end), so anything matching a record uses the path **and the CUE start** (also in `ipod.c`,
   `search.c`, `shuffle.c`). An image's tracks stay together in CUE order.
+
+### Recursive folder actions
+
+`fol_expand` collects the marked rows of a level in page order for **Add to Playlist**, **Play Next** and
+**Play After**. A marked file is added as it is; a marked folder is walked recursively with
+`toolsLoadDirectory`, each level sorted like the page (folders first, the current order and direction), dot
+names skipped and CUE tracks kept as `toolsLoadDirectory` lists them. Songs already collected are skipped by
+path and CUE span (so distinct tracks of one image stay); a directory already visited is skipped by card
+`dev` / `ino`, which also ends symlink loops. Unreadable or empty directories add nothing. The walk runs on
+the UI thread and returns a new deque; NULL when nothing was found or memory ran out.
+
+**Play** and **Shuffle** on the folder sheet still check the folder's direct audio files and enter the folder.
 
 ### Select
 
@@ -93,8 +104,10 @@ at the root, on a playlist file's tracks, on a storage's own listing or on an em
 
 - **Delete** follows the stock handler; with a folder marked it asks "Delete folder and everything in it?"
   (stock removes it with `rm -rf`). It calls `batch_delete_file` on the vector filled by `so_selection`.
-- **Add** is `so_add(1, ...)`: the stock playlist picker with `0x10001`. The stock Favourites question is not
-  asked.
+- **Add** with only files marked is `so_add(1, ...)` as before. With a folder marked the marks go through
+  `fol_expand`, and `so_add_list` opens the picker with the expanded songs all marked (`picker_open_list`).
+  Nothing found toasts "No music in this folder". The stock Favourites question is not asked; the stock
+  picker remains only the fallback when the picker cannot open.
 
 ### Long press
 
@@ -104,13 +117,14 @@ row; rows inside a playlist file get the track sheet.
 - **An audio file**: the track sheet (Pin Song, Add to Playlist, Favorite, Get Info | Play Next, Play After).
   The record has a file name and no tags; Favorite keys on file name, url and CUE times.
 - **A folder**: Play, Shuffle | Pin Folder / Unpin Folder (only where `pins_folder_ok`), Add to Playlist | Play
-  Next, Play After, on its **direct** audio files only, as stock's Add does.
-  - The files come from stock's `toolsLoadDirectory` (`fol_listed_files`), which fills the folder deque; they are
-    copied, then the current level is read again. None: "No music in this folder".
-  - **Play / Shuffle** enter the folder first. `loadSongList` builds a class 1 queue from the shown list and
-    stock rebuilds a folder queue at its end ([queue](queue.md)), so a queue is only built from a list the stock
-    state describes. The page stays in the folder.
-  - **Play Next / Play After** pass the copied list to `upnext_add`; the page does not move.
+  Next, Play After.
+  - **Add to Playlist**, **Play Next** and **Play After** use `fol_expand` recursively; none:
+    "No music in this folder". Add opens the picker through `so_add_list`. Play Next / Play After pass the
+    expanded deque to `upnext_add`; the page does not move and is read again after the walk.
+  - **Play / Shuffle** still check the folder's direct audio files (`fol_listed_files`), which fills the folder
+    deque and leaves the level to be read again, then enter the folder. `loadSongList` builds a class 1 queue
+    from the shown list and stock rebuilds a folder queue at its end ([queue](queue.md)), so a queue is only
+    built from a list the stock state describes. The page stays in the folder.
 - **Play Next / Play After are left out** while `upnext_add` would refuse for the playback state alone
   (`upnext_refusal`: folder playback, a stream, Radio), read at each hold.
 - A level read again or a return to the front closes an open sheet (its row is a record index).

@@ -181,6 +181,24 @@ def member_tests(ctx):
     expect(first == ('on', 0) and p.marks()[ROAD] == 'off' and p.marks()[FOCUS] == 'on', 'a tap on a row not read yet that holds songs only shows its mark, the next asks for the removal; an empty one is added to at once')
 
 
+def list_tests(ctx):
+    """picker_open_list: a list prepared by the caller (the Folders page's expanded songs), copied with every row marked."""
+    expect = ctx.expect
+    p = Page(stored=True); m = p.m
+    p.call('picker_release'); p.browse(); m.calls.clear()
+    chosen = [m.songs[i] for i in (0, 2, 5)]
+    list_h = m.new_deque(chosen)
+    r = p.call('picker_open_list', CLS, list_h, 3)
+    expect(r == 1 and p.call('picker_count') == 3 and p.record_ok(), f'picker_open_list opens with all three songs, not *pdeq_showlist ({r})')
+    expect(p.call('picker_open_list', CLS, list_h, 2) == -1 and p.call('picker_open_list', CLS, 0, 0) == -1, 'and refuses a count that is not the list, or an empty list')
+    for i in range(len(ROWS)): p.scan(i)
+    expect(p.marks() == ['off', 'part', 'off', 'part'], f'membership counts only the expanded songs ({p.marks()})')
+    p.tap(ROAD); p.tap(FAV); r, calls = p.done(); add = adds(calls)
+    expect(r == 1 and len(add) == 2 and all(c[1] == CLS and c[6] == [0, 1, 2] for c in add)
+           and [m.read_cstr(m.word(r_ + O['REC_PATH'])) for r_ in m.deques[add[0][3]]] == [m.read_cstr(m.word(r_ + O['REC_PATH'])) for r_ in chosen]
+           and add[0][3] != list_h, f'Done adds the copied list with every expanded song marked ({add})')
+
+
 def fail_tests(ctx):
     """A Done that fails: an error, 0 (the page stays), the failed rows still asked for."""
     expect = ctx.expect
@@ -209,4 +227,4 @@ def fail_tests(ctx):
             expect(part == 'part' and r == 1 and [c[5] for c in adds(calls)] == [1] and said(calls) == ['Added 1 of 2 songs'], f'or a tap shows it holds some, another adds the lost song back ({part}, {said(calls)})')
 
 
-SECTIONS = [open_tests, add_tests, member_tests, fail_tests]
+SECTIONS = [open_tests, add_tests, member_tests, list_tests, fail_tests]

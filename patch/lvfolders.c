@@ -253,15 +253,45 @@ static void lvo_back(void) {
 }
 
 /* The sheets (AWTK's, over LVGL's view) and the card. */
+static unsigned char *lvo_one_bits(int rec) {
+    unsigned char *bits;
+    if (!lvo_fresh() || (unsigned)rec >= lvo.l.count || !(bits = calloc((lvo.l.count + 7) / 8, 1)))
+        return (unsigned char *)0;
+    bits[rec >> 3] |= (unsigned char)(1 << (rec & 7));
+    return bits;
+}
+
 static void lvo_add_one(int rec) {
     unsigned char *bits;
     int r;
-    if (!lvo_fresh() || (unsigned)rec >= lvo.l.count || !(bits = calloc((lvo.l.count + 7) / 8, 1))) return;
-    bits[rec >> 3] |= (unsigned char)(1 << (rec & 7));
+    if (!(bits = lvo_one_bits(rec))) return;
     lvo.adding = 1;
     r = so_add(LVO_CLASS, lvo.l.count, bits, 1, 1, lvo.title_save, &lvo.picker);
     lvo.adding = 0;
     free(bits); /* (the picker and the stock vector have their own copies) */
+    if (r < 0) lvo_reload();
+}
+
+/* A folder's Add to Playlist: its audio files recursively, all marked in the picker; falls back to the stock path when the picker refuses. */
+static void lvo_add_dir(int rec) {
+    unsigned char *bits;
+    unsigned n = 0;
+    void *songs;
+    int r;
+    if (!(bits = lvo_one_bits(rec))) return;
+    songs = fol_expand(&lvo.l, bits, &n);
+    lvo_reload();
+    if (!songs) {
+        free(bits);
+        pod_toast(TR("No music in this folder"));
+        return;
+    }
+    lvo.adding = 1;
+    r = so_add_list(LVO_CLASS, songs, n, lvo.title_save, &lvo.picker);
+    lvo.adding = 0;
+    deque_destroy(songs);
+    if (r < 0) r = so_add(LVO_CLASS, lvo.l.count, bits, 1, lvo_valid(), lvo.title_save, &lvo.picker);
+    free(bits);
     if (r < 0) lvo_reload();
 }
 
@@ -276,6 +306,18 @@ static void *lvo_files(int rec, unsigned *n) {
     return d;
 }
 
+/* The audio files of folder record rec recursively (fol_expand, in the page's order), NULL when there are none. */
+static void *lvo_dir_songs(int rec, unsigned *n) {
+    unsigned char *bits;
+    void *d;
+    *n = 0;
+    if (!(bits = lvo_one_bits(rec))) return (void *)0;
+    d = fol_expand(&lvo.l, bits, n);
+    free(bits);
+    lvo_reload();
+    return d;
+}
+
 static void lvo_dir_act(int rec, int act) {
     unsigned n;
     void *files;
@@ -285,16 +327,21 @@ static void lvo_dir_act(int rec, int act) {
         const char *url = cc_str(lvo_record(rec), REC_PATH);
         if (pins_folder_ok(url)) fol_pin_toggle(url);
     } else if (act == RMA_ADD) {
-        lvo_add_one(rec);
+        lvo_add_dir(rec);
+    } else if (act == RMA_NEXT || act == RMA_AFTER) {
+        files = lvo_dir_songs(rec, &n);
+        if (!files) {
+            pod_toast(TR("No music in this folder"));
+            return;
+        }
+        r = upnext_add(files, act == RMA_AFTER);
+        rowmenu_upnext_toast(r, act == RMA_AFTER);
+        deque_destroy(files);
     } else {
         files = lvo_files(rec, &n);
         if (!files) {
             pod_toast(TR("No music in this folder"));
             return;
-        }
-        if (act == RMA_NEXT || act == RMA_AFTER) {
-            r = upnext_add(files, act == RMA_AFTER);
-            rowmenu_upnext_toast(r, act == RMA_AFTER);
         }
         deque_destroy(files);
         if ((act == RMA_PLAY || act == RMA_SHUFFLE) && lvo_enter(rec)) {
@@ -354,13 +401,33 @@ static void lvo_card(void) {
 
 /* The bar's Add and Delete, on the marked records. */
 static void lvo_bar(int which) {
-    int r, off;
+    int r, off, i, has_dir = 0;
     if (!lvo.selecting || !lvo_fresh()) return;
     if (which) {
         if (!fol_delete(&lvo.l, lvo.sel.bits, lvo.sel.nsel)) return;
     } else {
+        for (i = 0; i < (int)lvo.l.count; ++i)
+            if (lvo.sel.bits[i >> 3] >> (i & 7) & 1 && I(deque_at(lvo.l.list, (unsigned)i), REC_TYPE) == T_DIR) {
+                has_dir = 1;
+                break;
+            }
         lvo.adding = 1;
-        r = so_add(LVO_CLASS, lvo.l.count, lvo.sel.bits, lvo.sel.nsel, lvo_valid(), lvo.title_save, &lvo.picker);
+        if (has_dir) {
+            unsigned n = 0;
+            void *songs = fol_expand(&lvo.l, lvo.sel.bits, &n);
+            lvo_reload();
+            if (!songs) {
+                lvo.adding = 0;
+                pod_toast(TR("No music in this folder"));
+                return;
+            }
+            r = so_add_list(LVO_CLASS, songs, n, lvo.title_save, &lvo.picker);
+            deque_destroy(songs);
+            if (r < 0)
+                r = so_add(LVO_CLASS, lvo.l.count, lvo.sel.bits, lvo.sel.nsel, lvo_valid(), lvo.title_save,
+                           &lvo.picker);
+        } else
+            r = so_add(LVO_CLASS, lvo.l.count, lvo.sel.bits, lvo.sel.nsel, lvo_valid(), lvo.title_save, &lvo.picker);
         lvo.adding = 0;
         if (r >= 0) return; /* (select mode ends as the page is in front again) */
     }

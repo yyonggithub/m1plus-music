@@ -90,6 +90,9 @@ int so_reorder_rows(int playlist, const int *ids, unsigned n, unsigned from, uns
  * itself. title_save (0x200 bytes) takes nagvation_title, which the picker may overwrite; *picker is set before the picker opens. 0: nothing marked; 1: the picker is open;
  * -1: the selection could not be made. */
 int so_add(int cls, unsigned count, const unsigned char *sel, unsigned nsel, int valid, char *title_save, int *picker);
+/* Add to playlist over a deque of song records the caller prepared (the Folders page's expanded songs): our picker copies the list and marks every row.
+ * title_save and *picker as so_add. 0: empty; 1: the picker is open; -1: the picker could not open (the caller falls back). */
+int so_add_list(int cls, void *list, unsigned count, char *title_save, int *picker);
 
 /* Song `at` (-1: a random one) of the list as the queue, in Now Playing (open). how: SO_*. Nothing changes when the song is not on the card (a message). Returns 0 when the queue was started, -1 when nothing was (the message is shown). */
 int so_play(int cls, void *list, int at, int how, so_open_fn open);

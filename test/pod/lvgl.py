@@ -3629,6 +3629,13 @@ def folders_select_tests(ctx):
     count = len(m.shown)
     m.pk_calls.clear(); tool(m, 0)
     expect(m.pk_calls and m.pk_calls[-1][:3] == (1, count, at.to_bytes((count + 7) // 8, 'little')), f'Add: class 1, the marked records ({m.pk_calls})')
+    # a marked folder is expanded recursively before the picker: its files in page order, then the marked direct file
+    m = music(); m.card(0); tap(m, 150, m.row_y('Kind of Blue')); tap(m, 150, m.row_y(two))
+    m.pk_list_calls.clear(); m.pk_calls.clear(); tool(m, 0)
+    folder_call = m.pk_list_calls[-1] if m.pk_list_calls else None
+    got = [m.read_cstr(m.word(r + O['REC_PATH'])) for r in folder_call[2]] if folder_call else []
+    expect(folder_call and folder_call[0] == 1 and folder_call[1] == 2 and got == ['/mnt/mmc/Music/Kind of Blue/a.flac', '/mnt/mmc/Music/02 Freddie Freeloader.FLAC']
+           and not m.pk_calls, f'Add with a folder: picker_open_list gets the recursively expanded songs, all marked ({folder_call}, {got}, {m.pk_calls})')
     m = music(); m.card(0); tap(m, 150, m.row_y(one))
     m.u.mem_map(WIN, 0x1000); m.confirm_yes = True
     calls = tool(m, 1)
@@ -3681,7 +3688,23 @@ def folders_sheet_tests(ctx):
     m.hold('Kind of Blue')
     expect(m.words() == ['Play', 'Shuffle', 'Pin Folder', 'Add to Playlist', 'Play Next', 'Play After'], f'held on a folder: its six rows ({m.words()})')
     calls = m.sheet('Play Next')
-    expect(('toolsLoadDirectory', '/mnt/mmc/Music/Kind of Blue') in calls and len(m.up_calls) == 2 and m.path == '/mnt/mmc/Music', 'Play Next: its direct files; the page stays')
+    expect(('toolsLoadDirectory', '/mnt/mmc/Music/Kind of Blue') in calls and len(m.up_calls) == 2 and m.path == '/mnt/mmc/Music', 'Play Next: its files; the page stays')
+    m.pk_list_calls.clear(); m.pk_calls.clear(); m.hold('Kind of Blue'); calls = m.sheet('Add to Playlist')
+    add = m.pk_list_calls[-1] if m.pk_list_calls else None
+    got = [m.read_cstr(m.word(r + O['REC_PATH'])) for r in add[2]] if add else []
+    expect(add and add[0] == 1 and add[1] == 1 and got == ['/mnt/mmc/Music/Kind of Blue/a.flac']
+           and not m.pk_calls, f'folder Add to Playlist: recursively expanded, its songs all marked ({add}, {got}, {m.pk_calls})')
+    # a nested folder: Play Next / Play After expand it recursively in the page's order, skipping dot names
+    FOL.TREE['/mnt/mmc/Music/Box'] = [(T_DIR, 'Inner'), (T_FILE, 'top.flac'), (T_FILE, '.skip.flac')]
+    FOL.TREE['/mnt/mmc/Music/Box/Inner'] = [(T_FILE, 'deep.flac'), (T_DIR, '.hidden')]
+    old = FOL.TREE['/mnt/mmc/Music']; FOL.TREE['/mnt/mmc/Music'] = old + [(T_DIR, 'Box')]
+    try:
+        m = music(); m.hold('Box'); m.sheet('Play Next'); m.hold('Box'); m.sheet('Play After')
+        queued = [[m.read_cstr(m.word(r + O['REC_NAME'])) for r in rows] for rows, _ in m.up_calls[-2:]]
+        expect(queued == [['deep.flac', 'top.flac'], ['deep.flac', 'top.flac']] and [after for _, after in m.up_calls[-2:]] == [0, 1],
+               f'folder Play Next / Play After: recursive in page order, dot names skipped ({queued})')
+    finally:
+        FOL.TREE['/mnt/mmc/Music'] = old; del FOL.TREE['/mnt/mmc/Music/Box'], FOL.TREE['/mnt/mmc/Music/Box/Inner']
     m.hold('Kind of Blue'); calls = m.sheet('Play')
     expect(m.path == '/mnt/mmc/Music/Kind of Blue' and ('loadSongList', 'a.flac', 0, 1) in calls, f'Play: the page goes into the folder and plays ({[c for c in calls if c[0] == "loadSongList"]})')
     m = music(); m.hold('Mix.m3u8')
