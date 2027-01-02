@@ -133,7 +133,7 @@ and consumes only matching results, so playback lyrics are unaffected:
 
 State lives in `.scratch` (`xe`): up to 2048 rows, current index, armed/active/cancel flags, timer,
 auth generation, request generation/kind, target and job pointer; a mutex carries worker progress.
-Tests expose the entry points directly and `tools/pod.py` keeps them as linker roots in `NE_KEEP`.
+Tests expose the entry points directly and `tools/pod.py` keeps them as linker roots in `ext_pod.KEEP`.
 
 | function | behaviour |
 |---|---|
@@ -204,7 +204,7 @@ change.
 
 **UI strings/tools:** cached selection uses the shared LVGL bottom toolbar (list-plus opens the
 destination picker), the progress page uses `lvm_sheet`/`lvl_modal`/pills of the shared LVGL pages,
-and strings live in `tools/pod_i18n.py`. Translated keys include `Move Here`, `Moving Songs`,
+and strings live in `tools/ext_i18n.py`. Translated keys include `Move Here`, `Moving Songs`,
 `Exporting...`, `Moving %d`, `Moved 1 song`, `Moved %d songs`, `File exists`, `Unsupported format`,
 `Cache kept`, `1 warning`, `%d warnings`, `Clear all cached songs?`; existing keys reused include
 `Cancel`, `Waiting`, `Done`, `Failed`, `Try Again`, `Card is full`, `Storage unavailable`,

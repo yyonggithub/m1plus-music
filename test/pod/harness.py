@@ -511,7 +511,8 @@ def _base_spec():
         for sym, nm in (('stock_setmode_trampoline', 'stock_setmode'), ('stock_loadplaylist_trampoline', 'stock_loadplaylist'),
                         ('stock_memory_trampoline', 'stock_memory'), ('stock_savemem_trampoline', 'stock_savemem'), ('stock_reboot_trampoline', 'stock_reboot')):
             if sym in PSYMS: handlers[PSYMS[sym]] = nm
-        if hasattr(pod, 'START_PLAYQUEUE'): handlers[pod.START_PLAYQUEUE + 12] = 'start_playqueue'   # Hook 51's stock way back (patch/neplay.c)
+        for addr, name in (MANIFEST or {}).get('ext_hook_handlers', {}).items():
+            handlers[int(addr, 16)] = name
         if 'album_open' in PSYMS: handlers[PSYMS['album_open']] = 'album_open'
         handlers[PSYMS['lib_deque_swap']] = 'lib_deque_swap'
         handlers[pod.HOME_INIT + 12] = 'stock_init_resume'

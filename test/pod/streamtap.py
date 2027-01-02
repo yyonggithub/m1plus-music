@@ -6,6 +6,7 @@ from harness import *   # noqa: F401,F403  (test/patch.py initialises the harnes
 from unicorn import UC_HOOK_CODE
 from unicorn.mips_const import UC_MIPS_REG_A0, UC_MIPS_REG_A1, UC_MIPS_REG_A2, UC_MIPS_REG_A3, UC_MIPS_REG_PC, UC_MIPS_REG_RA, UC_MIPS_REG_V0
 import mod_player
+import ext_player
 
 PEQ = sibling('peq')
 
@@ -13,7 +14,7 @@ CTL, DIR = '/tmp/m1plus-stream-cache', '/mnt/mmc/.m1plus/ne-stream'
 KILL = '/mnt/mmc/m1plus-off'
 MAGIC, DONE_MAGIC = b'M1ST001\0', b'M1SD001\0'
 CTL_LEN, DONE_LEN = 8 + 12 + 64, 8 + 12 + 512
-STOCK_READ = mod_player.STREAM_READ
+STOCK_READ = ext_player.STREAM_READ
 URL = 'http://m7.music.126.net/a.flac'
 
 
@@ -191,18 +192,18 @@ def player_tests(ctx):
     built = open(os.path.join(WORK, 'rootfs', mod_player.REL), 'rb').read()
     manifest = json.load(open(os.path.join(WORK, 'playerbuild', 'manifest.json')))
     w = mod_player.word
-    expect(mod_player.STREAM_READ == 0x4a6014, 'STREAM_READ is stock stream_read_internal')
-    for addr, old, name in mod_player.STREAM_READ_CALLS:
+    expect(ext_player.STREAM_READ == 0x4a6014, 'STREAM_READ is stock stream_read_internal')
+    for addr, old, name in ext_player.CALL_EDITS:
         fn = manifest['symbols'][name]
         expect(w(stock, addr) == old and w(built, addr) == (0x0c000000 | fn >> 2),
                f'{name} at {addr:#x}: stock {old:#010x} -> jal {fn:#x}')
     expect([(c['addr'], c['stock'], c['target'], c['name']) for c in manifest['stream_read_calls']]
-           == [(a, old, manifest['symbols'][n], n) for a, old, n in mod_player.STREAM_READ_CALLS],
+           == [(a, old, manifest['symbols'][n], n) for a, old, n in ext_player.CALL_EDITS],
            'the manifest records all six stream_read_calls')
     new_pins = (0x4a6014, 0x4a6058, 0x4a6090, 0x4a6170, 0x4a6228, 0x4a622c, 0x4a6234, 0x4a626c,
                 0x4a6270, 0x4a6274, 0x4a5b10, 0x4a68c4, 0x4a68d8)
     expect(set(new_pins) <= {a for a, _, _ in mod_player.PINS}, 'stream_read_internal fields and stream url sites are pinned')
-    for at in new_pins + tuple(a for a, _, _ in mod_player.STREAM_READ_CALLS):
+    for at in new_pins + tuple(a for a, _, _ in ext_player.CALL_EDITS):
         bad = bytearray(stock); bad[pod.fileoff(bad, at)] ^= 1
         keep = mod_player.PLAYER_SHA
         mod_player.PLAYER_SHA = pod.sha(bytes(bad))

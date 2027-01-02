@@ -627,39 +627,8 @@ def edit_integration_tests(ctx):
 
 
 def netease_cache_isolation_tests(ctx):
-    """NetEase cache paths are never saved as local queue tracks and old snapshots skip them on restore."""
-    expect = ctx.expect
-    cache = '/mnt/mmc/.m1plus/ne-audio/9001.flac'
-    local1 = '/mnt/mmc/Music/a.flac'
-    local2 = '/mnt/mmc/Music/b.flac'
-    m = QSaveMachine(mem=2)
-    r0 = mk_song(m, cache, present=True)
-    r1 = mk_song(m, local1)
-    r2 = mk_song(m, local2)
-    set_queue(m, [r0, r1, r2], pos=0, elapsed=10)
-    m.call(PSYMS['qsave_mark_dirty'])
-    m.call(PSYMS['qsave_flush'], count=80000000)
-    snap = QM.decode_snapshot(m.fs[QFILE])
-    expect(snap['tracks'] == [(local1, 0, 0), (local2, 0, 0)] and snap['pos'] == 0,
-           f'a NetEase cache path is filtered out of the queue snapshot ({snap})')
-    cp = QM.decode_pos(m.fs[PFILE])
-    expect(cp['pos'] == 0 and cp['elapsed'] == 0,
-           f'playing a filtered cache path remaps to the next local row with elapsed 0 ({cp})')
-    set_queue(m, [r0], pos=0, elapsed=10)
-    m.call(PSYMS['qsave_mark_dirty'])
-    m.call(PSYMS['qsave_flush'], count=80000000)
-    expect(QFILE not in m.fs and PFILE not in m.fs,
-           'a NetEase-cache-only queue clears the saved local queue files')
+    sibling('netease').qsave_cache_isolation_tests(ctx)
 
-    b = QSaveMachine(mem=2)
-    blob, checksum = QM.encode_snapshot([(cache, 0, 0), (local1, 0, 0)], pos=1, elapsed=12, play_type=0xF001)
-    b.fs[QFILE] = blob
-    b.fs[PFILE] = QM.encode_pos(checksum, 1, 12)
-    b.class_lists[0xF001] = [mk_song(b, cache, present=True), mk_song(b, local1)]
-    out = b.new_deque([])
-    pos = b.call(PSYMS['qsave_restore'], a0=out, count=80000000)
-    expect(pos == 0 and queue_tracks(b, out) == [(local1, 0, 0)],
-           f'boot restore skips a NetEase cache path from an old snapshot ({pos}, {queue_tracks(b, out)})')
 def motion_defer_tests(ctx):
     """qsave_tick defers synchronous card fsync while m1_screen_lit() && lvh_busy() up to 5 s,
     flushing on the first idle tick; screen off and qsave_flush (Standby/Power Off/Reboot) write at once."""

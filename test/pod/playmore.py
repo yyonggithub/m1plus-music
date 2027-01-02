@@ -17,8 +17,7 @@ class PM(Machine):
         super().__init__()
         self.handlers[INIT + 12] = 'stock_playmore_resume'
         for n in ('sba_rec_track', 'sbs_queue_album', 'sbs_queue_artist',
-                  'album_open_src', 'albums_open_src', 'albums_open_artist', 'coverflow_artist',
-                  'ne_rec_ours', 'ne_rec_song_id', 'nemusic_open_lookup'):
+                  'album_open_src', 'albums_open_src', 'albums_open_artist', 'coverflow_artist'):
             self.handlers[PSYMS[n]] = n
         self.init_ret = 0
         self.navs = []                 # navigator stack: [(name, window_ptr)]
@@ -28,9 +27,6 @@ class PM(Machine):
         self.src_ret = 0
         self.am_ret = 0
         self.cf_ret = 0
-        self.ne_ours = False
-        self.ne_song_id = None
-        self.lookup_ret = 1
 
     def page(self, name):
         w = self.alloc(0x80)
@@ -53,7 +49,6 @@ class PM(Machine):
         'window_manager_get_top_window', 'navigator_to_with_context',
         'albums_open_artist', 'coverflow_artist', 'sba_rec_track',
         'sbs_queue_album', 'sbs_queue_artist', 'album_open_src', 'albums_open_src',
-        'ne_rec_ours', 'ne_rec_song_id', 'nemusic_open_lookup',
     ))
 
     def _hook(self, u, address, size, _):
@@ -104,17 +99,6 @@ class PM(Machine):
             ret = self.src_ret
             if ret == 0 and not self.no_window:
                 self.page('m1plus_album_page' if name == 'album_open_src' else 'm1plus_albums_page')
-        elif name == 'ne_rec_ours':
-            ret = int(bool(self.ne_ours))
-        elif name == 'ne_rec_song_id':
-            ret = 0
-            if self.ne_song_id:
-                b = self.ne_song_id.encode()[:max(0, a2 - 1)] + b'\0'
-                self.u.mem_write(a1, b)
-                ret = 1
-        elif name == 'nemusic_open_lookup':
-            self.calls.append(('nemusic_open_lookup', self.read_cstr(a0), a1, self.read_cstr(a2)))
-            ret = self.lookup_ret
         u.reg_write(UC_MIPS_REG_V0, ret & 0xffffffff)
         u.reg_write(UC_MIPS_REG_PC, u.reg_read(UC_MIPS_REG_RA))
 
@@ -401,103 +385,10 @@ def subsonic_goto_tests(ctx):
 
 
 def netease_goto_tests(ctx):
-    """pm_goto(0/1) on a NetEase track delegates to nemusic_open_lookup, never the local or Subsonic paths."""
-    expect = ctx.expect
-    FORBIDDEN = (
-        'sbs_playing_album', 'sbs_playing_artist', 'album_open_src', 'albums_open_src',
-        'albums_open_artist', 'coverflow_artist', 'navigator_to_with_context', 'navigator_close',
-        'window_close', 'loadLocalClassList', 'loadAlbumList',
-    )
-
-    def ne(m, song_id='1001', lookup_ret=1, flag=0, album='Kind of Blue', artist='Miles Davis'):
-        m.ne_ours = True
-        m.ne_song_id = song_id
-        m.lookup_ret = lookup_ret
-        m.play([m.record(album=album, artist=artist)], 0)
-        m.set_flag(flag)
-        m.page('playing_page')
-
-    def lookups(m):
-        return [c for c in m.calls if c[0] == 'nemusic_open_lookup']
-
-    def touched(m):
-        return [c[0] for c in m.calls if c[0] in FORBIDDEN]
-
-    for artist_flag, arg, title in ((0, 0, 'Kind of Blue'), (1, 1, 'Miles Davis')):
-        m = PM(); ne(m, flag=1)
-        before = list(m.navs)
-        ret = m.goto(artist_flag)
-        expect(ret == 1 and lookups(m) == [('nemusic_open_lookup', '1001', arg, title)]
-               and not touched(m) and m.flag() == 1 and m.navs == before,
-               f'NetEase pm_goto({artist_flag}): delegates to nemusic_open_lookup with fallback title, no local/Subsonic call ({ret}, {m.calls})')
-
-    for artist_flag in (0, 1):
-        m = PM(); ne(m, song_id=None)
-        ret = m.goto(artist_flag)
-        expect(ret == 0 and not lookups(m) and not touched(m) and m.flag() == 0,
-               f'NetEase pm_goto({artist_flag}) without song id: returns 0, no lookup or local fallback ({ret}, {m.calls})')
-
-        m = PM(); ne(m, lookup_ret=0)
-        ret = m.goto(artist_flag)
-        expect(ret == 0 and len(lookups(m)) == 1 and not touched(m) and m.flag() == 0,
-               f'NetEase pm_goto({artist_flag}) refused lookup: returns 0, no local fallback ({ret}, {m.calls})')
-
-    for flag in (0, 1):
-        for artist_flag in (0, 1):
-            m = PM(); ne(m, flag=flag)
-            m.goto(artist_flag)
-            expect(m.flag() == flag, f'NetEase pm_goto({artist_flag}) leaves SONGER_FLAG={flag} unchanged')
+    sibling('netease').playmore_netease_goto_tests(ctx)
 
 
 def goto_rec_tests(ctx):
-    """pm_goto_rec: a record target for NetEase lookup, Subsonic source or local library lookup."""
-    expect = ctx.expect
-    s32 = lambda v: v - (1 << 32) if v & 0x80000000 else v
-    LIB_ND = PSYMS['lib_nd']
-    FORBIDDEN = (
-        'sbs_playing_album', 'sbs_playing_artist', 'album_open_src', 'albums_open_src',
-        'albums_open_artist', 'coverflow_artist', 'navigator_to_with_context', 'navigator_close',
-        'window_close', 'loadLocalClassList', 'loadAlbumList',
-    )
-    # NetEase record: nemusic_open_lookup with its own album/artist and unchanged SONGER_FLAG
-    for artist, title in ((0, 'NE Album'), (1, 'NE Artist')):
-        m = PM(); m.ne_ours = True; m.ne_song_id = '1001'; m.lookup_ret = 1
-        rec = m.record(album='NE Album', artist='NE Artist', title='NE Title'); m.set_flag(1); m.calls = []
-        ret = s32(m.call(PSYMS['pm_goto_rec'], a0=rec, a1=artist, count=4_000_000))
-        touched = [c[0] for c in m.calls if c[0] in FORBIDDEN]
-        lookups = [c for c in m.calls if c[0] == 'nemusic_open_lookup']
-        expect(ret == 1 and lookups == [('nemusic_open_lookup', '1001', artist, title)]
-               and not touched and m.flag() == 1,
-               f'pm_goto_rec NetEase {artist}: opens the lookup, touches no local/Subsonic path ({ret}, {m.calls})')
-
-    # local record: the existing local album/artist path
-    m = PM(); m.ne_ours = False
-    m.class_lists[CLS_ALB] = [m.record(album=a, rid=i + 1) for i, a in enumerate(('Other', 'KIND OF BLUE', 'Zed'))]
-    rec = m.record(album='Kind of Blue', artist='Miles Davis', title='So What', rid=9)
-    m.set_flag(0); m.page('playing_page'); m.calls = []
-    ret = s32(m.call(PSYMS['pm_goto_rec'], a0=rec, a1=0, count=4_000_000))
-    opened = [c[2:] for c in m.calls if c[0] == 'navigator_to_with_context' and c[1] == 'albuminfo_page']
-    expect(ret == 1 and opened == [(CLS_ALB, 1)] and m.flag() == 1,
-           f'pm_goto_rec local album follows the local library path ({ret}, {opened})')
-    m = PM(); m.ne_ours = False
-    m.class_lists[CLS_ART] = [m.record(title='Miles Davis', rid=1)]
-    rec = m.record(album='Kind of Blue', artist='Miles Davis', title='So What', rid=9)
-    m.set_flag(0); m.page('playing_page'); m.calls = []
-    ret = s32(m.call(PSYMS['pm_goto_rec'], a0=rec, a1=1, count=4_000_000))
-    expect(ret == 1 and any(c[0] == 'albums_open_artist' for c in m.calls) and m.stack_names()[-1] == 'm1plus_albums',
-           f'pm_goto_rec local artist follows the local artist path ({ret}, {m.stack_names()})')
-
-    # Subsonic record (the playing one): the existing source album/artist path
-    for artist, key, fn, page in ((0, 'album', 'album_open_src', 'm1plus_album_page'),
-                                  (1, 'artist', 'albums_open_src', 'm1plus_albums_page')):
-        m = PM(); m.ne_ours = False
-        m.sbtrack[-77] = 'tr-9'
-        m.src_rec = {'album': m.record(title='Kind of Blue', rid=-5), 'artist': m.record(title='Miles Davis', rid=-6)}
-        rec = m.record(album='Kind of Blue', artist='Miles Davis', rid=-77)
-        m.play([rec], 0); m.page('playing_page'); m.calls = []
-        ret = s32(m.call(PSYMS['pm_goto_rec'], a0=rec, a1=artist, count=4_000_000))
-        expect(ret == 1 and any(c[0] == fn and c[1] == LIB_ND for c in m.calls) and m.stack_names()[-1] == page,
-               f'pm_goto_rec Subsonic {key} uses the source path ({ret}, {m.calls})')
-
+    sibling('netease').playmore_goto_rec_tests(ctx)
 
 SECTIONS = [hook_tests, album_goto_tests, artist_goto_tests, subsonic_goto_tests, netease_goto_tests, goto_rec_tests]

@@ -7903,6 +7903,181 @@ def batch2_download_tests(ctx):
 
 
 
+_PM_CLASS = None
+def _playmore_machine():
+    """playmore.PM with the NetEase lookup stubs, kept in this fork-owned test module."""
+    global _PM_CLASS
+    if _PM_CLASS is None:
+        Base = sibling('playmore').PM
+        class PM(Base):
+            def __init__(self):
+                super().__init__()
+                for n in ('ne_rec_ours', 'ne_rec_song_id', 'nemusic_open_lookup'):
+                    self.handlers[PSYMS[n]] = n
+                self.ne_ours = False
+                self.ne_song_id = None
+                self.lookup_ret = 1
+            def _hook(self, u, address, size, _):
+                name = self.handlers.get(address)
+                if name not in ('ne_rec_ours', 'ne_rec_song_id', 'nemusic_open_lookup'):
+                    return super()._hook(u, address, size, _)
+                a0, a1, a2 = (u.reg_read(r) for r in (UC_MIPS_REG_A0, UC_MIPS_REG_A1, UC_MIPS_REG_A2))
+                if name == 'ne_rec_ours':
+                    ret = int(bool(self.ne_ours))
+                elif name == 'ne_rec_song_id':
+                    ret = 0
+                    if self.ne_song_id:
+                        b = self.ne_song_id.encode()[:max(0, a2 - 1)] + b'\0'
+                        self.u.mem_write(a1, b)
+                        ret = 1
+                else:
+                    self.calls.append(('nemusic_open_lookup', self.read_cstr(a0), a1, self.read_cstr(a2)))
+                    ret = self.lookup_ret
+                u.reg_write(UC_MIPS_REG_V0, ret & 0xffffffff)
+                u.reg_write(UC_MIPS_REG_PC, u.reg_read(UC_MIPS_REG_RA))
+        _PM_CLASS = PM
+    return _PM_CLASS
+
+
+def playmore_netease_goto_tests(ctx):
+    """pm_goto(0/1) on a NetEase track delegates to nemusic_open_lookup, never the local or Subsonic paths."""
+    expect = ctx.expect
+    FORBIDDEN = (
+        'sbs_playing_album', 'sbs_playing_artist', 'album_open_src', 'albums_open_src',
+        'albums_open_artist', 'coverflow_artist', 'navigator_to_with_context', 'navigator_close',
+        'window_close', 'loadLocalClassList', 'loadAlbumList',
+    )
+
+    def ne(m, song_id='1001', lookup_ret=1, flag=0, album='Kind of Blue', artist='Miles Davis'):
+        m.ne_ours = True
+        m.ne_song_id = song_id
+        m.lookup_ret = lookup_ret
+        m.play([m.record(album=album, artist=artist)], 0)
+        m.set_flag(flag)
+        m.page('playing_page')
+
+    def lookups(m):
+        return [c for c in m.calls if c[0] == 'nemusic_open_lookup']
+
+    def touched(m):
+        return [c[0] for c in m.calls if c[0] in FORBIDDEN]
+
+    for artist_flag, arg, title in ((0, 0, 'Kind of Blue'), (1, 1, 'Miles Davis')):
+        m = _playmore_machine()(); ne(m, flag=1)
+        before = list(m.navs)
+        ret = m.goto(artist_flag)
+        expect(ret == 1 and lookups(m) == [('nemusic_open_lookup', '1001', arg, title)]
+               and not touched(m) and m.flag() == 1 and m.navs == before,
+               f'NetEase pm_goto({artist_flag}): delegates to nemusic_open_lookup with fallback title, no local/Subsonic call ({ret}, {m.calls})')
+
+    for artist_flag in (0, 1):
+        m = _playmore_machine()(); ne(m, song_id=None)
+        ret = m.goto(artist_flag)
+        expect(ret == 0 and not lookups(m) and not touched(m) and m.flag() == 0,
+               f'NetEase pm_goto({artist_flag}) without song id: returns 0, no lookup or local fallback ({ret}, {m.calls})')
+
+        m = _playmore_machine()(); ne(m, lookup_ret=0)
+        ret = m.goto(artist_flag)
+        expect(ret == 0 and len(lookups(m)) == 1 and not touched(m) and m.flag() == 0,
+               f'NetEase pm_goto({artist_flag}) refused lookup: returns 0, no local fallback ({ret}, {m.calls})')
+
+    for flag in (0, 1):
+        for artist_flag in (0, 1):
+            m = _playmore_machine()(); ne(m, flag=flag)
+            m.goto(artist_flag)
+            expect(m.flag() == flag, f'NetEase pm_goto({artist_flag}) leaves SONGER_FLAG={flag} unchanged')
+
+
+def playmore_goto_rec_tests(ctx):
+    """pm_goto_rec: a record target for NetEase lookup, Subsonic source or local library lookup."""
+    expect = ctx.expect
+    s32 = lambda v: v - (1 << 32) if v & 0x80000000 else v
+    LIB_ND = PSYMS['lib_nd']
+    PM = sibling('playmore')
+    CLS_ALB, CLS_ART = PM.CLS_ALB, PM.CLS_ART
+    FORBIDDEN = (
+        'sbs_playing_album', 'sbs_playing_artist', 'album_open_src', 'albums_open_src',
+        'albums_open_artist', 'coverflow_artist', 'navigator_to_with_context', 'navigator_close',
+        'window_close', 'loadLocalClassList', 'loadAlbumList',
+    )
+    # NetEase record: nemusic_open_lookup with its own album/artist and unchanged SONGER_FLAG
+    for artist, title in ((0, 'NE Album'), (1, 'NE Artist')):
+        m = _playmore_machine()(); m.ne_ours = True; m.ne_song_id = '1001'; m.lookup_ret = 1
+        rec = m.record(album='NE Album', artist='NE Artist', title='NE Title'); m.set_flag(1); m.calls = []
+        ret = s32(m.call(PSYMS['pm_goto_rec'], a0=rec, a1=artist, count=4_000_000))
+        touched = [c[0] for c in m.calls if c[0] in FORBIDDEN]
+        lookups = [c for c in m.calls if c[0] == 'nemusic_open_lookup']
+        expect(ret == 1 and lookups == [('nemusic_open_lookup', '1001', artist, title)]
+               and not touched and m.flag() == 1,
+               f'pm_goto_rec NetEase {artist}: opens the lookup, touches no local/Subsonic path ({ret}, {m.calls})')
+
+    # local record: the existing local album/artist path
+    m = _playmore_machine()(); m.ne_ours = False
+    m.class_lists[CLS_ALB] = [m.record(album=a, rid=i + 1) for i, a in enumerate(('Other', 'KIND OF BLUE', 'Zed'))]
+    rec = m.record(album='Kind of Blue', artist='Miles Davis', title='So What', rid=9)
+    m.set_flag(0); m.page('playing_page'); m.calls = []
+    ret = s32(m.call(PSYMS['pm_goto_rec'], a0=rec, a1=0, count=4_000_000))
+    opened = [c[2:] for c in m.calls if c[0] == 'navigator_to_with_context' and c[1] == 'albuminfo_page']
+    expect(ret == 1 and opened == [(CLS_ALB, 1)] and m.flag() == 1,
+           f'pm_goto_rec local album follows the local library path ({ret}, {opened})')
+    m = _playmore_machine()(); m.ne_ours = False
+    m.class_lists[CLS_ART] = [m.record(title='Miles Davis', rid=1)]
+    rec = m.record(album='Kind of Blue', artist='Miles Davis', title='So What', rid=9)
+    m.set_flag(0); m.page('playing_page'); m.calls = []
+    ret = s32(m.call(PSYMS['pm_goto_rec'], a0=rec, a1=1, count=4_000_000))
+    expect(ret == 1 and any(c[0] == 'albums_open_artist' for c in m.calls) and m.stack_names()[-1] == 'm1plus_albums',
+           f'pm_goto_rec local artist follows the local artist path ({ret}, {m.stack_names()})')
+
+    # Subsonic record (the playing one): the existing source album/artist path
+    for artist, key, fn, page in ((0, 'album', 'album_open_src', 'm1plus_album_page'),
+                                  (1, 'artist', 'albums_open_src', 'm1plus_albums_page')):
+        m = _playmore_machine()(); m.ne_ours = False
+        m.sbtrack[-77] = 'tr-9'
+        m.src_rec = {'album': m.record(title='Kind of Blue', rid=-5), 'artist': m.record(title='Miles Davis', rid=-6)}
+        rec = m.record(album='Kind of Blue', artist='Miles Davis', rid=-77)
+        m.play([rec], 0); m.page('playing_page'); m.calls = []
+        ret = s32(m.call(PSYMS['pm_goto_rec'], a0=rec, a1=artist, count=4_000_000))
+        expect(ret == 1 and any(c[0] == fn and c[1] == LIB_ND for c in m.calls) and m.stack_names()[-1] == page,
+               f'pm_goto_rec Subsonic {key} uses the source path ({ret}, {m.calls})')
+
+
+
+def qsave_cache_isolation_tests(ctx):
+    """NetEase cache paths are never saved as local queue tracks and old snapshots skip them on restore."""
+    expect = ctx.expect
+    Q = sibling('qsave')
+    cache = '/mnt/mmc/.m1plus/ne-audio/9001.flac'
+    local1 = '/mnt/mmc/Music/a.flac'
+    local2 = '/mnt/mmc/Music/b.flac'
+    m = Q.QSaveMachine(mem=2)
+    r0 = Q.mk_song(m, cache, present=True)
+    r1 = Q.mk_song(m, local1)
+    r2 = Q.mk_song(m, local2)
+    Q.set_queue(m, [r0, r1, r2], pos=0, elapsed=10)
+    m.call(PSYMS['qsave_mark_dirty'])
+    m.call(PSYMS['qsave_flush'], count=80000000)
+    snap = Q.QM.decode_snapshot(m.fs[Q.QFILE])
+    expect(snap['tracks'] == [(local1, 0, 0), (local2, 0, 0)] and snap['pos'] == 0,
+           f'a NetEase cache path is filtered out of the queue snapshot ({snap})')
+    cp = Q.QM.decode_pos(m.fs[Q.PFILE])
+    expect(cp['pos'] == 0 and cp['elapsed'] == 0,
+           f'playing a filtered cache path remaps to the next local row with elapsed 0 ({cp})')
+    Q.set_queue(m, [r0], pos=0, elapsed=10)
+    m.call(PSYMS['qsave_mark_dirty'])
+    m.call(PSYMS['qsave_flush'], count=80000000)
+    expect(Q.QFILE not in m.fs and Q.PFILE not in m.fs,
+           'a NetEase-cache-only queue clears the saved local queue files')
+
+    b = Q.QSaveMachine(mem=2)
+    blob, checksum = Q.QM.encode_snapshot([(cache, 0, 0), (local1, 0, 0)], pos=1, elapsed=12, play_type=0xF001)
+    b.fs[Q.QFILE] = blob
+    b.fs[Q.PFILE] = Q.QM.encode_pos(checksum, 1, 12)
+    b.class_lists[0xF001] = [Q.mk_song(b, cache, present=True), Q.mk_song(b, local1)]
+    out = b.new_deque([])
+    pos = b.call(PSYMS['qsave_restore'], a0=out, count=80000000)
+    expect(pos == 0 and Q.queue_tracks(b, out) == [(local1, 0, 0)],
+           f'boot restore skips a NetEase cache path from an old snapshot ({pos}, {Q.queue_tracks(b, out)})')
+
 SECTIONS = [registry_tests, qr_tests, parse_tests, cookie_tests, format_tests, http_tests, api_tests, lookup_tests, readonly_contract_tests, artist_tests,
             login_tests, login_ui_tests, likes_api_tests, likes_state_tests, favorites_queue_tests, cover_tests, queue_tests, refresh_tests, lifecycle_tests,
             playlist_ui_asset_tests, menu_integration_tests, isolation_tests, review_fix_tests, lyric_tests, paging_tests, search_tests, cache_tests,

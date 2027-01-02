@@ -17,7 +17,7 @@ def sibling(name):
 
 
 PCP, BKM = sibling('podcasts'), sibling('bkmodel')
-import mod_icons, pod_i18n   # noqa: E402
+import mod_icons, pod_i18n, ext_pages   # noqa: E402
 from pod_roles import SECTION_PX   # noqa: E402
 
 BR = BKM.ROOT_DIR
@@ -120,8 +120,10 @@ def asset_tests(ctx):
     """The Extras / Home menu item, icon and translations."""
     expect, P = ctx.expect, pod_pages
     item = next(i for i, r in enumerate(P.ITEMS) if r.label == 'Audiobooks')
-    expect(item == 24 == len(P.ITEMS) - 2 and P.ITEMS[item].action == P.ACT_BOOKS == 144 and P.ID_CHARS[item] == 'p' and item not in P.DEFAULT_MENU and P.BOOKS in P.PAGES and P.BOOKS.kind == 'books'
-           and P.MENU_FILE_MAX == 29 and P.ITEMS[-1].label == 'NetEase Cloud Music', 'Audiobooks is item 24 (saved as "p"), hidden from the menu by default; NetEase Cloud Music follows as item 25; its page is one of the pages')
+    ext_count = len(ext_pages.ITEMS)
+    expect(item == 24 == len(P.ITEMS) - 1 - ext_count and P.ITEMS[item].action == P.ACT_BOOKS == 144 and P.ID_CHARS[item] == 'p' and item not in P.DEFAULT_MENU and P.BOOKS in P.PAGES and P.BOOKS.kind == 'books'
+           and P.MENU_FILE_MAX == len(P.ITEMS) + 3 and tuple(r.label for r in P.ITEMS[-ext_count:]) == tuple(r.label for r in ext_pages.ITEMS),
+           'Audiobooks is item 24 (saved as "p"), hidden from the menu by default; the extension items follow it; its page is one of the pages')
     expect(P.EXTRAS_GROUPS[1][1][-4:] == ('Podcasts', 'Audiobooks', 'Radio', 'Search') and P.EXTRAS_GROUP_OF[item] == 1 and P.parse_menu_full(b'123456p\n') == ([1, 2, 3, 4, 5, 6, 24], []) and P.format_menu([1, 2, 24]) == '12p\n',
            'Extras lists it in the Library group after Podcasts; the saved list carries it as p')
     full = ''.join(P.ID_CHARS[i] for i in range(len(P.ITEMS)))

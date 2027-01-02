@@ -1,21 +1,6 @@
 """Temporary allow-list of shared files that still contain fork NetEase references (emptied by Task 6)."""
 
 ALLOWED = {
-    # Task 2 moves inline tool/test registries and expectations into extension manifests and fork tests.
-    'test/demo_diff.py': 'Task 2: extension hook manifest',
-    'test/pod/bkpage.py': 'Task 2: manifest-derived menu expectations',
-    'test/pod/harness.py': 'Task 2: extension hook manifest',
-    'test/pod/home.py': 'Task 2: move NetEase-specific expectation to fork test',
-    'test/pod/i18n.py': 'Task 2: extension i18n specs and fork test',
-    'test/pod/menu.py': 'Task 2: manifest-derived menu expectations',
-    'test/pod/playmore.py': 'Task 2: extension stubs and fork test',
-    'test/pod/rows.py': 'Task 2: extension hook manifest',
-    'tools/mod_icons.py': 'Task 2: extension asset manifest',
-    'tools/pod.py': 'Task 2: extension pod manifest',
-    'tools/pod_i18n.py': 'Task 2: extension i18n manifest',
-    'tools/pod_pages.py': 'Task 2: extension page manifest',
-    'tools/pod_pins.py': 'Task 2: restore upstream pins, extension hook manifest',
-    'tools/preview/manual_shots_system.py': 'Task 2: extension preview manifest',
     # Task 4 routes shared source/navigation seams through the neutral extension API.
     'patch/entries.h': 'Task 4: extension API',
     'patch/home.c': 'Task 4: extension API boot seam',

@@ -472,6 +472,7 @@ SONGS_PINS = (   # (address, stock word, what it proves): prologues are `lui $gp
     (0x53b488, 0x3c1c004d, 'Now Playing mode button picture prologue'), (0x53b48c, 0x279cd0c8, 'mode button picture prologue'), (0x53b490, 0x0399e021, 'mode button picture prologue'),
     (0x53b4a8, 0x24a56578, 'mode button picture: a1 = "btn_playmode"'), (0x53b4cc, 0x0320f809, 'mode button picture: jalr mclGetPlayMode'),
     (0x53d27c, 0x0411f882, 'mode button click handler 0x53d1fc: bal 0x53b488 (after mclSetPlayMode and write_int_config)'), (0x53d280, 0x02202025, 'mode button click handler: a0 = the handler\'s own a0 (move a0, s1)'),
+    (0x4e4c00, 0x3c1c0052, 'start_playqueue prologue'), (0x4e4c04, 0x279c3950, 'start_playqueue prologue'), (0x4e4c08, 0x0399e021, 'start_playqueue prologue'),
     (0x5d601c, 0x3c1c0043, 'mclGetPlayType prologue'), (0x5d6020, 0x279c2534, 'mclGetPlayType prologue'), (0x5d6024, 0x0399e021, 'mclGetPlayType prologue'),
     (0x5d6034, 0x3c1c0043, 'mclGetPlayPos prologue'), (0x5d6038, 0x279c251c, 'mclGetPlayPos prologue'), (0x5d603c, 0x0399e021, 'mclGetPlayPos prologue'),
     (0x526844, 0x8e220048, 'album row builder: a track whose CUE start (+0x48) ...'), (0x526848, 0x1c400004, '... is > 0 shows its file name (bgtz)'),
@@ -1888,7 +1889,3 @@ CONFIRMINFO_PINS = (   # (address, stock word, what it proves)
     (0x4d1d30, 0x8f99b690, 'page-init dispatcher: lw t9, GOT dialog_confirminfo_dialog_init'),
     (0x4d1d38, 0x0320f809, 'page-init dispatcher: jalr dialog_confirminfo_dialog_init(window, ctx)'),
 )
-
-# NetEase Cloud Music Hook 51 (patch/neplay.c ne_start_playqueue): stock start_playqueue (0x4e4c00) is replaced at its PIC prologue;
-# the trampoline resumes at +12 (0x4e4c0c). The prologue is also pinned by QUEUE_PINS.
-START_PLAYQUEUE, START_PLAYQUEUE_PROLOGUE = 0x4e4c00, (0x3c1c0052, 0x279c3950, 0x0399e021)

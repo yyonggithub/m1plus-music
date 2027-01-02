@@ -3,7 +3,7 @@
 **Sources:** `patch/streamtap.h` (shared control/done records and path helpers), `patch/streamtap_player.c`
 (hciplayer read-only tap), `patch/nestream.c` / `nestream.h` (demo-side control and lifecycle),
 `patch/neaudio.c` / `neaudio.h` (`ne_cache_adopt_stream`), `patch/neplay.c` (`stream_sync`, While Playing watch/adoption),
-`tools/mod_player.py` (`STREAM_READ`, `STREAM_READ_CALLS`, `PINS`, `LIBC`, manifest); tests
+`tools/ext_player.py` (`STREAM_READ`, `CALL_EDITS`, `PINS`, `LIBC`, manifest, merged by `tools/mod_player.py`); tests
 `test/pod/streamtap.py` and `test/pod/netease.py`.
 
 The NetEase **While Playing** mode does not start a second full-file download. Instead, hciplayer's
@@ -34,10 +34,10 @@ demo timer adopts the completed file into the offline audio cache. The user-faci
 
 `patch/streamtap_player.c` wraps stock `stream_read_internal` (`0x4a6014`, signature
 `int (void *s, char *buf, int len)`) and calls stock first, always returning stock's value and buffer
-unchanged. `tools/mod_player.py` rewrites the six `jal 0x4a6014` sites (`STREAM_READ_CALLS`) to
-`streamtap_read`, pins the wrapper fields in `PINS` (`type +0x18`, 64-bit `pos` at `+0x30/+0x34`,
-`eof +0x48`, `url +0x5c`), adds the required libc imports to `LIBC`, links `streamtap_read`, and records
-`stream_read_calls` plus `streamtap_*` symbols in the manifest. The wrapper accepts stream types `2`
+unchanged. `tools/ext_player.py` (loaded by `tools/mod_player.py`) rewrites the six `jal 0x4a6014` sites
+(`CALL_EDITS`) to `streamtap_read`, pins the wrapper fields in `PINS` (`type +0x18`, 64-bit `pos` at
+`+0x30/+0x34`, `eof +0x48`, `url +0x5c`), adds the required libc imports to `LIBC`, keeps `streamtap_read`,
+and records `stream_read_calls` plus `streamtap_*` symbols in the manifest. The wrapper accepts stream types `2`
 (native HTTP) and `8` (lavf/FFmpeg HTTPS) only. Its state lives in `.data` (no `.bss`), and a static
 mutex serializes tap work.
 

@@ -1,0 +1,57 @@
+"""Tests of the fork-owned extension manifests and the loader seams of the upstream tools."""
+import os, subprocess, sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TOOLS = os.path.join(ROOT, 'tools')
+if TOOLS not in sys.path: sys.path.insert(0, TOOLS)
+
+
+def tests():
+    def expect(name, cond):
+        if not cond: raise AssertionError(name)
+
+    import ext_pages, ext_pod, ext_i18n, pod_pages, pod_i18n
+
+    saved = dict(ext_pages.ACTIONS)
+    try:
+        ext_pages.ACTIONS['ACT_TEST_DUP'] = next(iter(saved.values()))
+        try:
+            ext_pages.check(); rejected = False
+        except Exception:
+            rejected = True
+    finally:
+        ext_pages.ACTIONS.clear(); ext_pages.ACTIONS.update(saved)
+    expect('ext_pages.check rejects a duplicate action id', rejected)
+
+    saved = dict(ext_pages.ACTIONS)
+    try:
+        ext_pages.ACTIONS['ACT_TEST_UPSTREAM'] = pod_pages.ACT_HOME
+        try:
+            ext_pages.check(); rejected = False
+        except Exception:
+            rejected = True
+    finally:
+        ext_pages.ACTIONS.clear(); ext_pages.ACTIONS.update(saved)
+    expect('ext_pages.check rejects an upstream action id collision', rejected)
+
+    expect('ext_pod registers hook 51 for ne_start_playqueue',
+           any(h['target'] == 'ne_start_playqueue' and h['addr'] == 0x4e4c00 for h in ext_pod.HOOKS))
+    expect('ext_pod lists all NetEase sources',
+           {'nequal.c', 'necode.c', 'neparse.c', 'nelist.c', 'neapi.c', 'nelogin.c', 'necover.c', 'neaudio.c',
+            'netag.c', 'neexport.c', 'nedl.c', 'nestream.c', 'neplay.c', 'nelyric.c', 'lvne.c', 'lvnelogin.c', 'lvneset.c'}
+           <= set(ext_pod.SOURCES))
+
+    upstream = subprocess.check_output(['git', '-C', ROOT, 'show', '1.15.0:tools/pod_pins.py'])
+    expect('tools/pod_pins.py byte-equals upstream 1.15.0',
+           open(os.path.join(TOOLS, 'pod_pins.py'), 'rb').read() == upstream)
+
+    expect('pod_pages merges extension menu items',
+           all(any(r.label == e.label and r.action == e.action and r.arg == e.arg for r in pod_pages.ITEMS) for e in ext_pages.ITEMS)
+           and any(r.label == 'NetEase Cloud Music' and r.action == pod_pages.ACT_NEMUSIC for r in pod_pages.ITEMS))
+    expect('ext_pages.check accepts its own actions and upstream action ids are preserved',
+           getattr(pod_pages, 'ACT_NEMUSIC', None) in ext_pages.ACTIONS.values())
+
+    migrated = dict(ext_i18n.specs(pod_i18n._t))
+    expect('pod_i18n.TEXT keeps every migrated extension key',
+           migrated and all(k in pod_i18n.TEXT and pod_i18n.TEXT[k] == v for k, v in migrated.items()))
+    expect('upstream NetEase online-art translation stays in pod_i18n', 'NetEase' in pod_i18n.TEXT)

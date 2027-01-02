@@ -1,11 +1,11 @@
 # The code payload: segment, trampolines, hooks, the entry
 
-**Sources:** `tools/pod.py` (`SOURCES`, `FUNCTIONS`, `DATA`, `LIBC`, the hook pins), `tools/pod_pins.py`, `patch/link.ld`,
-`patch/m1plus.c`.
+**Sources:** `tools/pod.py` (`SOURCES`, `FUNCTIONS`, `DATA`, `LIBC`, the hook pins), `tools/ext_pod.py` (the fork extension
+manifest merged through those seams), `tools/pod_pins.py`, `patch/link.ld`, `patch/m1plus.c`.
 M1+ Music adds pages through a MIPS payload appended to `/release/bin/demo`. The M1 Plus uses an X2000, Linux 5.10,
 Buildroot glibc and AWTK; `demo` has a spare `PT_NULL` program header. All stock addresses and patch words are specific
-to the pinned V2.3 binary: the pinned words live in `tools/pod.py` / `tools/pod_pins.py`, the addresses in
-[addresses](addresses.md).
+to the pinned V2.3 binary: the pinned words live in `tools/pod.py`, `tools/ext_pod.py` / `tools/pod_pins.py`, the
+addresses in [addresses](addresses.md).
 
 ## The segment
 
@@ -17,7 +17,8 @@ file-backed RWX `PT_LOAD` at va `0xb00000`. The mapping is checked not to overla
 - Anything large (frames and textures, job arrays, album copies) is heap, allocated when the page opens and freed on
   close.
 - Compilation is non-PIC MIPS32r2 with `-Werror`, linked by `patch/link.ld` with `--gc-sections`. `SOURCES` in
-  `tools/pod.py` is the source order.
+  `tools/pod.py` (appending `ext_pod.SOURCES`) is the source order; extension hooks, linker keeps and stock tables
+  merge through `tools/ext_pod.py`.
 
 ## $gp and the trampolines
 
@@ -28,8 +29,10 @@ trampoline restores `$gp` and resumes the stock function past them. A call-site 
 ## Calling stock code and libc
 
 - **Stock functions** are absolute-address macros in the generated `stock.h`; the callee sets up its own `$gp`.
-  `FUNCTIONS` in `tools/pod.py` lists every one and checks each against `.dynsym`; `DATA` pins the exported data.
-- **libc only through slots `demo` already imports** (`LIBC` in `tools/pod.py`). No import is ever added.
+  `FUNCTIONS` in `tools/pod.py` (merged with `ext_pod.FUNCTIONS`) lists every one and checks each against `.dynsym`;
+  `DATA` pins the exported data.
+- **libc only through slots `demo` already imports** (`LIBC` in `tools/pod.py`, merged with `ext_pod.LIBC`). No import
+  is ever added.
 - **Never `widget_get_text_utf8`.** It ignores its size for a wide text, so any text longer than the buffer overruns
   it. It is not in `FUNCTIONS`, so a call does not compile. Read text with `m1_text_utf8` (`patch/common.c`).
 - **Stock list queries are page state.** `loadLocalClassList` / `loadAlbumList` replace `*pdeq_showlist` (and may set
@@ -46,8 +49,8 @@ trampoline restores `$gp` and resumes the stock function past them. A call-site 
 One table owns the inventory; each site's address and words are in [addresses](addresses.md). "Boot" marks a hook that
 stock reaches at boot (`tools/reach.py`): those do only bounded work (no thread, timer, loop over files or network
 unless the row says so) and run stock's code on the kill switch or any failure. Every hook is pinned (`pod.py` asserts
-the words, checks that no row edit touches a hook site and pins the input `demo` by SHA-256), and every fallback is
-stock's own behaviour.
+the words, checks that no row edit touches a hook site and pins the input `demo` by SHA-256; extension hooks in
+`ext_pod.HOOKS` are checked and installed by the same seam), and every fallback is stock's own behaviour.
 
 | # | Stock site | Payload function | Owner | Fallback and boot |
 |---|---|---|---|---|
@@ -119,7 +122,7 @@ Sites without a number:
 | All Playback Settings Equalizer row (asm stub `pod_eq_site`) | [peq](peq.md) | stock page |
 | `mclGetPlayMode` display sites (`sh_display_mode`) | [shuffle](shuffle.md) | stock mode |
 | `scroll_view` before-children slot, a data word (empty in stock) | [gestures](gestures.md) | empty slot |
-| hciplayer (second binary, own payload through its spare `PT_NULL`, `tools/mod_player.py`): a data word and branch words, no prologue hook | [peq](peq.md), [stereo](stereo.md) | filter passes audio through (also with `/mnt/mmc/m1plus-off`) |
+| hciplayer (second binary, own payload through its spare `PT_NULL`, `tools/mod_player.py` with `tools/ext_player.py`): a data word and branch words, no prologue hook | [peq](peq.md), [stereo](stereo.md), [streamtap](streamtap.md) | filter passes audio through (also with `/mnt/mmc/m1plus-off`) |
 
 Rules:
 

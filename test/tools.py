@@ -460,6 +460,7 @@ def main():
     workflow_tests()
     fast_uc_tests()
     import ext_boundary; ext_boundary.tests()
+    import ext_manifest_tests; ext_manifest_tests.tests()
     print(f'{ok} passed, {fail} failed')
     sys.exit(1 if fail else 0)
 

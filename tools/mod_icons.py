@@ -40,6 +40,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import paths
 from modlib import clone_workdir, write_keep_mode, sha256, load_pins as _load_pins, stock_img_dir, write_pins
 import status_art
+import ext_assets
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ASSET = os.path.join(ROOT, 'assets', 'icons', 'tabler')
@@ -160,9 +161,9 @@ CARD_GLYPHS.update({'New Preset': 'plus', 'Add Band': 'plus'})   # the Equalizer
 CARD_GLYPHS['Language'] = 'languages'   # Settings > General > Language
 CARD_GLYPHS['Storage'] = '+sd-card'   # Settings > General > Storage
 CARD_GLYPHS.update({'USB Mode': 'usb', 'SyncLink': 'link', 'Software Update': 'circle-arrow-up'})   # the direct rows for stock's pages, and Settings > General's Software Update
-CARD_GLYPHS.update({'NetEase Cache': 'hard-drive', 'Audio Quality': 'sliders-vertical'})   # NetEase Settings' Cache and Audio Quality rows (patch/neaudio.c, patch/nequal.c)
 CARD_GLYPHS.update({'Date & Time': 'calendar-clock', 'Set Automatically': 'refresh-cw', 'Time Zone': 'globe', 'Date': 'calendar', 'Time': 'clock', '24-Hour Time': 'sun-moon',   # Settings > General > Date & Time (docs/modules/datetime.md)
                     'Year': 'calendar', 'Month': 'calendar', 'Day': 'calendar', 'Hour': 'clock', 'Minute': 'clock', 'Set Date': '+check', 'Set Time': '+check'})
+CARD_GLYPHS.update(ext_assets.CARD_GLYPHS)
 
 def card_name(g):
     """The image of a card row's glyph: pod_ci_<glyph>."""
@@ -275,7 +276,7 @@ POD_ROWS = {'Now Playing': ('pod_ic_nowplaying', 'audio-lines'), 'Cover Flow': (
             'Recently Played': ('pod_ic_recent', 'history'), 'Most Played': ('pod_ic_most', 'flame'),
             'Composers': ('pod_ic_composers', 'feather'), 'Hi-Res': ('pod_ic_hires', '+badge-hr'),
             'Update Library': ('pod_ic_update', 'refresh-cw'), 'Tidal': ('pod_ic_tidal', 'T:brand-tidal'),
-            'NetEase Cloud Music': ('pod_ic_netease', 'music'), 'CD Ripper': ('pod_ic_cdripper', 'disc'), 'Pod': ('pod_ic_ipod', '+ipod'), 'Podcasts': ('pod_ic_podcasts', 'podcast'), 'Search': ('pod_ic_search', 'search'), 'Audiobooks': ('pod_ic_audiobooks', 'book-headphones'), 'Radio': ('pod_ic_radio', 'radio'),
+            'CD Ripper': ('pod_ic_cdripper', 'disc'), 'Pod': ('pod_ic_ipod', '+ipod'), 'Podcasts': ('pod_ic_podcasts', 'podcast'), 'Search': ('pod_ic_search', 'search'), 'Audiobooks': ('pod_ic_audiobooks', 'book-headphones'), 'Radio': ('pod_ic_radio', 'radio'),
             'Cassette Mode': ('pod_ic_tape', '+cassette-tape'), 'Vinyl Mode': ('pod_ic_vinyl', '+turntable'), 'VU Meter Mode': ('pod_ic_vu', 'gauge'), 'Cover & Lyrics': ('pod_ic_art', '+cover-lyrics'), 'Sleep Timer': ('pod_ic_sleep', 'moon'), 'Display Mode': ('pod_ic_mode', 'smartphone'), 'Lyrics': ('pod_ic_lyrics', 'mic-vocal'),   # Now Playing's More sheet rows (tools/mod_lists.py)
             # the Control Center page (pod_pages.PULLDOWN_TILES): each tile's own glyph (PULLDOWN below); Output's tile shows the text PO / LO, so its row has stock's Output glyph (sset_outputway)
             'Wi-Fi': ('pod_ic_wifi', 'wifi'), 'Bluetooth': ('pod_ic_bt', 'bluetooth'), 'Button Lock': ('pod_ic_lock', 'lock'), 'Gain': ('pod_ic_gain', '+gain-high'),
@@ -283,6 +284,7 @@ POD_ROWS = {'Now Playing': ('pod_ic_nowplaying', 'audio-lines'), 'Cover Flow': (
             # the Control Center's own tiles (docs/modules/pulldown.md "Tiles of ours"): Sleep Timer is the More sheet's row above; Equalizer and Settings have glyphs the other tiles do not (Playback is sliders-horizontal, System the gear)
             'Equalizer': ('pod_ic_eq', 'sliders-vertical'), 'Control Center Settings': ('pod_ic_ccsettings', 'layout-grid'), 'Power Off': ('pod_ic_poweroff', 'power'),
             'AirPlay': ('pod_ic_airplay', 'airplay'), 'DLNA': ('pod_ic_dlna', '+dlna:filled'), 'Transfer': ('pod_ic_transfer', 'folder-sync'), 'Screenshot': ('pod_ic_shot', 'camera'), 'Dark Mode': ('pod_ic_appearance', '+dark-mode:filled')}
+POD_ROWS.update(ext_assets.POD_ROWS)
 # a row label that has another glyph on one page: (page, label) -> the POD_ROWS key (the Control Center's Settings tile is not the Pod menu's Settings row, which shares Playback's glyph)
 # the pull-down tiles of ours (tools/mod_pulldown.py adds their widgets to the dialog, patch/pulldown.c shows them): the same ring as the stock tiles, in the off look (an action, no on state)
 PD_OWN = {'drop_sleep': 'moon', 'drop_settings': 'layout-grid', 'drop_equalizer': 'sliders-vertical', 'drop_power': 'power', 'drop_airplay': 'airplay', 'drop_dlna': '+dlna:filled', 'drop_transfer': 'folder-sync', 'drop_shot': 'camera', 'drop_dark': '+dark-mode:filled'}
@@ -1508,11 +1510,9 @@ NB_FADE = ('nb_fade', 320, 20)
 # capsule as the navbar's pieces are: image -> (glyph, ink, capsule columns); _down has the round highlight, _off the glyph at 35 % (nothing marked).
 SELBAR_SLOT, SELBAR_GLYPH, SELBAR_RED, SELBAR_DIM, SELBAR_PLUS = 60, 22, (0xFF, 0x6B, 0x6B), 0.35, 16
 SELALL_GLASS = (72, 42, 21)
-NEBAR_SLOT = 3 * SELBAR_SLOT   # NetEase select bar: Download, Play Next, Play After
 SELBAR_PIECES = {'sg_bar_add': ('list-plus', WHITE, (0, 2 * SELBAR_SLOT)), 'sg_bar_del': ('trash', SELBAR_RED, (-SELBAR_SLOT, SELBAR_SLOT)), 'sg_bar_one': ('trash', SELBAR_RED, (0, SELBAR_SLOT)), 'sg_bar_move': ('folder-input', WHITE, (0, 2 * SELBAR_SLOT)),
-                 'sg_bar_edel': ('trash', SELBAR_RED, (0, 2 * SELBAR_SLOT)), 'sg_bar_eplus': ('plus', WHITE, (-SELBAR_SLOT, SELBAR_SLOT), SELBAR_PLUS),
-                 'sg_bar_dl': ('download', WHITE, (0, NEBAR_SLOT)), 'sg_bar_next': ('list-start', WHITE, (-SELBAR_SLOT, NEBAR_SLOT - SELBAR_SLOT)),
-                 'sg_bar_after': ('list-end', WHITE, (-2 * SELBAR_SLOT, NEBAR_SLOT - 2 * SELBAR_SLOT))}   # a playlist's Edit: Delete (left slot) | + (right slot, a 16 px plus: fit-to-box makes it look bigger than the trash); NetEase select bar: Download, Play Next, Play After
+                 'sg_bar_edel': ('trash', SELBAR_RED, (0, 2 * SELBAR_SLOT)), 'sg_bar_eplus': ('plus', WHITE, (-SELBAR_SLOT, SELBAR_SLOT), SELBAR_PLUS)}   # a playlist's Edit: Delete (left slot) | + (right slot, a 16 px plus: fit-to-box makes it look bigger than the trash)
+SELBAR_PIECES.update(ext_assets.selbar_pieces(sys.modules[__name__]))
 SELBAR_NAMES = sorted(['sg_selall_glass', 'sg_selall_glass_down'] + [n + s for n in SELBAR_PIECES for s in ('', '_down', '_off')])
 ALBUM += SELBAR_NAMES
 

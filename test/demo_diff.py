@@ -17,6 +17,7 @@ sys.path.append(os.path.join(ROOT, 'tools'))
 import autotime, coex, plorder, plrows, savepower, themeoff, timezones
 import mod_lockscreen as ml
 import pod   # the Shuffle hooks and display sites (tools/pod.py SETMODE, LOADPL, MODE_SITES)
+import ext_pod
 HOOK = (0x535780, 8)
 HOME_INIT = (0x5368d4, 8)   # home_page_init: the boot guard's hook (docs/architecture.md)
 PLAYING = (0x53ede4, 8)     # playing_page_init: the Now Playing hook (patch/nowplaying.c)
@@ -28,7 +29,6 @@ CONFIRMINFO = (pod.CONFIRMINFO_INIT, 8)  # dialog_confirminfo_dialog_init: the L
 PULLDOWN = (0x476514, 8)    # dialog_dropdown_dialog_init: the pull-down tile hook (patch/pulldown.c)
 BACKTOPLAYER = (0x4cd82c, 8)   # on_backtoplayer_onclick: Radio Now Playing from stock pages (patch/radionp.c rn_backtoplayer)
 START_PLAYER = (0x5d791c, 8)   # mclStartPlayer: the hand-over hook (patch/radio.c rd_start_player, docs/modules/radio.md)
-START_PLAYQUEUE = (pod.START_PLAYQUEUE, 8)   # start_playqueue: Hook 51 (patch/neplay.c ne_start_playqueue, docs/modules/netease.md)
 SAVE_STOP = (0x4e2b70, 8)   # save_stop_player: the output-change hooks (patch/radio.c rd_save_stop / rd_save_start, docs/modules/radio.md "Output changes")
 SAVE_START = (0x4e2c54, 8)
 ID3_SITE = (0x4e07b8, 4)    # get_id3info: the jalr strcpy of the parsed path, now jal pc_id3_path (patch/pcmodel.c, docs/modules/podcasts.md)
@@ -114,7 +114,8 @@ def main():
     allow(va_to_off(s, CONFIRMINFO[0]), CONFIRMINFO[1], 'confirm dialog init hook')
     allow(va_to_off(s, PULLDOWN[0]), PULLDOWN[1], 'pull-down init hook')
     allow(va_to_off(s, START_PLAYER[0]), START_PLAYER[1], 'start player hook')
-    allow(va_to_off(s, START_PLAYQUEUE[0]), START_PLAYQUEUE[1], 'start playqueue hook')
+    for h in ext_pod.HOOKS:
+        allow(va_to_off(s, h['addr']), 8, h['key'] + ' hook')
     allow(va_to_off(s, SAVE_STOP[0]), SAVE_STOP[1], 'save stop hook')
     allow(va_to_off(s, SAVE_START[0]), SAVE_START[1], 'save start hook')
     allow(va_to_off(s, BACKTOPLAYER[0]), BACKTOPLAYER[1], 'back to player hook')

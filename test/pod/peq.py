@@ -6,6 +6,7 @@ from harness import *   # noqa: F401,F403  (test/patch.py initialises the harnes
 from unicorn import UC_HOOK_CODE
 from unicorn.mips_const import UC_MIPS_REG_F12, UC_MIPS_REG_F14, UC_MIPS_REG_CP0_STATUS
 import mod_player
+import ext_player
 
 PODCASTS = sibling('podcasts')
 STATE, STATE_TMP, KILL, EQ_DIR = '/mnt/data/m1plus/playback-eq', '/mnt/data/m1plus/playback-eq.tmp', '/mnt/mmc/m1plus-off', '/mnt/mmc/EQ'
@@ -305,7 +306,7 @@ def player_tests(ctx):
     diff = [i for i in range(0, len(stock), 4) if stock[i:i + 4] != built[i:i + 4]]
     want = {pod.fileoff(stock, a) for a in [mod_player.EQ_OPEN_SLOT, mod_player.SETEQ_CALL] + [a for a, _, _ in mod_player.RATE_GATES]
             + [a for a, _, _ in mod_player.MQA_PROBE_RET] + [a for a, _, _ in mod_player.ICY_CALLS]
-            + [a for a, _, _ in mod_player.STREAM_READ_CALLS]
+            + [a for a, _, _ in ext_player.CALL_EDITS]
             + [a for a, _, _ in mod_player.AO_SLOTS] + [a for a, _, _ in mod_player.UNINIT_CALLS]}
     phdr = segs[-1][0]
     expect(set(diff) - set(range(phdr, phdr + 32)) == want, f'only the open slot, the two gates, the two MQA probe returns, the mcl-seteq flag call, the two ICY tap calls, the six stream tap calls, the ao_alsa slots, the end-of-track cleanup call and the program header change in the stock bytes ({[hex(i) for i in diff][:8]})')
