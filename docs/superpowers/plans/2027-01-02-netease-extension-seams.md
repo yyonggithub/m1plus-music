@@ -169,7 +169,7 @@ For non-extension inputs every query returns the neutral default (mostly 0/-2/-1
 ### Task 5: Shared playback UI and queue seam
 
 **Files:**
-- Modify: `patch/lvplay.c`, `patch/lvqueue.c`, `patch/lvlyr.c`, `patch/lvgl/lvlyr.c`, `patch/shuffle.c`
+- Modify: `patch/lvplay.c`, `patch/lvqueue.c`, `patch/shuffle.c`
 - Create: `patch/nequeue.c`, `patch/nequeue.h` (move NetEase queue helpers from `shuffle.c`; add `nequeue.c` to `ext_pod.SOURCES`)
 - Modify: `patch/neplay.c`/`patch/neplay.h`/`patch/neexport.c` callers of queue helpers/refresh; rename `queuepage_netease_jump_complete` to neutral `queuepage_refresh` in `lvqueue.c` and callers/tests
 - Modify shared declarations `patch/home.h` (remove NetEase queue helper declarations; declare in `nequeue.h`/`neplay.h`)
@@ -180,7 +180,6 @@ For non-extension inputs every query returns the neutral default (mostly 0/-2/-1
 - `shuffle.c` keeps/exposes only neutral queue primitives needed by the adapter: existing `pod_queue_lock()`/`pod_queue_unlock()`, plus `void pod_queue_fix_after_replace(unsigned idx, int pos);` and `void pod_queue_fix_after_remove(unsigned idx, unsigned old_size, int pos);` (update Shuffle order/preload invariants under lock). All NetEase-specific search/replace/remove/id-at logic moves to `nequeue.c`; declarations in `nequeue.h` keep existing names `pod_queue_replace_path`, `pod_queue_replace_netease`, `pod_queue_replace_cache_path`, `pod_queue_remove_netease`, `pod_queue_id_at` (fork-owned API, called only by fork files/tests).
 - `lvqueue.c`: neutral `void queuepage_refresh(void);` declared in `lvhome.h` or `lvqueue` header; `lvk` likes tracking uses `ext_rec_likes_needed(rec)`, `ext_likes_sync()`, `ext_likes_gen()`, `ext_rec_fav`, `ext_rec_fav_toggle`, `ext_rec_remote`, `ext_rec_thumb`, `ext_rec_lookup_available`, `ext_path_owned`; no `ne_*` symbols.
 - `lvplay.c`: generic cover cache fields renamed `ext_path[128]`, `ext_gen`, `ext_ver`, `ext_ready`; uses `ext_rec_remote`/`ext_rec_fav`/`ext_path_fav`/`ext_rec_fav_gen`/`ext_rec_likes_sync`/`ext_rec_fav_toggle`/`ext_cover_gen`/`ext_rec_cover_ver`/`ext_rec_now_cover`/`ext_lyric_state`/`ext_lyric_retry`/`ext_rec_lookup_available`; no NetEase names/headers.
-- Shared `lvlyr` calls `ext_lyric_*` and `EXT_LYRIC_*`; no `nelyric.h` include.
 
 - [ ] **Step 1: Write failing tests.** Add assertions in `test/pod/neplay_audit.py`/`test/pod/netease.py`:
   - `lvp_fav` on a NetEase record returns hidden/ready state via ext defaults; `lvp_star` on record/cache path triggers `ext_rec_fav_toggle` (stub) and no local fav write; `onlineart_can` false for cache path.
