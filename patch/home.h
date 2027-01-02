@@ -320,16 +320,9 @@ extern int pod_queue_insert(void *rows, int after);
 #define POD_EDIT_LIBCSTL (-3)
 extern int pod_queue_move(unsigned from, unsigned to);
 extern int pod_queue_remove(unsigned i, int save);
-/* patch/shuffle.c: extension queue helpers: replace a record's path with a fresh URL, remove one record, read an index's REC_ID. */
-extern int pod_queue_replace_path(int expected_rec_id, const char *new_path);
-/* Replace a future extension row's path and record file name (title + URL extension). */
-extern int pod_queue_replace_netease(int expected_rec_id, const char *new_path, const char *new_name);
-/* Same path replacement for any live queue row (including the playing and history rows), used when a song's audio cache completes. */
-extern int pod_queue_replace_cache_path(int expected_rec_id, const char *new_path);
-extern int pod_queue_remove_netease(int expected_rec_id);
-extern int pod_queue_id_at(int idx);
-extern int queuepage_netease_jump_complete(
-    void); /* patch/queuepage.c: re-read the open Queue page after an async extension row jump */
+/* patch/shuffle.c: neutral queue edit invariants for an adapter holding the payload lock. */
+extern void pod_queue_fix_after_replace(unsigned idx, int pos);
+extern void pod_queue_fix_after_remove(unsigned idx, unsigned old_size, int pos);
 /* UI-owned snapshot requested by save on Clear / Remove. */
 extern void pod_queue_undo_drop(void);
 extern int pod_queue_undo_ready(void);

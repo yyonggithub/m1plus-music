@@ -1,6 +1,6 @@
 # Shuffle
 
-**Sources:** `patch/shuffle.c`, `patch/lvset.c` + `patch/lvgl/lvcard.c` (the Shuffle page), `tools/pod_pins.py`
+**Sources:** `patch/shuffle.c`, `patch/nequeue.c` (extension queue adapter over the neutral edit primitives), `patch/lvset.c` + `patch/lvgl/lvcard.c` (the Shuffle page), `tools/pod_pins.py`
 (`SETMODE`, `LOADPL`, `MODE_SITES`, `SHUFFLE_PINS`).
 
 Shuffle is a payload flag, not stock's mode 2, and this module owns the queue's locking. Two hooks keep stock's
@@ -53,6 +53,8 @@ A plain mutex is enough because `mclLoadPlayList`, which runs inside it, calls o
 stock's record callbacks and reaches no hooked address. A new hook on a `deque_*` caller there must revisit this.
 
 **Stock has no play-queue lock** (its mcl mutex guards a command mailbox), so only our writers are serialized.
+`pod_queue_fix_after_replace` and `pod_queue_fix_after_remove` are the neutral primitives the extension queue adapter
+calls with the payload lock held after changing rows in place.
 
 | Stock writer of the queue | Covered? |
 |---|---|

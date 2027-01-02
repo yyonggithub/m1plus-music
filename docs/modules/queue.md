@@ -1,7 +1,8 @@
 # The Queue page
 
 **Sources:** `patch/lvqueue.c`, `patch/lvgl/lvque.c`, `patch/queuepage.c`, `patch/queueshare.h`, `patch/upnext.c`,
-the queue edits in `patch/shuffle.c`, `QP_*` in `patch/offsets.inc`.
+the queue edits in `patch/shuffle.c` (with neutral adapter primitives), the extension queue adapter `patch/nequeue.c`,
+`QP_*` in `patch/offsets.inc`.
 
 A full-screen LVGL layer over Now Playing: `lvqueue.c` is the controller, `lvque.c` the view, `queuepage.c` the
 queue, history, cover and edit helpers. Related: [saving and restoring the queue](queue-restore.md),
@@ -32,6 +33,7 @@ drawer when our Now Playing cannot open.
   pulling it down dismisses the page.
 - A tap plays the row (`start_playqueue`) and stays. A tap must end on the same row or control (`same_hit`).
 - **Poll** every `LVK_LOOK_MS`: a moved position, changed block source or replaced queue (`lvk_valid`) reloads.
+  Extension likes and covers come through `patch/ext.h`; a playback jump calls `queuepage_refresh`.
 
 ### Earlier tracks (folder playback)
 

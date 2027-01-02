@@ -10,6 +10,7 @@ void lvhome_changed(void);
 int lvhome_album(unsigned cls,
                  void *row); /* lvalbum_open's: 1 opened over Home, -2 the list is replaced, 0 not Home's */
 int lvhome_play(void *queue, int idx, int cls); /* pod_start_player's: 1 the page that plays has taken it */
+void queuepage_refresh(void); /* patch/lvqueue.c: re-read the open Queue page after a playback jump */
 
 /* patch/menu.c: the rows, and which section is first */
 void menu_home(lve_model *m);

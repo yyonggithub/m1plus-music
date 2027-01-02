@@ -1,7 +1,7 @@
 # Extension boundary
 
 **Sources:** `patch/ext.h`, `patch/ext.c`; fork-owned extension manifests in `tools/ext_*.py`; provider implementation in
-[NetEase](netease.md) (`patch/ne*.c`, `patch/lvne*.c`, `patch/lvnelogin.c`); boundary guard in `tools/ext_boundary.py`.
+[NetEase](netease.md) (`patch/ne*.c`, including the queue adapter `patch/nequeue.c`, `patch/lvne*.c`, `patch/lvnelogin.c`); boundary guard in `tools/ext_boundary.py`.
 
 Shared/upstream-owned files never include provider headers, name provider symbols or carry extension-only branches or
 strings. They include `patch/ext.h` and call the neutral `ext_*` capability they need. `patch/ext.c` is compiled in as a
@@ -32,6 +32,10 @@ The contract is grouped by shared concern rather than mirroring provider interna
 - **Boot and playback lifecycle:** `ext_boot_early` runs before the crash-guard marker logic in `home_boot`;
   `ext_boot_ready` runs only after that marker is valid. `ext_play_retime` retimes wake/foreground after a page change;
   the kill switch and stock fallbacks remain the shared boot guard's decisions.
+- **Queue edits:** shared `patch/shuffle.c` exposes the payload lock (`pod_queue_lock`/`pod_queue_unlock`) and the neutral
+  edit invariants `pod_queue_fix_after_replace`/`pod_queue_fix_after_remove`; extension-owned queue path replacement,
+  removal and record-id lookup live in `patch/nequeue.c`/`nequeue.h`, and `queuepage_refresh` is the shared post-jump
+  Queue page refresh.
 - **Navigation, destination picker and settings files:** `ext_open_row` dispatches an extension-owned menu/page action
   from the shared row handler; `ext_destination_closed` releases an extension destination picker without choosing.
   `ext_setting_file_count` and `ext_setting_file_path` append extension-owned settings files after the upstream table
@@ -45,8 +49,8 @@ statically; there is no runtime plugin discovery.
 
 Shared/upstream files own their browsing, playback, queue, history and settings behaviour and call only `ext_*`. They
 never declare provider entry points; provider headers (`patch/ne*.h`, `patch/lvne*.h`, `patch/nestream.h`,
-`patch/nedl.h`) stay in fork files. Provider entry points shared by fork callers live in the provider headers, not in
-`patch/entries.h` or `patch/home.h`.
+`patch/nedl.h`) stay in fork files. Provider entry points shared by fork callers live in the provider headers (for example `patch/neplay.h`, `patch/nequeue.h`),
+not in `patch/entries.h` or `patch/home.h`.
 
 Fork-owned files own the provider, the neutral adapter, extension tests and the manifest registries:
 
@@ -57,8 +61,7 @@ Fork-owned files own the provider, the neutral adapter, extension tests and the 
 - Upstream tools read these manifests through one narrow loader seam each; collisions fail the build.
 
 The boundary check (`uv run python -I tools/ext_boundary.py`, `--list` prints any allowed remainders) scans shared
-source, tool, test and doc files for provider headers, symbols and UI strings. Its temporary allow-list only covers
-shared playback/queue files still being moved behind the boundary. A new direct provider reference in a shared file
+source, tool, test and doc files for provider headers, symbols and UI strings. Its allow-list is empty after the shared playback and queue migration. A new direct provider reference in a shared file
 fails the check; the guard's self-tests prove synthetic violations are caught and upstream online-art mentions pass.
 
 ## Adding a capability or entry

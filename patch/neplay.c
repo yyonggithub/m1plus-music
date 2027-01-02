@@ -16,7 +16,9 @@
 #include "radio.h"
 #include "upnext.h"
 #include "neplay.h"
+#include "nequeue.h"
 #include "nelyric.h"
+#include "lvhome.h"
 
 extern int stock_start_playqueue_trampoline(int idx);
 
@@ -2451,7 +2453,7 @@ static void ne_play_step_inner(unsigned now_ms) {
     ne_unlock();
     if (do_jump) {
         stock_start_playqueue_trampoline(jump_idx);
-        queuepage_netease_jump_complete();
+        queuepage_refresh();
     } else if (timeout)
         toast_key("Try Again");
 

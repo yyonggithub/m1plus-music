@@ -961,6 +961,117 @@ def extension_seam_tests(ctx):
            'a found crash marker keeps stock fallback and runs no ready work')
 
 
+
+def playback_queue_seam_tests(ctx):
+    """Shared playback UI and queue seam: neutral extension calls, neutral queue primitives, and no provider symbols in shared files."""
+    expect = ctx.expect
+    import os, re
+    for name in ('lvplay.c', 'lvqueue.c', 'shuffle.c'):
+        text = open(os.path.join(ROOT, 'patch', name), encoding='utf-8').read()
+        hits = re.findall(r'\bne_[A-Za-z0-9_]*\b|\bne(?:audio|play|cover|lyric)\.h\b|NetEase', text)
+        expect(not hits, f'{name} has no direct NetEase names or headers ({sorted(set(hits))[:8]})')
+    for sym in ('pod_queue_fix_after_replace', 'pod_queue_fix_after_remove', 'queuepage_refresh'):
+        expect(sym in PSYMS, f'the neutral queue seam exports {sym}')
+
+    # lvp_fav routes extension records and cache paths through ext_rec_fav / ext_path_fav.
+    m = Machine()
+    rec = m.record(path='https://m7.music.126.net/seam.flac', rid=0x60000700, album='A', artist='B', title='T')
+    iso = _iso(m); calls = {'fav': 0, 'path': 0}
+    iso.add_addr(pod.FUNCTIONS['mclGetPlayType'][2], 'mclGetPlayType', lambda mm, a0, a1, a2, a3: 0)
+    iso.add('ext_rec_remote', lambda mm, a0, a1, a2, a3: 1)
+    iso.add('ext_rec_owned', lambda mm, a0, a1, a2, a3: 1)
+    iso.add('ext_rec_fav', lambda mm, a0, a1, a2, a3: (calls.__setitem__('fav', calls['fav'] + 1), -1)[1])
+    iso.add('ext_path_fav', lambda mm, a0, a1, a2, a3: (calls.__setitem__('path', calls['path'] + 1), -1)[1])
+    expect(s32(m.call(PSYMS['lvp_fav'], a0=rec, count=2_000_000)) == -1 and calls['fav'] == 1,
+           f'lvp_fav asks ext_rec_fav for an extension record ({calls})')
+    iso.add('ext_rec_owned', lambda mm, a0, a1, a2, a3: 0)
+    iso.add('ext_rec_remote', lambda mm, a0, a1, a2, a3: 1)
+    iso.add('ext_rec_fav', lambda mm, a0, a1, a2, a3: -2)
+    m.setword(rec + O['REC_PATH'], m.cstr(f'{NE_AUDIO_DIR}/4242.flac'))
+    expect(s32(m.call(PSYMS['lvp_fav'], a0=rec, count=2_000_000)) == -1 and calls['path'] == 1,
+           f'lvp_fav asks ext_path_fav for an extension cache path ({calls})')
+
+    # lvp_star asks ext_rec_fav_toggle for a record and a cache path, and never writes a local favourite.
+    L = sibling('lvgl')
+    for path in (None, f'{NE_AUDIO_DIR}/4242.flac'):
+        m = L.LVN(); m.install_libcstl(); m.album(); m.tap_at(120, L.NP_ROW); m.settle(); m.reports(1); m.tick(80); m.settle()
+        pq = m.word(pod.DATA['PLAY_QUEUE'][0]); rec = m.deques[pq][m.play_pos]
+        if path: m.setword(rec + O['REC_PATH'], m.cstr(path))
+        iso = _iso(m); toggles = []
+        iso.add('ext_rec_fav_toggle', lambda mm, a0, a1, a2, a3: (toggles.append(a0), 1)[1])
+        m.tick(60); m.settle(); m.calls = []; m.fav_rows = []; m.did.clear()
+        m.call(PSYMS['lvp_act'], a0=96 + 5, a1=0, count=2_000_000)  # LVN_FAV
+        expect(len(toggles) == 1 and not m.fav_rows
+               and not [c for c in m.calls if c[0] in ('addMyFav', 'deleteMusicFromFav', 'checkFavExist')],
+               f'lvp_star uses ext_rec_fav_toggle and writes no local favourite (path={path}, toggles={toggles})')
+        m.destroy()
+
+    # Now Playing likes sync uses the neutral extension capabilities.
+    m = L.LVN(); m.install_libcstl(); m.album(); m.tap_at(120, L.NP_ROW); m.settle(); m.reports(1); m.tick(80); m.settle()
+    pq = m.word(pod.DATA['PLAY_QUEUE'][0]); rec = m.deques[pq][m.play_pos]
+    nrid = 0x60000710
+    m.setword(rec + O['REC_ID'], nrid); m.setword(rec + O['REC_PATH'], m.cstr('https://m7.music.126.net/710.flac'))
+    iso = _iso(m); calls = {'sync': 0, 'owned': 0}
+    owned = lambda mm, a0, a1, a2, a3: int(bool(a0) and mm.word(a0 + O['REC_ID']) == nrid)
+    iso.add('ext_rec_owned', owned)
+    iso.add('ext_rec_remote', owned)
+    iso.add('ext_rec_fav', lambda mm, a0, a1, a2, a3: 0)
+    iso.add('ext_rec_fav_gen', lambda mm, a0, a1, a2, a3: 1)
+    iso.add('ext_rec_likes_sync', lambda mm, a0, a1, a2, a3: (calls.__setitem__('sync', calls['sync'] + 1), 0)[1])
+    iso.add('ext_rec_fav_toggle', lambda mm, a0, a1, a2, a3: 0)
+    iso.add('ext_cover_gen', lambda mm, a0, a1, a2, a3: 1)
+    iso.add('ext_rec_cover_ver', lambda mm, a0, a1, a2, a3: 1)
+    iso.add('ext_rec_now_cover', lambda mm, a0, a1, a2, a3: 0)
+    iso.add('ext_path_owned', lambda mm, a0, a1, a2, a3: 0)
+    m.tick(60); m.settle()
+    expect(calls['sync'] > 0, f'the Now Playing look syncs extension likes through ext_rec_likes_sync ({calls})')
+    m.destroy()
+
+    # Queue likes tracking uses ext_rec_likes_needed / ext_likes_sync and ext_rec_fav / ext_rec_thumb.
+    m = L.LVN(); m.install_libcstl(); m.album(); m.tap_at(120, L.NP_ROW); m.settle(); m.reports(1); m.tick(80); m.settle()
+    local = [m.record(album=f'Local {i}', artist='A', path=f'/mnt/mmc/l/{i}.flac', title=f'Local {i}', name=f'{i}.flac', rid=100 + i)
+             for i in range(40)]
+    qrid = 0x60000720
+    extrec = m.record(album='Ext', artist='E', path='https://m7.music.126.net/720.flac', title='Ext Row', name='720.flac', rid=qrid)
+    m.play(local + [extrec], 0)
+    iso = _iso(m); calls = {'needed': 0, 'sync': 0}
+    def needed(mm, a0, a1, a2, a3):
+        calls['needed'] += 1
+        return int(bool(a0) and mm.word(a0 + O['REC_ID']) == qrid)
+    iso.add('ext_rec_likes_needed', needed)
+    iso.add('ext_likes_sync', lambda mm, a0, a1, a2, a3: (calls.__setitem__('sync', calls['sync'] + 1), 0)[1])
+    iso.add('ext_likes_gen', lambda mm, a0, a1, a2, a3: 1)
+    iso.add('ext_rec_fav', lambda mm, a0, a1, a2, a3: 0)
+    iso.add('ext_rec_remote', lambda mm, a0, a1, a2, a3: int(bool(a0) and mm.word(a0 + O['REC_ID']) == qrid))
+    iso.add('ext_rec_thumb', lambda mm, a0, a1, a2, a3: -1)
+    iso.add('ext_path_owned', lambda mm, a0, a1, a2, a3: 0)
+    iso.add('ext_rec_lookup_available', lambda mm, a0, a1, a2, a3: int(bool(a0) and mm.word(a0 + O['REC_ID']) == qrid))
+    m.calls = []; m.did.clear()
+    m.tap_at(288, 420); m.settle(); m.tick(60)
+    expect(m.call(PSYMS['lyq_up'], count=1000) == 1 and calls['needed'] > 0 and calls['sync'] > 0,
+           f'the Queue syncs likes through ext_rec_likes_needed/ext_likes_sync ({calls})')
+    m.destroy()
+
+    # A queue row whose path ext_path_owned claims has no local write actions.
+    m = L.LVN(); m.install_libcstl(); m.album(); m.tap_at(120, L.NP_ROW); m.settle(); m.reports(1); m.tick(80); m.settle()
+    pq = m.word(pod.DATA['PLAY_QUEUE'][0]); rec = m.deques[pq][m.play_pos]
+    fpath = '/mnt/mmc/fake-ext-cache.flac'
+    m.setword(rec + O['REC_PATH'], m.cstr(fpath))
+    rec2 = m.deques[pq][m.play_pos + 1]
+    m.setword(rec2 + O['REC_ID'], 79); m.setword(rec2 + O['REC_PATH'], m.cstr(fpath))
+    iso = _iso(m)
+    iso.add('ext_path_owned', lambda mm, a0, a1, a2, a3: int(mm.read_cstr(a0) == fpath))
+    iso.add('ext_rec_remote', lambda mm, a0, a1, a2, a3: int(bool(a0) and mm.read_cstr(mm.word(a0 + O['REC_PATH'])) == fpath))
+    iso.add('ext_rec_likes_needed', lambda mm, a0, a1, a2, a3: 0)
+    iso.add('ext_rec_fav_toggle', lambda mm, a0, a1, a2, a3: 1)
+    m.tap_at(288, 420); m.settle(); m.tick(60)
+    m.point('down', 120, L.qrow(0)); m.tick(45); m.point('up', 120, L.qrow(0)); m.tick(20)
+    words = L.menu(m)
+    expect(words == ['Play Next', 'Play After', 'Remove from Queue'],
+           f'an ext_path_owned queue row offers no local write actions ({words})')
+    m.destroy()
+
 SECTIONS = [prefetch_tests, queue_replace_tests, offline_hook_tests, error_map_tests,
             lyric_state_tests, lyric_ui_tests, stream_tap_sync_tests, likes_playback_tests,
-            shared_ui_isolation_tests, queue_lookup_tests, shared_playback_ui_tests, extension_seam_tests]
+            shared_ui_isolation_tests, queue_lookup_tests, shared_playback_ui_tests, extension_seam_tests,
+            playback_queue_seam_tests]

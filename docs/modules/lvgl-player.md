@@ -38,7 +38,8 @@ Both hooks resume stock through PIC-prologue trampolines.
   change, the current cover stays until `savecover_path` names this track (`np_cover_parsed`), then the new cover
   slides in directly; after `LVP_STALE_MS` the file is taken anyway, and `LVP_NONE_MS` decides "no cover".
   `np_cover_file` handles server, `/tmp` and audiobook covers. A server track looks again when a cover was fetched
-  (`sba_cover_gen`) and swaps in place.
+  (`sba_cover_gen`, or `ext_cover_gen`/`ext_rec_cover_ver` for extension records) and swaps in place. Extension records,
+  cache paths, likes and lyrics reach `lvplay.c` only through the neutral `patch/ext.h` API ([extension](extension.md)).
 - **Sharper cover:** hook 59 ([covercache](covercache.md#playing-cover)) writes the up-to-320 px cover (`CC_PLAY_HI_TMP`)
   alongside stock's 264 px file in the same parse pass. When `cc_play_hi_file` matches the playing track, `lvp_cover`
   decodes it directly (falling back to stock's file on error), so Status Bar off, Idle Display's Album Cover and FLAC

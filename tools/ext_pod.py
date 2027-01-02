@@ -2,7 +2,7 @@
 
 SOURCES = [
     'ext.c', 'nequal.c', 'necode.c', 'neparse.c', 'nelist.c', 'neapi.c', 'nelogin.c', 'necover.c', 'neaudio.c',
-    'netag.c', 'neexport.c', 'nedl.c', 'nestream.c', 'neplay.c', 'nelyric.c',
+    'nequeue.c', 'netag.c', 'neexport.c', 'nedl.c', 'nestream.c', 'neplay.c', 'nelyric.c',
     'lvne.c', 'lvnelogin.c', 'lvneset.c',
 ]
 
@@ -23,7 +23,8 @@ KEEP = [
     'ne_dl_add', 'ne_dl_pause', 'ne_dl_resume', 'ne_dl_cancel', 'ne_dl_state', 'ne_dl_error', 'ne_dl_progress', 'ne_dl_rows', 'ne_dl_count', 'ne_dl_version', 'ne_dl_step', 'ne_dl_boot', 'ne_dl_clear',
     'ne_stream_enable', 'ne_stream_disable', 'ne_stream_gen',
     'ne_stream_budget_add', 'ne_stream_boot', 'ne_play_stream_watch_count', 'ne_play_stream_watch_id',
-    'pod_queue_replace_path', 'pod_queue_remove_netease', 'pod_queue_id_at', 'queuepage_netease_jump_complete',
+    'pod_queue_replace_path', 'pod_queue_remove_netease', 'pod_queue_id_at',
+    'pod_queue_fix_after_replace', 'pod_queue_fix_after_remove', 'queuepage_refresh',
     'ne_export_arm', 'ne_export_begin', 'ne_export_disarm', 'ne_export_active', 'ne_export_count', 'ne_export_row',
     'ne_export_fail_count', 'ne_export_warn_count', 'ne_export_cancel', 'ne_export_close', 'ne_export_err_key',
     'ne_export_component', 'ne_export_paths', 'ne_export_target', 'ne_export_retry', 'nt_write', 'nt_write_step', 'nt_type_of',

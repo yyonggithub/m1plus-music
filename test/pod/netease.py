@@ -3055,7 +3055,7 @@ def refresh_tests(ctx):
     mh2, _, recsh2 = _session([1910, 1911, 1912], now=1000)
     mh2.play(recsh2, 0); mh2.clock = 700000
     mh2.site.reqs.clear(); mh2.site.answers = [lambda req: _url_answer(_url_ids(req), host='fresh.music.126.net')]
-    mh2.watch[PSYMS['queuepage_netease_jump_complete']] = 'qp_jump_complete'
+    mh2.watch[PSYMS['queuepage_refresh']] = 'qp_jump_complete'
     expect(_s32(mh2.call(PSYMS['ne_start_playqueue'], a0=2, count=5_000_000)) == 1 and 'start_playqueue' not in mh2.names(),
            f'a stale NetEase row defers without calling stock ({mh2.names()})')
     mh2.call(PSYMS['ne_play_step'], a0=700000, count=80_000_000)
@@ -3330,6 +3330,7 @@ def favorites_queue_tests(ctx):
         iso.add('ne_rec_liked', liked_fn)
         iso.add('ne_rec_thumb', lambda mm, a0, a1, a2, a3: (calls['thumb'].append(rid_of(mm, a0)), -1)[1])
         iso.add('ne_likes_gen', lambda mm, a0, a1, a2, a3: state['gen'])
+        iso.add('ne_likes_ready', lambda mm, a0, a1, a2, a3: 1)
         iso.add('sba_rec_cover', lambda mm, a0, a1, a2, a3: (calls['sba'].append(rid_of(mm, a0)), -1)[1])
         return m, ids, state, calls
 

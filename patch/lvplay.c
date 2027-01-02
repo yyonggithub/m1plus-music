@@ -16,10 +16,7 @@
 #include "entries.h"
 #include "covercache.h"
 #include "favset.h"
-#include "neaudio.h"
-#include "necover.h"
-#include "neplay.h"
-#include "nelyric.h"
+#include "ext.h"
 #include "fnv.h"
 #include "grid.h"
 #include "libsrc.h"
@@ -104,9 +101,9 @@ static struct {
     unsigned
         sheet_track; /* track key when the "..." sheet opened, so Delete never targets a track that changed under it */
     unsigned sig, fkey; /* the cover file shown (np_cover_sig), 1 for none; np_file_key of the cover file shown */
-    char ne_path[128]; /* cached NetEase cover path while its version/token is unchanged */
-    unsigned ne_gen, ne_ver;
-    int ne_ready;
+    char ext_path[128]; /* cached extension cover path while its version/token is unchanged */
+    unsigned ext_gen, ext_ver;
+    int ext_ready;
     unsigned *fit,
         *last_fit; /* whole non-square or 320 px artwork for idle, including the outgoing track during a turn */
     int need_fit; /* uncropped or > m.art file, not yet requested by Idle Display */
@@ -210,7 +207,7 @@ static int lvp_kind(void *rec) {
     if (bk_is_path(p)) return LVN_BOOK;
     return LVN_MUSIC;
 }
-static int lvp_server(void *rec) { return rec && (ls_rec_server(rec) || ne_cache_path_ours(cc_str(rec, REC_PATH))); }
+static int lvp_server(void *rec) { return rec && (ls_rec_server(rec) || ext_rec_remote(rec)); }
 static int lvp_stream(void) { return sbs_playing_stream() || tda_playing_stream(); }
 static int lvp_speed(void) {
     int mode = *(volatile int *)PLAYSPEED_MODE;
@@ -225,11 +222,10 @@ int lvp_fav(void *rec) {
     p = cc_str(rec, REC_PATH);
     if (bk_is_path(p) || (!pc_is_path(p) && qp_stream())) return -1;
     if (pc_is_path(p)) return checkFavExist(rec) != 0;
-    if (ne_rec_ours(rec)) {
-        int liked = ne_rec_liked(rec) != 0;
-        return ne_likes_ready() ? liked : -1;
+    if (ext_rec_remote(rec)) {
+        if (ext_rec_owned(rec)) return ext_rec_fav(rec);
+        return ext_path_fav(p);
     }
-    if (ne_cache_path_ours(p)) return -1;
     src = ls_rec_source(rec);
     if (!src) return fs_has_rec(rec) != 0;
     memset(&x, 0, sizeof x);
@@ -292,7 +288,7 @@ static void lvp_colour(unsigned tone) {
 /* PLAYSONG_ID3INFO (0xa11ffc) if stock's get_id3info has parsed this exact track, else NULL. */
 static const char *lvp_id3_for(void *rec) {
     const char *id3 = (const char *)PLAYSONG_ID3INFO, *path;
-    if (!rec || lvp_server(rec) || ne_rec_ours(rec)) return (const char *)0;
+    if (!rec || lvp_server(rec) || ext_rec_owned(rec)) return (const char *)0;
     path = cc_str(rec, REC_PATH);
     if (!path[0] || strcmp(id3, path) != 0 || *(const int *)(id3 + LVP_ID3_CUE) != I(rec, REC_CUE_START))
         return (const char *)0;
@@ -329,9 +325,9 @@ static void lvp_track(void *rec) {
     lvp.m.speed = lvp_speed();
     lvp.m.notes_none = TR("No description");
     lvp_meta_sync(rec);
-    if (ne_rec_ours(rec)) ne_likes_sync();
+    if (ext_rec_owned(rec)) ext_rec_likes_sync(rec);
     lvp.m.fav = lvp_fav(rec);
-    lvp.fav_gen = ne_rec_ours(rec) ? ne_likes_gen() : sba_gen() + tda_gen();
+    lvp.fav_gen = ext_rec_owned(rec) ? ext_rec_fav_gen(rec) : sba_gen() + tda_gen();
     lvp.m.home = lvt_on() ? (!lvp_server(rec) && lvt_home(rec))
                           : lvp.m.home && !lvp.since; /* (a list lends the cover it opened from) */
     if (!lvp_server(rec) && *cc_str(rec, REC_ALBUM) && m1_tone_get(cc_album_key(rec), &tone))
@@ -340,7 +336,7 @@ static void lvp_track(void *rec) {
         lvp_colour(NP_NEUTRAL); /* (a server track never takes the library's album tone of its name) */
     lvp.since = time_now_ms() | 1, lvp.saw = 0, lvp.snap_cover = 0, lvp.cover_src = -1;
     if (lvp.m.playing) lvp.stop_at = lvp.since;
-    lvp.ne_ready = 0, lvp.ne_path[0] = 0, lvp.ne_gen = 0, lvp.ne_ver = 0;
+    lvp.ext_ready = 0, lvp.ext_path[0] = 0, lvp.ext_gen = 0, lvp.ext_ver = 0;
     lvp.m.back = lvp.back && time_now_ms() - lvp.back < LVP_BACK_MS, lvp.back = 0;
     lvp_notes_load(rec);
     lvly_track(&lvp.m.ly);
@@ -382,18 +378,18 @@ static int lvp_cover(void *rec) {
     cc_picture_t pic = {0};
     char url[NP_COVER_URL];
     int busy = 0, k, side = lvp.m.art, same_file, inplace, ok = 0;
-    int ne = ne_rec_ours(rec);
+    int ext = ext_rec_owned(rec);
     int remote = lvp_server(rec);
     int cur_src = remote ? -2 : *(volatile int *)COVER_SRC;
-    unsigned ne_g = 0, ne_v = 0;
-    int ne_stale = 0, fresh;
-    if (ne) {
-        ne_g = ne_cover_gen();
-        ne_v = ne_rec_cover_ver(rec);
-        ne_stale = !lvp.ne_ready || lvp.ne_gen != ne_g || lvp.ne_ver != ne_v || !lvp.ne_path[0];
+    unsigned ext_g = 0, ext_v = 0;
+    int ext_stale = 0, fresh;
+    if (ext) {
+        ext_g = ext_cover_gen();
+        ext_v = ext_rec_cover_ver(rec);
+        ext_stale = !lvp.ext_ready || lvp.ext_gen != ext_g || lvp.ext_ver != ext_v || !lvp.ext_path[0];
     }
-    fresh = remote && (ne ? ne_stale : lvp.cgen != sba_cover_gen());
-    if (fresh && !ne) lvp.cgen = sba_cover_gen();
+    fresh = remote && (ext ? ext_stale : lvp.cgen != sba_cover_gen());
+    if (fresh && !ext) lvp.cgen = sba_cover_gen();
     if (cur_src == COVER_SRC_BUSY) lvp.cover_src = -1;
     int settled;
     /* Settled with a confirmed real cover for this track and source: skip fopen/fseek/ftell on the 200 ms poll. */
@@ -404,24 +400,24 @@ static int lvp_cover(void *rec) {
     int ready = np_cover_ready(rec);
     int done = lvp.cover_of == lvp.track || ready || (!remote && (int)(time_now_ms() - lvp.since) >= LVP_STALE_MS);
     const char *server = (const char *)0;
-    if (ne) {
-        if (ne_stale) {
-            const char *p = ne_now_cover(rec);
-            lvp.ne_gen = ne_g, lvp.ne_ver = ne_v;
+    if (ext) {
+        if (ext_stale) {
+            const char *p = ext_rec_now_cover(rec);
+            lvp.ext_gen = ext_g, lvp.ext_ver = ext_v;
             if (p && p[0]) {
                 unsigned n = 0;
-                while (p[n] && n + 1 < sizeof lvp.ne_path) {
-                    lvp.ne_path[n] = p[n];
+                while (p[n] && n + 1 < sizeof lvp.ext_path) {
+                    lvp.ext_path[n] = p[n];
                     ++n;
                 }
-                lvp.ne_path[n] = 0;
-                lvp.ne_ready = 1;
+                lvp.ext_path[n] = 0;
+                lvp.ext_ready = 1;
             } else {
-                lvp.ne_ready = 0;
-                lvp.ne_path[0] = 0;
+                lvp.ext_ready = 0;
+                lvp.ext_path[0] = 0;
             }
         }
-        if (lvp.ne_ready && lvp.ne_path[0]) server = lvp.ne_path;
+        if (lvp.ext_ready && lvp.ext_path[0]) server = lvp.ext_path;
     } else if (remote) {
         server = ls_now_cover(rec);
     }
@@ -444,7 +440,7 @@ static int lvp_cover(void *rec) {
     sig = use ? np_cover_sig(use, server ? 0 : *(volatile int *)COVER_SRC) : 1;
     if (!sig && hi && path) hi = (const char *)0, use = path, sig = np_cover_sig(use, *(volatile int *)COVER_SRC);
     if (!sig) {
-        if (ne) lvp.ne_ready = 0;
+        if (ext) lvp.ext_ready = 0;
         return 1;
     }
     same_file = sig == lvp.sig;
@@ -592,9 +588,9 @@ static void lvp_look(void) {
     else if (!wait && !lvp.tags && lvp_meta_sync(rec))
         what = info = 1;
     if (!wait && lvp_server(rec)) {
-        int ne = ne_rec_ours(rec);
-        if (ne) ne_likes_sync();
-        unsigned g = ne ? ne_likes_gen() : sba_gen() + tda_gen();
+        int ext = ext_rec_owned(rec);
+        if (ext) ext_rec_likes_sync(rec);
+        unsigned g = ext ? ext_rec_fav_gen(rec) : sba_gen() + tda_gen();
         if (g != lvp.fav_gen) {
             int fv = lvp_fav(rec);
             lvp.fav_gen = g;
@@ -1158,7 +1154,7 @@ int lvp_front(void) {
         if (lvp.expect && (key == lvp.expect || key != lvp.was)) /* the player has moved since (lvp_look) */
             lvp.expect = lvp.was = 0, lvp.since = time_now_ms() | 1;
         lvp.m.fav = lvp_fav(rec);
-        lvp.fav_gen = ne_rec_ours(rec) ? ne_likes_gen() : sba_gen() + tda_gen();
+        lvp.fav_gen = ext_rec_owned(rec) ? ext_rec_fav_gen(rec) : sba_gen() + tda_gen();
         lvp.m.speed = lvp_speed();
         lvp.m.mode = ps_playmode();
         lvp_play_state(st, lvp.expect != 0, 0, lvp.next, &lvp.m.playing, &lvp.m.shrunk);
@@ -1212,7 +1208,7 @@ int lvp_log(char *line, unsigned size) {
 /* What a tap does. */
 /* Like stock manage_myfav (0x4f0030): fill empty title/album/artist/genre from PLAYSONG_ID3INFO before addMyFav. */
 void lvp_fav_add(void *rec) {
-    if (ne_cache_path_ours(cc_str(rec, REC_PATH))) return;
+    if (ext_path_owned(cc_str(rec, REC_PATH))) return;
     const char *id3 = lvp_id3_for(rec);
     if (id3) {
         static const unsigned short map[4][2] = {{REC_TITLE, LVP_ID3_TITLE},
@@ -1234,10 +1230,7 @@ void lvp_fav_add(void *rec) {
 
 static void lvp_star(void *rec) {
     const lib_src_t *src;
-    if (ne_rec_ours(rec) || ne_cache_path_ours(cc_str(rec, REC_PATH))) { /* NetEase likes are read-only */
-        lvh_toast(TR("NetEase likes are read-only"), 1200);
-        return;
-    }
+    if (ext_rec_fav_toggle(rec)) return;
     src = ls_rec_source(rec);
     if (src) {
         int was = lvp_fav(rec);
@@ -1376,15 +1369,15 @@ static void lvp_build_sheet(void *rec, int brief, lvl_choice *p0, int *n0, lvl_c
     }
     /* Music: 2 swipeable pages on Now Playing, or a trimmed single page from Queue header */
     {
-        int st = qp_stream(), sb_st = lvp_stream(), srv = rec && lvp_server(rec), ne = rec && ne_rec_ours(rec);
-        int can_art = get_wifisignal() > 0 && !srv && !st && !ne;
-        int no_file = st || sb_st || ne;
+        int st = qp_stream(), sb_st = lvp_stream(), srv = rec && lvp_server(rec), ext = rec && ext_rec_owned(rec);
+        int can_art = get_wifisignal() > 0 && !srv && !st && !ext;
+        int no_file = st || sb_st || ext;
         /* Page 1: everyday actions */
         if (!st) {
             lvp_add_row(p0, n0, TR("Go to Album"), (const char *)0, "player_albuminfo", MORE_ALBUM, 0, 0, 0);
             lvp_add_row(p0, n0, TR("Go to Artist"), (const char *)0, "player_songerinfo", MORE_ARTIST, 0, 0, 0);
             lvp_add_row(p0, n0, TR("Add to Playlist"), (const char *)0, "rm_ic_add", MORE_ADD, 0,
-                        ne || (!srv && sb_st) ? 2 : 0, 0);
+                        ext || (!srv && sb_st) ? 2 : 0, 0);
             if (rec && ls_rec_source(rec) == &lib_td)
                 lvp_add_row(p0, n0, TR("Go to Track Radio"), (const char *)0, "pod_ic_sh_radio", MORE_RADIO, 0, 0, 0);
         }
@@ -1397,7 +1390,7 @@ static void lvp_build_sheet(void *rec, int brief, lvl_choice *p0, int *n0, lvl_c
         lvp_add_row(p1, n1, TR("player_abrepeat"), lvp.ab_val, "p_abrepeat", MORE_AB, 0, 0, LVM_ROW_VAL | LVM_ROW_STAY);
         lvp_add_row(p1, n1, TR("Cover & Lyrics"), (const char *)0, "pod_ic_art", MORE_ART, 1, can_art ? 0 : 2, 0);
         lvp_add_row(p1, n1, TR("Get Info"), (const char *)0, "rm_ic_info", MORE_INFO, 0, no_file && !srv ? 2 : 0, 0);
-        lvp_add_row(p1, n1, TR("Delete"), (const char *)0, "pod_ic_trash_red", MORE_DELETE, 1, ne || no_file ? 2 : 1,
+        lvp_add_row(p1, n1, TR("Delete"), (const char *)0, "pod_ic_trash_red", MORE_DELETE, 1, ext || no_file ? 2 : 1,
                     0);
     }
 }
@@ -1463,7 +1456,7 @@ static void lvp_more_act(int act) {
     else if (act == MORE_ALBUM || act == MORE_ARTIST) {
         if (!pm_goto(act == MORE_ARTIST)) pod_toast(TR("Not found"));
     } else if (act == MORE_ADD) {
-        if (ne_rec_ours(rec) || ne_cache_path_ours(cc_str(rec, REC_PATH))) return;
+        if (ext_rec_remote(rec)) return;
         if (lvp_server(rec)) {
             ls_pl_pick_rec(rec);
             return;
@@ -1508,9 +1501,9 @@ static void lvp_more_act(int act) {
         lvn_changed(0);
         lvp_more_refresh(rec);
     } else if (act == MORE_ART) {
-        if (get_wifisignal() > 0 && !lvp_server(rec) && !ne_rec_ours(rec) && !qp_stream()) onlineart_open();
+        if (get_wifisignal() > 0 && !lvp_server(rec) && !ext_rec_owned(rec) && !qp_stream()) onlineart_open();
     } else if (act == MORE_DELETE) {
-        if (!ne_rec_ours(rec)) lvp_delete_song(rec);
+        if (!ext_rec_owned(rec)) lvp_delete_song(rec);
     } else if (act == MORE_MODE)
         lvp_open_modes();
     else if (act == MORE_SLEEP)
@@ -1611,8 +1604,8 @@ int lvp_act(int what, int arg) {
     else if (what == LVN_MORE)
         lvp_more(rec);
     else if (what == LVN_FIND) {
-        if (ne_lyric_state() == NE_LYRIC_FAILED) {
-            if (ne_lyric_retry()) lvly_look(&lvp.m.ly, 0);
+        if (ext_lyric_state() == EXT_LYRIC_FAILED) {
+            if (ext_lyric_retry()) lvly_look(&lvp.m.ly, 0);
         } else if (get_wifisignal() > 0 && onlineart_can())
             onlineart_open_lyrics(); /* (as the stock-drawn page's link) */
     } else if (what == LVN_SEEK) {

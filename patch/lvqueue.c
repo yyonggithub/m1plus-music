@@ -30,8 +30,8 @@
 #include "lvhost.h"
 #include "queueshare.h"
 #include "fnv.h"
-#include "neaudio.h"
-#include "neplay.h"
+#include "ext.h"
+#include "lvhome.h"
 #include "playmore.h"
 
 #define LVK_LOOK_MS 500
@@ -78,7 +78,7 @@ static unsigned *lvk_blank(void) { return lvk_px(LVK_TILES); }
 static unsigned *lvk_head(void) { return lvk_px(LVK_TILES + 1); }
 
 static int lvk_valid(void) { return grid_list_same(*(void **)PLAY_QUEUE, lvk.list, lvk.count, lvk.first); }
-static int lvk_cache(void *rec) { return rec && ne_cache_path_ours(cc_str(rec, REC_PATH)); }
+static int lvk_cache(void *rec) { return rec && ext_path_owned(cc_str(rec, REC_PATH)); }
 
 /* The queue index of row a (negative: the block's earlier tracks). */
 static int lvk_at(int a) { return a < 0 ? lvk.row + a : lvk.base + a; }
@@ -131,8 +131,10 @@ static void lvk_row(int a, lyq_row *out) {
         out->title = qp_htext(e), out->sub = e->artist;
     } else if (rec) {
         out->title = qp_text(rec), out->sub = cc_str(rec, REC_ARTIST);
-        out->star =
-            ne_rec_ours(rec) ? ne_rec_liked(rec) : (!qp_srv(rec) && !lvk_cache(rec) && !qp_stream() && fs_has_rec(rec));
+        {
+            int fav = ext_rec_fav(rec);
+            out->star = fav != -2 ? fav > 0 : (!qp_srv(rec) && !lvk_cache(rec) && !qp_stream() && fs_has_rec(rec));
+        }
     } else
         return;
     i = lvk_find(e ? lvk_hist_key(e) : lvk_key(rec));
@@ -152,9 +154,9 @@ static int lvk_picture(void *rec, unsigned side, int radius, unsigned *px) {
     else if (bk_is_path(path))
         file = qp_book_url(&lvk.art, rec);
     else if (qp_srv(rec)) {
-        if (ne_rec_ours(rec)) {
+        if (ext_rec_remote(rec)) {
             memcpy(url, "file://", 8);
-            r = ne_rec_thumb(rec, url + 7, sizeof url - 7);
+            r = ext_rec_thumb(rec, url + 7, sizeof url - 7);
         } else {
             int srv = 0;
             r = ls_rec_cover(rec, url, sizeof url, &srv);
@@ -292,13 +294,13 @@ static void lvk_block(void) {
     }
 }
 
-/* Whether the playing header or any queued row is a NetEase record: its likes load from this page too. */
-static int lvk_ne_row(void) {
+/* Whether the playing header or any queued row is an extension record: its likes load from this page too. */
+static int lvk_likes_row(void) {
     void *rec = lvk.list && lvk.row >= 0 ? deque_at(lvk.list, (unsigned)lvk.row) : cc_playing();
-    if (rec && ne_rec_ours(rec)) return 1;
+    if (rec && ext_rec_likes_needed(rec)) return 1;
     if (!lvk.list || !lvk_valid()) return 0;
     for (unsigned i = 0; i < lvk.count; ++i)
-        if (ne_rec_ours(deque_at(lvk.list, i))) return 1;
+        if (ext_rec_likes_needed(deque_at(lvk.list, i))) return 1;
     return 0;
 }
 
@@ -316,12 +318,12 @@ static void lvk_read(int keep) {
     lvk_block();
     lvk_marks();
     rec = lvk.list && lvk.row >= 0 ? deque_at(lvk.list, (unsigned)lvk.row) : cc_playing();
-    if (lvk_ne_row()) ne_likes_sync();
+    if (lvk_likes_row()) ext_likes_sync();
     lvk.m.fav = lvp_fav(rec);
     lvk.m.podcast = rec && pc_is_path(cc_str(rec, REC_PATH));
     lvk.m.more = rec && !bk_is_path(cc_str(rec, REC_PATH)) && !qp_stream();
-    lvk.likes_ver = ne_likes_gen();
-    lvk.fav_gen = ne_rec_ours(rec) ? ne_likes_gen() : sba_gen();
+    lvk.likes_ver = ext_likes_gen();
+    lvk.fav_gen = ext_rec_likes_needed(rec) ? ext_likes_gen() : sba_gen();
     snprintf(lvk.title, sizeof lvk.title, "%s", rec ? qp_text(rec) : "");
     snprintf(lvk.artist, sizeof lvk.artist, "%s", rec ? cc_str(rec, REC_ARTIST) : "");
     lvk_header_art(rec);
@@ -343,14 +345,14 @@ static void lvk_look(void) {
     for (i = 0; i < LVK_TILES; ++i) /* a server's cover may be there now */
         if (lvk.tile[i].key && lvk.tile[i].state == LVK_WAIT) lvk.tile[i].key = 0, any = 1;
     int likes_changed = 0;
-    if (lvk.likes_ver != ne_likes_gen()) {
-        lvk.likes_ver = ne_likes_gen();
+    if (lvk.likes_ver != ext_likes_gen()) {
+        lvk.likes_ver = ext_likes_gen();
         likes_changed = any = 1;
     }
-    if (lvk_ne_row()) ne_likes_sync();
+    if (lvk_likes_row()) ext_likes_sync();
     {
         void *rec = lvk.list && lvk.row >= 0 ? deque_at(lvk.list, (unsigned)lvk.row) : cc_playing();
-        unsigned g = ne_rec_ours(rec) ? ne_likes_gen() : sba_gen();
+        unsigned g = ext_rec_likes_needed(rec) ? ext_likes_gen() : sba_gen();
         if (lvk.fav_gen != g) {
             int pod = rec && pc_is_path(cc_str(rec, REC_PATH)), nf = lvp_fav(rec);
             lvk.fav_gen = g;
@@ -388,10 +390,9 @@ void lvk_front(void) {
 
 int lvk_on(void) { return lvk.on; }
 
-/* NetEase queue jump finished (patch/neplay.c hook 51): re-read the open Queue page after the player's index moved. */
-int queuepage_netease_jump_complete(void) {
+/* A playback jump changed the player's index: re-read the open Queue page. */
+void queuepage_refresh(void) {
     if (lvk.on) lvk_read(1);
-    return 0;
 }
 
 static void lvk_undo_run(void) {
@@ -448,7 +449,7 @@ int lvk_open(void *win) {
     lvk.tex = calloc((LVK_TILES + 1) * LVK_SIDE + LYQ_COVER * LYQ_COVER, 4);
     if (!lvk.tex) return -1;
     lvk.win = win, lvk.on = 1;
-    lvk.likes_ver = ne_likes_gen();
+    lvk.likes_ver = ext_likes_gen();
     lvk.next = time_now_ms() + LVK_LOOK_MS;
     fs_check(); /* (reload myfav only if database.db or fs_dirty moved it) */
     lvk_placeholder(LIST_ART, LIST_R, lvk_blank());
@@ -498,10 +499,7 @@ static void *lvk_hist_rec(const qh_entry *e) {
 
 static void lvk_fav_toggle(void *rec) {
     const lib_src_t *src;
-    if (ne_rec_ours(rec) || lvk_cache(rec)) {
-        lvh_toast(TR("NetEase likes are read-only"), 1500);
-        return;
-    }
+    if (ext_rec_fav_toggle(rec)) return;
     src = ls_rec_source(rec);
     int was = src ? lvp_fav(rec) > 0 : fs_has_rec(rec) != 0;
     if (src) {
@@ -587,11 +585,11 @@ static void lvk_menu(int a) {
         if (lvk_marks()) lyq_changed(1); /* (the DLNA service may have started since the look) */
         if (!lvk.m.edit || a >= lvk.m.n) return;
         lvk.mid = (unsigned)I(rec, REC_PATH), lvk.menu_row = a, lvk.menu_base = lvk.base;
-        int ne = ne_rec_ours(rec);
+        int lookup = ext_rec_lookup_available(rec);
         path = cc_str(rec, REC_PATH);
         spoken = pc_is_path(path) || bk_is_path(path);
         lvk_sheet(ls_rec_source(rec), cc_str(rec, REC_ALBUM), cc_str(rec, REC_ARTIST),
-                  ne || lvk_cache(rec) ? -1 : (spoken ? -1 : lvp_fav(rec)), 1, ne);
+                  lookup || lvk_cache(rec) ? -1 : (spoken ? -1 : lvp_fav(rec)), 1, lookup);
     }
 }
 
@@ -634,7 +632,7 @@ static void lvk_pick(int act) {
             if (act == LVK_FAV) {
                 lvk_fav_toggle(rec);
             } else if (act == LVK_ADD) {
-                if (ne_rec_ours(rec) || lvk_cache(rec)) return;
+                if (ext_rec_remote(rec)) return;
                 if (ls_rec_source(rec) ? ls_pl_pick_rec(rec) == 0 : picker_open_rec(CLASS_ALL_SONGS, rec) > 0) return;
             } else if (act == LVK_ALBUM || act == LVK_ARTIST) {
                 if (!pm_goto_rec(rec, act == LVK_ARTIST)) pod_toast(TR("Not found"));
