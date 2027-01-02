@@ -107,7 +107,7 @@
 
 **Files:**
 - Create: `patch/ext.h`, `patch/ext.c` (add `ext.c` to `ext_pod.SOURCES`)
-- Modify shared C: `patch/libsrc.c`, `patch/sbsrc.c`, `patch/recent.c`, `patch/scrobble.c`, `patch/qsave.c`, `patch/onlineart.c`, `patch/lvcc.c`, `patch/nowplaying.c`, `patch/lyrics.c`, `patch/playmore.c`, `patch/lvinfo.c`, `patch/lvlyr.c`, `patch/lvgl/lvlyr.c`, `patch/lvhost.c`, `patch/home.c`, `patch/m1plus.c`, `patch/lvedit.c`, `patch/setfiles.c`, `patch/entries.h`, `patch/home.h`, `patch/lvpage.h`
+- Modify shared C: `patch/libsrc.c`, `patch/sbsrc.c`, `patch/recent.c`, `patch/scrobble.c`, `patch/qsave.c`, `patch/onlineart.c`, `patch/lvcc.c`, `patch/nowplaying.c`, `patch/lyrics.c`, `patch/playmore.c`, `patch/lvinfo.c`, `patch/lvlyr.c`, `patch/lvgl/lvlyr.c`, `patch/lvhost.c`, `patch/home.c`, `patch/m1plus.c`, `patch/lvedit.c`, `patch/setfiles.c`, `patch/queuepage.c`, `patch/entries.h`, `patch/home.h`, `patch/lvpage.h`
 - Move declarations/entry points: `patch/neplay.h` (`ne_start_playqueue`), `patch/lvne.h`/`patch/lvneset.h` (`pod_open_nemusic`, `pod_open_neset`, `nemusic_*`), new/fork `patch/nequeue.h` if needed
 - Update fork tests that stub `ne_*` symbols: `test/pod/neplay_audit.py`, `test/pod/netease.py`, `test/pod/lvne.py`, `test/pod/shared.py`, `test/pod/qsave.py`, `test/pod/playmore.py`, `test/pod/nowplaying.py`, `test/pod/lyrics.py`, `test/pod/lvinfo` tests, etc.
 - Update docs: `docs/modules/netease.md`, `docs/architecture.md` (new extension boundary module/index), `docs/modules/lvgl.md`/`payload.md` if ownership/symbol references change, new `docs/modules/extension.md` (owner of boundary contract/recipes)
