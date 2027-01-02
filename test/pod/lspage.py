@@ -31,9 +31,9 @@ def entry_tests(ctx):
            and [(p.key, r.label) for p in P.PAGES for r in p.rows if r.action == P.ACT_PAGE and r.arg == P.LISTENS_PAGE_INDEX] == [('m1plus_library', 'View Stats')]
            and P.PAGE_ORDER[-4:-1] == ['m1plus_listens', 'm1plus_lsrank', 'm1plus_sections'] and P.LISTENS_PAGE_INDEX == len(P.PAGE_ORDER) - 4 and P.LSRANK_PAGE_INDEX == len(P.PAGE_ORDER) - 3,
            'the Library card: the recording switch, the View Stats link to the page (the only row that opens it; no menu row) and the note under them; the page and its ranking are the two page numbers before the Sections page')
-    expect('Listening Stats' not in P.ITEM_IDS and not any(r.label == 'Listening Stats' for r in P.ITEMS) and not any('Listening Stats' in g[1] for g in P.EXTRAS_GROUPS) and len(P.ID_CHARS) == len(P.ITEMS)
+    expect('Listening Stats' not in P.ITEM_IDS and not any(r.label == 'Listening Stats' for r in P.ITEMS) and not any('Listening Stats' in g[1] for g in P.EXTRAS_GROUPS) and len(P.ID_TO_CHAR) == len(P.ITEMS)
            and P.parse_menu_full(b'123456x\n') == (P.DEFAULT_MENU, []),
-           'no Home menu item or Extras row opens the page (the Listening Stats card does); a saved "q" makes the whole list invalid, so the default menu shows')
+           'no Home menu item or Extras row opens the page (the Listening Stats card does); a saved "x" makes the whole list invalid, so the default menu shows')
     K = P.LSRANK_PAGE
     expect((S.title, K.title) == ('Listening Stats', 'Most Played') and not S.rows and not K.rows, 'the page and its ranking have their titles and no rows of the Settings tables')
 

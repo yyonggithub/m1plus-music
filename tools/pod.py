@@ -1174,15 +1174,19 @@ def gen_stock_h(out, demo_path):
     h.append('extern int coverflow_landscape_toggle(void);')
     h.append('extern int coverflow_volkeys(void);')
     h.append('extern int coverflow_volkeys_toggle(void);')
-    # the customisable menu (patch/menu.c): its item count and the default shown prefix
-    h.append(f'#define POD_MENU_ITEMS {len(pod_pages.ITEMS)}')
+    # the customisable menu (patch/menu.c): its actual item count, sparse id range and the default shown prefix
+    h.append(f'#define POD_MENU_ITEMS {len(pod_pages.MENU_ITEMS)}')
+    h.append(f'#define POD_MENU_ID_MAX {pod_pages.MENU_ID_MAX}')
     h.append(f'#define POD_MENU_DEFAULT {len(pod_pages.DEFAULT_MENU)}')   # the default menu: this many items ...
     h.append('#define POD_MENU_DEFAULT_IDS {' + ', '.join(str(i) for i in pod_pages.DEFAULT_MENU) + '}')   # ... these item ids, in order
+    h.append('#define POD_MENU_ALL_IDS {' + ', '.join(str(i) for i in pod_pages.POD_MENU_ALL_IDS) + '}')   # actual item ids in manifest display order
+    h.append('#define POD_MENU_ID_CHARS {' + ', '.join(str(c) for c in pod_pages.POD_MENU_ID_CHARS) + '}')   # id -> saved character byte, 0 unused (length ID_MAX)
+    h.append('#define POD_MENU_CHAR_IDS {' + ', '.join(str(c) for c in pod_pages.POD_MENU_CHAR_IDS) + '}')   # character byte -> id, 255 unused (length 128)
     h.append(f'#define POD_MENU_FILE_MAX {pod_pages.MENU_FILE_MAX}')
     h.append(f'#define POD_SETTINGS_ID {pod_pages.SETTINGS_ID}')
     h.append('#define POD_EXTRAS_ORDER {' + ', '.join(str(i) for i in pod_pages.EXTRAS_ORDER) + '}')   # the Extras page's rows (item ids) top to bottom
     h.append(f'#define POD_EXTRAS_GROUPS {len(pod_pages.EXTRAS_GROUPS)}')   # the Extras page's titled groups (section headers pod_hdr0 ..) ...
-    h.append('#define POD_EXTRAS_GROUP {' + ', '.join(str(g) for g in pod_pages.EXTRAS_GROUP_OF) + '}')   # ... the group of each item id ...
+    h.append('#define POD_EXTRAS_GROUP {' + ', '.join(str(g) for g in pod_pages.EXTRAS_GROUP_OF) + '}')   # ... the group of each item id (length ID_MAX) ...
     h.append('#define POD_EXTRAS_TITLES {' + ', '.join(f'"{t}"' for t in pod_pages.EXTRAS_TITLES) + '}')
     h.append('extern int shuffle_play(int);')
     (out / 'stock.h').write_text('\n'.join(h) + '\n')
@@ -1196,9 +1200,17 @@ def gen_stock_h(out, demo_path):
                 h.append(f'    {{"pod_row{ri}", {r.action}, {r.arg}}},')
             h.append('};')
     import pod_i18n
-    keys = [pod_i18n.key_for(r.label) or r.label for r in pod_pages.MENU.rows]
     import mod_icons
-    h.append('static const char *const POD_MENU_ICONS[] = {' + ', '.join(f'"{mod_icons.POD_ROWS[r.label][0]}"' for r in pod_pages.MENU.rows) + '};')
+    extras = pod_pages.MENU.rows[-1]
+    assert extras.label == 'Extras'
+    keys, icons = [], []
+    for iid in range(pod_pages.MENU_ID_MAX):
+        r = pod_pages.ITEM_BY_ID.get(iid)
+        keys.append((pod_i18n.key_for(r.label) or r.label) if r else '')
+        icons.append(mod_icons.POD_ROWS[r.label][0] if r else '')
+    keys.append(pod_i18n.key_for(extras.label) or extras.label)   # index ID_MAX is the always-last Extras row
+    icons.append(mod_icons.POD_ROWS[extras.label][0])
+    h.append('static const char *const POD_MENU_ICONS[] = {' + ', '.join(f'"{k}"' for k in icons) + '};   /* indexed by item id, gaps empty, then Extras at ID_MAX */')
     h.append('static const char *const POD_MENU_WORDS[] = {' + ', '.join(f'"{k}"' for k in keys) + '};   /* the menu page rows\' words, as their widgets have them */')
     h.append('static const struct pod_stock POD_STOCK[] = {')   # ACT_STOCK's pages: the navigator path, the window name (0: no restack) and the value the row shows (VK_*: 0 none, else 1 + the index in STOCK_VALUES)
     for name, value, window in pod_pages.STOCK_PAGES:

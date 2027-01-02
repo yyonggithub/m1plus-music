@@ -1066,7 +1066,7 @@ def asset_tests(ctx):
            and P.RADIOINFO.name == 'm1plus_radioinfo_page' and P.RADIOINFO.kind == 'radioinfo' and P.RADIOINFO.title == 'Station Info',
            'the pages m1plus_radio, m1plus_radionp and m1plus_radioinfo are in the page table')
     item = next(i for i, r in enumerate(P.ITEMS) if r.label == 'Radio')
-    expect(item == 22 == len(P.ITEMS) - 4 and P.ITEMS[item].action == P.ACT_RADIO == 50 and P.ID_CHARS[item] == 'n' and item not in P.DEFAULT_MENU and P.EXTRAS_GROUPS[1][1][-3:] == ('Audiobooks', 'Radio', 'Search')
+    expect(item == 22 == len(P.ITEMS) - 4 and P.ITEMS[item].action == P.ACT_RADIO == 50 and P.ITEMS[item].char == 'n' and item not in P.DEFAULT_MENU and P.EXTRAS_GROUPS[1][1][-3:] == ('Audiobooks', 'Radio', 'Search')
            and P.parse_menu_full(b'123456n\n') == ([1, 2, 3, 4, 5, 6, 22], []) and P.format_menu([1, 2, 22]) == '12n\n' and len(P.format_menu(list(range(10)), list(range(10, 18)) + [19, 20, 21, 22])) < P.MENU_FILE_MAX
            and 'radio-recent' in P.SETTING_FILES, 'Radio is item 22 (saved as "n"), hidden from the menu by default, in the Library group of Extras after Podcasts and Audiobooks, before Search')
     xx = os.path.join(WORK, 'rootfs', 'release', 'assets', 'default', 'raw', 'images', 'xx')

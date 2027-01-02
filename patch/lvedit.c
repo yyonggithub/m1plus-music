@@ -36,17 +36,23 @@ static const lvu_nav lve_edit_nav[3] = {
 
 /* Shared MENU_FILE parser / writer (matches patch/menu.c mn_load / mn_save) */
 static const unsigned char lve_ex_order[POD_MENU_ITEMS] = POD_EXTRAS_ORDER;
-static const unsigned char lve_ex_group[POD_MENU_ITEMS] = POD_EXTRAS_GROUP;
+static const unsigned char lve_ex_group[POD_MENU_ID_MAX] = POD_EXTRAS_GROUP;
+static const unsigned char lve_all_ids[POD_MENU_ITEMS] = POD_MENU_ALL_IDS;
 
 static unsigned lve_mn_id(unsigned c) {
-    if (c - '0' < 9u) return c - '0';
-    if (c - 'a' < 17u) return 9u + c - 'a';
-    return 255u;
+    static const unsigned char ids[128] = POD_MENU_CHAR_IDS;
+    static const unsigned char chars[POD_MENU_ID_MAX] = POD_MENU_ID_CHARS;
+    unsigned id;
+    if (c >= 128u || (id = ids[c]) >= POD_MENU_ID_MAX || !chars[id]) return 255u;
+    return id;
 }
 
-static char lve_mn_char(unsigned id) { return (char)(id < 9u ? '0' + id : 'a' + (id - 9u)); }
+static char lve_mn_char(unsigned id) {
+    static const unsigned char chars[POD_MENU_ID_MAX] = POD_MENU_ID_CHARS;
+    return id < POD_MENU_ID_MAX ? (char)chars[id] : 0;
+}
 
-static void lve_mn_defaults(unsigned char *order, unsigned *n, unsigned *off) {
+static void lve_mn_defaults(unsigned char *order, unsigned *n, unsigned long long *off) {
     static const unsigned char ids[POD_MENU_DEFAULT] = POD_MENU_DEFAULT_IDS;
     unsigned i;
     for (i = 0; i < POD_MENU_DEFAULT; ++i) order[i] = ids[i];
@@ -54,11 +60,12 @@ static void lve_mn_defaults(unsigned char *order, unsigned *n, unsigned *off) {
     *off = 0;
 }
 
-static void lve_mn_load(unsigned char *order, unsigned *n, unsigned *off) {
+static void lve_mn_load(unsigned char *order, unsigned *n, unsigned long long *off) {
     char buf[POD_MENU_FILE_MAX];
     unsigned char tmp[POD_MENU_ITEMS];
     int fd, r;
-    unsigned i, len, part = 0, k = 0, seen = 0, offb = 0;
+    unsigned i, len, part = 0, k = 0, id;
+    unsigned long long seen = 0, offb = 0;
     lve_mn_defaults(order, n, off);
     fd = open(MENU_FILE, 0, 0);
     if (fd < 0) return;
@@ -67,35 +74,34 @@ static void lve_mn_load(unsigned char *order, unsigned *n, unsigned *off) {
     if (r <= 0 || r >= (int)sizeof buf) return;
     len = (unsigned)r - (buf[r - 1] == '\n');
     for (i = 0; i < len; ++i) {
-        unsigned id;
         if (buf[i] == '-') {
             if (part) return;
             part = 1;
             continue;
         }
         id = lve_mn_id((unsigned char)buf[i]);
-        if (id >= POD_MENU_ITEMS || (seen >> id & 1u)) return;
-        seen |= 1u << id;
+        if (id >= POD_MENU_ID_MAX || (seen >> id & 1ULL)) return;
+        seen |= 1ULL << id;
         if (!part)
             tmp[k++] = (unsigned char)id;
         else if (id == POD_SETTINGS_ID)
             return; /* Settings can never be turned off */
         else
-            offb |= 1u << id;
+            offb |= 1ULL << id;
     }
     for (i = 0; i < k; ++i) order[i] = tmp[i];
     *n = k;
     *off = offb;
 }
 
-static int lve_mn_save(const unsigned char *order, unsigned n, unsigned off) {
+static int lve_mn_save(const unsigned char *order, unsigned n, unsigned long long off) {
     char buf[POD_MENU_ITEMS + 4];
     unsigned i, k = n;
     for (i = 0; i < n; ++i) buf[i] = lve_mn_char(order[i]);
     if (off) {
         buf[k++] = '-';
         for (i = 0; i < POD_MENU_ITEMS; ++i)
-            if (off >> lve_ex_order[i] & 1u) buf[k++] = lve_mn_char(lve_ex_order[i]);
+            if (off >> lve_ex_order[i] & 1ULL) buf[k++] = lve_mn_char(lve_ex_order[i]);
     }
     buf[k++] = '\n';
     buf[k] = 0;
@@ -116,7 +122,8 @@ static struct {
     unsigned char order[POD_MENU_ITEMS]; /* 0..n-1 shown in order, n..total-1 hidden in default order */
     unsigned start[2];
     unsigned char grp[2];
-    unsigned n, off_bits;
+    unsigned n;
+    unsigned long long off_bits;
     int off;
 } lve_mm __attribute__((section(".scratch")));
 
@@ -134,7 +141,7 @@ static void lve_mm_sync_secs(void) {
 static void lve_mm_rebuild(void) {
     unsigned i, k = lve_mm.n;
     for (i = 0; i < POD_MENU_ITEMS; ++i)
-        if (!lve_has_id(lve_mm.order, lve_mm.n, i)) lve_mm.order[k++] = (unsigned char)i;
+        if (!lve_has_id(lve_mm.order, lve_mm.n, lve_all_ids[i])) lve_mm.order[k++] = lve_all_ids[i];
     lve_mm_sync_secs();
 }
 
@@ -148,7 +155,7 @@ static void lve_mm_item(int item, lvl_item *out) {
     out->flags = LVL_ROW_NOHOLD | (item >= (int)lve_mm.n ? (LVL_ROW_DIM | LVL_ROW_NOHANDLE) : 0);
 }
 
-static int lve_mm_commit(const unsigned char *old, unsigned old_n, unsigned old_off) {
+static int lve_mm_commit(const unsigned char *old, unsigned old_n, unsigned long long old_off) {
     unsigned i;
     if (lve_mn_save(lve_mm.order, lve_mm.n, lve_mm.off_bits) != 0) {
         for (i = 0; i < old_n; ++i) lve_mm.order[i] = old[i];
@@ -164,7 +171,8 @@ static int lve_mm_commit(const unsigned char *old, unsigned old_n, unsigned old_
 
 static void lve_mm_toggle(int item) {
     unsigned char old[POD_MENU_ITEMS];
-    unsigned old_n = lve_mm.n, old_off = lve_mm.off_bits, i, k = 0, id;
+    unsigned old_n = lve_mm.n, i, k = 0, id;
+    unsigned long long old_off = lve_mm.off_bits;
     if (item < 0 || item >= POD_MENU_ITEMS) return;
     id = lve_mm.order[item];
     for (i = 0; i < lve_mm.n; ++i) old[i] = lve_mm.order[i];
@@ -174,7 +182,7 @@ static void lve_mm_toggle(int item) {
         lve_mm.n = k;
     } else if (lve_mm.n < POD_MENU_ITEMS) {
         lve_mm.order[lve_mm.n++] = (unsigned char)id;
-        lve_mm.off_bits &= ~(1u << id);
+        lve_mm.off_bits &= ~(1ULL << id);
     }
     lve_mm_commit(old, old_n, old_off);
     lvl_changed(1);
@@ -183,7 +191,8 @@ static void lve_mm_toggle(int item) {
 static void lve_mm_drop(void) {
     int from, to, i;
     unsigned char old[POD_MENU_ITEMS];
-    unsigned old_n = lve_mm.n, old_off = lve_mm.off_bits;
+    unsigned old_n = lve_mm.n;
+    unsigned long long old_off = lve_mm.off_bits;
     lvl_drag(&from, &to);
     if (from < 0 || from >= (int)lve_mm.n || lve_mm.n <= 1u) {
         lvl_redraw();
@@ -201,12 +210,13 @@ static void lve_mm_drop(void) {
 
 static void lve_mm_restore(void) {
     unsigned char old[POD_MENU_ITEMS];
-    unsigned old_n = lve_mm.n, old_off = lve_mm.off_bits, i;
+    unsigned old_n = lve_mm.n, i;
+    unsigned long long old_off = lve_mm.off_bits;
     if (!pod_confirm(TR("Restore the default Main Menu?"))) return;
     for (i = 0; i < lve_mm.n; ++i) old[i] = lve_mm.order[i];
     lve_mn_defaults(lve_mm.order, &lve_mm.n, &lve_mm.off_bits);
     lve_mm.off_bits = old_off;
-    for (i = 0; i < lve_mm.n; ++i) lve_mm.off_bits &= ~(1u << lve_mm.order[i]);
+    for (i = 0; i < lve_mm.n; ++i) lve_mm.off_bits &= ~(1ULL << lve_mm.order[i]);
     if (lve_mm_commit(old, old_n, old_off))
         lvl_changed(0);
     else
@@ -297,7 +307,8 @@ static struct {
     void *win;
     lvl_model m;
     unsigned char shown[POD_MENU_ITEMS];
-    unsigned nshown, off_bits;
+    unsigned nshown;
+    unsigned long long off_bits;
     unsigned char id[POD_MENU_ITEMS], group[POD_EXTRAS_GROUPS];
     unsigned start[POD_EXTRAS_GROUPS];
     int off;
@@ -334,7 +345,7 @@ static int lve_ex_mark(int item) {
     if (item < 0 || item >= lve_ex.m.count) return 0;
     id = lve_ex.id[item];
     if (id == POD_SETTINGS_ID) return 1;
-    return (lve_ex.off_bits >> id & 1u) ? 0 : 1;
+    return (lve_ex.off_bits >> id & 1ULL) ? 0 : 1;
 }
 
 static void lve_ex_item(int item, lvl_item *out) {
@@ -343,17 +354,18 @@ static void lve_ex_item(int item, lvl_item *out) {
     if (item < 0 || item >= lve_ex.m.count) return;
     id = lve_ex.id[item];
     locked = id == POD_SETTINGS_ID;
-    is_off = !locked && (lve_ex.off_bits >> id & 1u);
+    is_off = !locked && (lve_ex.off_bits >> id & 1ULL);
     out->title = pod_menu_word(id, &out->glyph);
     out->flags = LVL_ROW_NOHOLD | LVL_ROW_CHECK | ((locked || is_off) ? LVL_ROW_DIM : 0);
 }
 
 static void lve_ex_toggle(int item) {
-    unsigned id, old_off = lve_ex.off_bits;
+    unsigned id;
+    unsigned long long old_off = lve_ex.off_bits;
     if (item < 0 || item >= lve_ex.m.count) return;
     id = lve_ex.id[item];
     if (id == POD_SETTINGS_ID) return; /* Settings is locked ON */
-    lve_ex.off_bits ^= 1u << id;
+    lve_ex.off_bits ^= 1ULL << id;
     if (lve_mn_save(lve_ex.shown, lve_ex.nshown, lve_ex.off_bits) != 0)
         lve_ex.off_bits = old_off;
     else
@@ -362,7 +374,7 @@ static void lve_ex_toggle(int item) {
 }
 
 static void lve_ex_restore(void) {
-    unsigned old_off = lve_ex.off_bits;
+    unsigned long long old_off = lve_ex.off_bits;
     if (!pod_confirm(TR("Show all items in Extras?"))) return;
     lve_ex.off_bits = 0;
     if (lve_mn_save(lve_ex.shown, lve_ex.nshown, lve_ex.off_bits) != 0)

@@ -938,12 +938,32 @@ static int open_page(int index, int as_home) {
     return -1;
 }
 
-/* Home drawn by LVGL (patch/lvhome.c): the menu page's rows without their widgets. */
+/* Home drawn by LVGL (patch/lvhome.c): the menu page's rows without their widgets.
+ * Ids are sparse (POD_MENU_ID_MAX is Extras): gaps and out-of-range ids have no word or action. */
 const char *pod_menu_word(unsigned id, const char **icon) {
+    static const unsigned char chars[POD_MENU_ID_MAX] = POD_MENU_ID_CHARS;
+    if (id > POD_MENU_ID_MAX || (id < POD_MENU_ID_MAX && !chars[id])) {
+        *icon = "";
+        return "";
+    }
     *icon = POD_MENU_ICONS[id];
     return TR(POD_MENU_WORDS[id]);
 }
-void pod_menu_tap(unsigned id) { on_row((void *)&POD_PAGES[POD_MENU_PAGE].rows[id], (void *)0); }
+void pod_menu_tap(unsigned id) {
+    static const unsigned char all[POD_MENU_ITEMS] = POD_MENU_ALL_IDS;
+    static const unsigned char chars[POD_MENU_ID_MAX] = POD_MENU_ID_CHARS;
+    unsigned i, row;
+    if (id == POD_MENU_ID_MAX) {
+        row = POD_MENU_ITEMS;
+    } else {
+        if (id >= POD_MENU_ID_MAX || !chars[id]) return;
+        for (i = 0; i < POD_MENU_ITEMS && all[i] != id; ++i) {
+        }
+        if (i == POD_MENU_ITEMS) return;
+        row = i;
+    }
+    on_row((void *)&POD_PAGES[POD_MENU_PAGE].rows[row], (void *)0);
+}
 
 int m1plus_open_entry(void) { return open_page(POD_ENTRY_PAGE, 1); }
 

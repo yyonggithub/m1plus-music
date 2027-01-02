@@ -9,10 +9,13 @@ The M1+ Music Home menu and Extras: which rows exist, their order, and what the 
 
 ## Menu items
 
-`ITEMS` in `tools/pod_pages.py` defines every row, with its action; Extras is always visible and last. Never
-hard-code the row count. Item ids are frozen (`ITEM_IDS`, asserted at build): `home-menu` stores them, so a new item
-is appended, never inserted, removed or reordered. A new item is hidden by default and lives in Extras (the default
-menu is `DEFAULT_MENU`). Settings cannot be off, so it stays reachable.
+`ITEMS` / `MENU_ITEMS` in `tools/pod_pages.py` define every row in manifest display order, with its action and stable
+id; Extras is always visible and last. Never hard-code the row count. Upstream item ids are frozen (`ITEM_IDS`,
+asserted at build): `home-menu` stores them, so a new upstream item is appended, never inserted, removed or reordered.
+Extension items register in `tools/ext_pages.py` (`ITEMS`) with a manifest-assigned `id` and saved `char`; ids live in
+`0..MENU_ID_MAX - 1`, and the build rejects duplicate/upstream-colliding ids or characters (`ext_pages.check`).
+`ITEM_BY_ID`, `ID_TO_CHAR` and `CHAR_TO_ID` are the registry's id/character maps. A new item is hidden by default and
+lives in Extras (the default menu is `DEFAULT_MENU`). Settings cannot be off, so it stays reachable.
 
 ## Home
 
@@ -53,10 +56,14 @@ in the default order `drl`. A failed save changes nothing.
 ## Saved menu
 
 `/mnt/data/m1plus/home-menu` (`MENU_FILE`) is `<shown ids in order>[-<off ids>]` with an optional final newline, one
-character per id (`ID_CHARS`), shorter than `MENU_FILE_MAX`.
+character per item id, shorter than `MENU_FILE_MAX`. Characters and ids are not positional: the parser maps saved
+characters to ids through the generated `POD_MENU_CHAR_IDS` table and saves ids through `POD_MENU_ID_CHARS`,
+from `CHAR_TO_ID` / `ID_TO_CHAR` in `tools/pod_pages.py`; `POD_MENU_ALL_IDS` enumerates the actual sparse ids.
+Extension items own manifest-assigned reserved ids/characters: NetEase uses id `63` and character `q`, preserving
+released saved lists (`'q'` still selects NetEase), with no migration.
 
 - Each id appears at most once across both parts, with at most one `-`. Settings cannot be off.
-- Unknown characters, duplicates, a missing or oversized file: the default menu with nothing off.
+- Unknown characters, unused ids, duplicates, a missing or oversized file: the default menu with nothing off.
 - A lone newline or `-` is valid: only Extras shows.
 - Showing an item clears its off flag; hiding it returns it to Extras.
 

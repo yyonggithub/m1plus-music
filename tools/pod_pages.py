@@ -248,7 +248,9 @@ SHUFFLE_FOLDERS = 2  # folders in random order, each folder's files in order
 
 
 class Row:
-    def __init__(self, label, action, arg=0): self.label, self.action, self.arg = label, action, arg
+    def __init__(self, label, action, arg=0, id=None, char=None):
+        self.label, self.action, self.arg = label, action, arg
+        self.id, self.char = id, char
 
 
 
@@ -481,10 +483,10 @@ class Page:
 
 
 
-# The M1+ Music menu, the Classic iPod main menu adapted to the 320x480 touch screen. Nineteen customisable items (the nine menu items, the nine Extras tiles and Settings), then Extras,
-# which is always shown, always last and not customisable. The asset holds every row in the default order (an item's id is its row
-# index); patch/menu.c hides the items the user hid (the Extras page lists them unless the user turned them off there) and orders the
-# rest, as the saved list in /mnt/data/m1plus/home-menu says. Shuffle opens the Shuffle page, Artists the payload's
+# The M1+ Music menu, the Classic iPod main menu adapted to the 320x480 touch screen. Customisable items, then Extras,
+# which is always shown, always last and not customisable. The asset holds every row in manifest display order (an item's
+# stable id may be sparse; pod_menu_tap maps it to its row); patch/menu.c hides the items the user hid (the Extras page lists
+# them unless the user turned them off there) and orders the rest, as the saved list in /mnt/data/m1plus/home-menu says. Shuffle opens the Shuffle page, Artists the payload's
 # Artists list, Settings the Settings page (cards: Wi-Fi, Bluetooth, the M1+ Music pages, Playback, System,
 # Developer). Settings is hidden from the menu by default like Shuffle; it then shows on the Extras page (Tools), where it can never be turned off.
 SHUFFLE_PAGE_INDEX = page_index('m1plus_shuffle')
@@ -570,7 +572,7 @@ LSRANK_PAGE_INDEX = page_index('m1plus_lsrank')     # its Most Played ranking (a
 PCSET_PAGE_INDEX = page_index('m1plus_podcastsettings')   # Settings > Library > Podcasts
 PCDIR_PAGE_INDEX = page_index('m1plus_podcastdirectory')   # Settings > Library > Podcasts > Podcast Directory picker
 LANGUAGE_PAGE_INDEX = page_index('m1plus_language')   # Settings > General > Language picker
-ITEMS = [   # item id = index; the default order, essentials first (iPod classic style)
+ITEMS = [   # manifest display order, essentials first (iPod classic style); upstream ids are their indices
     Row('Now Playing', ACT_PLAYER),
     Row('Cover Flow', ACT_COVER),
     Row('Albums', ACT_ALBUMS),
@@ -607,22 +609,40 @@ ITEMS = [   # item id = index; the default order, essentials first (iPod classic
     # Audiobooks (docs/modules/audiobooks.md): the books in /mnt/mmc/Audiobooks and their parts; an item like the rest, hidden from the menu by default (on Extras, in Library, after Podcasts).
     Row('Audiobooks', ACT_BOOKS),
 ]
-ITEMS += [Row(r.label, r.action, r.arg) for r in ext_pages.ITEMS]
+_UPSTREAM_ITEM_IDS = ('Now Playing', 'Cover Flow', 'Albums', 'Artists', 'Songs', 'Playlists', 'Shuffle', 'Genres', 'Folders',
+                      'Favorites', 'Recently Added', 'Recently Played', 'Most Played', 'Composers', 'Hi-Res', 'Update Library',
+                      'Tidal', 'CD Ripper', 'Settings', 'Pod', 'Podcasts', 'Search', 'Radio', 'Subsonic', 'Audiobooks')
+assert tuple(r.label for r in ITEMS) == _UPSTREAM_ITEM_IDS
+_MENU_CHARS = '012345678abcdefghijklmnopqrstuvwxyz'
+for _id, _row in enumerate(ITEMS):
+    _row.id, _row.char = _id, _MENU_CHARS[_id]
+UPSTREAM_MENU_IDS = tuple(r.id for r in ITEMS)
+UPSTREAM_MENU_CHARS = tuple(r.char for r in ITEMS)
+ITEMS += [Row(r.label, r.action, r.arg, r.id, r.char) for r in ext_pages.ITEMS]
+ext_pages.check(UPSTREAM_ACTIONS)
 SETTINGS_ID = 18
-assert ITEMS[SETTINGS_ID].label == 'Settings'
-# The saved menu (/mnt/data/m1plus/home-menu, patch/menu.c) stores these ids, so they are frozen: a new item is
-# appended here and to ITEMS; never insert, remove or reorder (that silently remaps a saved menu). Display order
-# comes from DEFAULT_MENU and EXTRAS_GROUPS, not from the id.
-ITEM_IDS = ('Now Playing', 'Cover Flow', 'Albums', 'Artists', 'Songs', 'Playlists', 'Shuffle', 'Genres', 'Folders',
-            'Favorites', 'Recently Added', 'Recently Played', 'Most Played', 'Composers', 'Hi-Res', 'Update Library',
-            'Tidal', 'CD Ripper', 'Settings', 'Pod', 'Podcasts', 'Search', 'Radio', 'Subsonic', 'Audiobooks') + tuple(r.label for r in ext_pages.ITEMS)
-assert tuple(r.label for r in ITEMS[:len(ITEM_IDS)]) == ITEM_IDS, 'menu item ids are frozen: append new items, never insert or reorder'
+assert ITEMS[SETTINGS_ID].id == SETTINGS_ID and ITEMS[SETTINGS_ID].label == 'Settings'
+# The saved menu (/mnt/data/m1plus/home-menu, patch/menu.c) stores each item's stable id, so ids are frozen:
+# upstream items are 0..24 in order and an extension item carries its manifest id/char (ext_pages.ITEMS); never insert,
+# remove or reorder upstream items (that silently remaps a saved menu). Display order comes from ITEMS,
+# DEFAULT_MENU and EXTRAS_GROUPS, not from the id.
+ITEM_IDS = _UPSTREAM_ITEM_IDS + tuple(r.label for r in ext_pages.ITEMS)
+assert tuple(r.label for r in ITEMS) == ITEM_IDS, 'menu items are frozen: append new items, never insert or reorder'
+MENU_ITEMS = ITEMS   # ordered actual items, each with its stable id and saved character
+MENU_ID_MAX = 64
+ITEM_BY_ID = {r.id: r for r in MENU_ITEMS}
+assert len(ITEM_BY_ID) == len(MENU_ITEMS) and all(0 <= r.id < MENU_ID_MAX for r in MENU_ITEMS)
+assert len({r.char for r in MENU_ITEMS}) == len(MENU_ITEMS)
+ID_TO_CHAR = {r.id: r.char for r in MENU_ITEMS}
+CHAR_TO_ID = {r.char: r.id for r in MENU_ITEMS}
+POD_MENU_ID_CHARS = tuple(ord(ID_TO_CHAR[i]) if i in ID_TO_CHAR else 0 for i in range(MENU_ID_MAX))
+POD_MENU_CHAR_IDS = tuple(CHAR_TO_ID.get(chr(i), 255) for i in range(128))
+POD_MENU_ALL_IDS = tuple(r.id for r in MENU_ITEMS)
+assert len(POD_MENU_ID_CHARS) == MENU_ID_MAX and len(POD_MENU_CHAR_IDS) == 128
 DEFAULT_MENU = [1, 2, 3, 4, 5]   # the items shown by default, in order (saved string "12345"): Cover Flow, Albums, Artists, Songs, Playlists, then Extras. A minimal menu: Now Playing is not
                                     # among them (the mini player bar of the Home instance opens it, docs/modules/minibar.md), nor are Shuffle and Settings; every other item is on the Extras page,
                                     # grouped (EXTRAS_GROUPS), and Settings > Main Menu can show any of them
-assert all(0 <= i < len(ITEMS) for i in DEFAULT_MENU) and len(set(DEFAULT_MENU)) == len(DEFAULT_MENU)
-ID_CHARS = ('012345678' + 'abcdefghijklmnopqrstuvwxyz')[:len(ITEMS)]   # one saved-list character per menu item
-assert len(ID_CHARS) == len(ITEMS)
+assert all(i in ITEM_BY_ID for i in DEFAULT_MENU) and len(set(DEFAULT_MENU)) == len(DEFAULT_MENU)
 OFF_CHAR = '-'           # the saved list's separator: the item characters after it are turned off (not listed on the Extras page); at most once
 DEFAULT_OFF = []         # no item is turned off by default
 MENU_FILE_MAX = len(ITEMS) + 3   # the item characters, optional off separator, newline and NUL
@@ -633,7 +653,7 @@ MENU = Page('m1plus_menu', 'm1plus_menu_page', 'M1+ Music', rows=ITEMS + [
 
 def parse_menu_full(data):
     """(the visible items in menu order, the items turned off) from the saved list (patch/menu.c mn_load's model), or the
-    defaults. A line of item characters (ID_CHARS), then optionally OFF_CHAR and more item characters (the items the
+    defaults. A line of item characters (ID_TO_CHAR/CHAR_TO_ID), then optionally OFF_CHAR and more item characters (the items the
     Extras page leaves out), then an optional newline, shorter than the file cap. Invalid, giving the default
     ([DEFAULT_MENU], []): an unknown character, an id twice (in either part or across them), a second OFF_CHAR, or
     Settings (SETTINGS_ID) after it (it can never be turned off: it must stay reachable)."""
@@ -642,8 +662,8 @@ def parse_menu_full(data):
     if data is None or not 0 < len(data) < MENU_FILE_MAX: return default
     body = (data[:-1] if data.endswith(b'\n') else data).decode('latin-1')
     shown, sep, off = body.partition(OFF_CHAR)
-    if OFF_CHAR in off or any(c not in ID_CHARS for c in shown + off): return default
-    ids, offs = [ID_CHARS.index(c) for c in shown], [ID_CHARS.index(c) for c in off]
+    if OFF_CHAR in off or any(c not in CHAR_TO_ID for c in shown + off): return default
+    ids, offs = [CHAR_TO_ID[c] for c in shown], [CHAR_TO_ID[c] for c in off]
     if len(set(ids + offs)) != len(ids) + len(offs) or SETTINGS_ID in offs: return default
     return ids, offs
 
@@ -657,7 +677,7 @@ def format_menu(ids, off=()):
     """The saved list for the shown items and the turned-off ones, newline included (patch/menu.c mn_save). No OFF_CHAR
     when nothing is off; the off items in the Extras order (EXTRAS_ORDER)."""
     off = [i for i in EXTRAS_ORDER if i in off]
-    return ''.join(ID_CHARS[i] for i in ids) + (OFF_CHAR + ''.join(ID_CHARS[i] for i in off) if off else '') + '\n'
+    return ''.join(ID_TO_CHAR[i] for i in ids) + (OFF_CHAR + ''.join(ID_TO_CHAR[i] for i in off) if off else '') + '\n'
 
 
 # Cover Flow's own page (patch/coverflow.c fills it at runtime: the slide_menu of covers, the
@@ -879,8 +899,8 @@ def format_pulldown(shown):
     hidden = [i for i in range(len(PULLDOWN_TILES)) if i not in shown]
     return ''.join(PULLDOWN_CHARS[i] for i in shown) + ('-' + ''.join(PULLDOWN_CHARS[i] for i in hidden) if hidden else '') + '\n'
 
-# Extras (iPod style): every item the menu does not show and the user did not turn off (the asset has a row for each item, in id
-# order, same index as the menu's; patch/menu.c hides the ones the menu shows or that are off and stacks the rest in EXTRAS_ORDER,
+# Extras (iPod style): every item the menu does not show and the user did not turn off (the asset has a row for each item in manifest
+# display order, like the menu's; patch/menu.c hides the ones the menu shows or that are off and stacks the rest in EXTRAS_ORDER,
 # the same for every language). The items are in five titled groups, in a deliberate order (not alphabetical; the title is the
 # group's section header, a non-interactive caption, shown while the group has a row on the page): what plays, the library's
 # views, the song collections, the streaming services, the tools. Settings is in none: it is the Extras page's navbar button.
@@ -898,12 +918,15 @@ for _title, _extra in ext_pages.EXTRAS_ADDITIONS.items():
     else: _EXTRAS[_idx] = (_title, _EXTRAS[_idx][1] + tuple(_extra))
 EXTRAS_GROUPS = tuple(_EXTRAS)
 _LABELS = [r.label for r in ITEMS]
+_BY_LABEL = {r.label: r for r in ITEMS}
 # Settings is in no group and is never listed: the Extras page's navbar has a Settings button instead (the asset keeps its row for the
-# index, hidden by the payload), and Settings > Extras has no row for it. Its id ends EXTRAS_ORDER, and its group is the sentinel len(EXTRAS_GROUPS).
-EXTRAS_ORDER = [_LABELS.index(label) for _, group in EXTRAS_GROUPS for label in group] + [SETTINGS_ID]   # item ids, the flattened groups, then Settings
-EXTRAS_GROUP_OF = [next((g for g, (_, labels) in enumerate(EXTRAS_GROUPS) if label in labels), len(EXTRAS_GROUPS)) for label in _LABELS]   # item id -> its group (Settings: none)
+# item, hidden by the payload), and Settings > Extras has no row for it. Its id ends EXTRAS_ORDER, and its group is the sentinel len(EXTRAS_GROUPS).
+EXTRAS_ORDER = [_BY_LABEL[label].id for _, group in EXTRAS_GROUPS for label in group] + [SETTINGS_ID]   # item ids, the flattened groups, then Settings
+EXTRAS_GROUP_OF = [len(EXTRAS_GROUPS)] * MENU_ID_MAX   # item id -> its group (Settings and gaps: none)
+for _label in _LABELS:
+    EXTRAS_GROUP_OF[_BY_LABEL[_label].id] = next((g for g, (_, labels) in enumerate(EXTRAS_GROUPS) if _label in labels), len(EXTRAS_GROUPS))
 EXTRAS_TITLES = [title for title, _ in EXTRAS_GROUPS]
-assert sorted(EXTRAS_ORDER) == list(range(len(ITEMS))) and len(set(EXTRAS_TITLES)) == len(EXTRAS_GROUPS)
+assert sorted(EXTRAS_ORDER) == sorted(r.id for r in ITEMS) and len(set(EXTRAS_TITLES)) == len(EXTRAS_GROUPS)
 
 
 def extras_display(ids, off=(), cfg=False):

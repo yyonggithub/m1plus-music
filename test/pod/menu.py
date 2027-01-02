@@ -98,6 +98,16 @@ def entry_tests(ctx):
     expect(('window_open', 'm1plus_lvgl') in m.calls, 'menu_home_tap(1) opens Extras')
     m.call(PSYMS['menu_home_tap'], a0=2)
     expect(not m.calls, 'menu_home_tap past Extras does nothing')
+    iconp = m.alloc(4)
+    def menu_word(i):
+        word = m.read_cstr(m.call(PSYMS['pod_menu_word'], a0=i, a1=iconp))
+        return word, m.read_cstr(m.word(iconp))
+    ext_item = next(r for r in ext_pages.ITEMS if r.id == 63)
+    expect(menu_word(63)[0] == ext_item.label and menu_word(63)[1] != '' and menu_word(64)[0] == 'Extras' and menu_word(64)[1] != ''
+           and menu_word(25) == ('', '') and menu_word(255) == ('', ''),
+           'sparse menu ids: a real item and Extras resolve; unused and out-of-range ids have no word or icon')
+    m = Machine(); m.call(PSYMS['pod_menu_tap'], a0=25)
+    expect(not m.calls, 'pod_menu_tap ignores an unused id')
 
     # 8. Extras (iPod style): one menu row before Settings opens a page of the stock Home tiles the menu does not
     #    repeat. Each row opens its stock destination through the dispatcher with its Home id, as Songs does.
@@ -168,6 +178,8 @@ DEF_EXTRAS = ['Now Playing', 'Shuffle', 'Pod', 'Genres', 'Composers', 'Folders',
 
 
 KEY_TO_LABEL = {pod_i18n.key_for(r.label): r.label for r in pod_pages.MENU.rows}
+ALL_IDS = [r.id for r in pod_pages.ITEMS]          # actual ids in manifest display order
+ALL_CHARS = ''.join(r.char for r in pod_pages.ITEMS)   # their saved characters, in the same order
 
 
 def read_menu_home(m, count=False):
@@ -209,7 +221,7 @@ def extras_open(data=None):
     ids = list(m.u.mem_read(id_p, n))
     ngot = m.word(n_p)
     groups = [(m.u.mem_read(gr_p + g, 1)[0], m.word(st_p + 4 * g)) for g in range(ngot)]
-    labels = [pod_pages.ITEMS[i].label for i in ids]
+    labels = [pod_pages.ITEM_BY_ID[i].label for i in ids]
     return m, labels, (ids, groups)
 
 
@@ -265,7 +277,7 @@ def arrange_tests(ctx):
                        (b'a\n', ['Favorites']), (b'0ei\n', ['Now Playing', 'Composers', 'CD Ripper']), (b'0123456ad\n', items[:7] + ['Favorites', 'Most Played']),
                        (b'ihgfedcba876543210\n', items18[::-1]), (b'012345678abcdefghi', items18), (b'012345678abcdefgh', items18[:-1]),
                        (b'i0\n', ['CD Ripper', 'Now Playing']), (b'j\n', ['Settings']), (b'0j\n', ['Now Playing', 'Settings']), (b'j0', ['Settings', 'Now Playing']),
-                       (P.ID_CHARS.encode() + b'\n', items), (P.ID_CHARS[::-1].encode(), items[::-1]), (b'p\n', ['Audiobooks']), (P.ID_CHARS[-1].encode() + b'\n', [EXT_LABELS[-1]]), (b'k\n', ['Pod']), (b'l\n', ['Podcasts']), (b'm\n', ['Search']), (b'n\n', ['Radio']), (b'o\n', ['Subsonic']), (b'0m\n', ['Now Playing', 'Search']), (b'1j2\n', ['Cover Flow', 'Settings', 'Albums'])):
+                       (ALL_CHARS.encode() + b'\n', items), (ALL_CHARS[::-1].encode(), items[::-1]), (b'p\n', ['Audiobooks']), (b'q\n', [EXT_LABELS[-1]]), (b'k\n', ['Pod']), (b'l\n', ['Podcasts']), (b'm\n', ['Search']), (b'n\n', ['Radio']), (b'o\n', ['Subsonic']), (b'0m\n', ['Now Playing', 'Search']), (b'1j2\n', ['Cover Flow', 'Settings', 'Albums'])):
         for off in (b'', b'-', b'-0', b'-a\n', b'-bd'):   # the part after '-' (items turned off Extras) never changes the menu; an item both shown and off is invalid
             d = (data.rstrip(b'\n') + off).rstrip(b'\n') + b'\n' if off else data
             m = open_menu(d)
@@ -300,7 +312,7 @@ def arrange_invalid_tests(ctx):
            b'012345678abcdefghi0x\n', b'0123456789abcdefghx\n', b'x0\n', b'0x0\n', b'\nx', b'\n\n', b'0\r\n',
            b'0123456780123456', b'a' * 200, bytes(range(256)), b'01\x002\n', b'0123456789012345678901234567890123456789\n', b'0' * 1000000,
            # the item characters: unknown ones, duplicates, an uppercase letter, one too many, over the file cap
-           b'ihgfedcba876543210\n\n', P.ID_CHARS[-1].encode() * 2 + b'\n', b'pp\n', b'oo\n', b'mm\n', b'm0m\n', b'aa\n', b'A\n', b'0a0\n', b'012345678abcdefghijkoo\n', b'012345678abcdefghijk0\n', b'012345678abcdefghijklmm\n', b'012345678abcdefghija\n',
+           b'ihgfedcba876543210\n\n', ALL_CHARS[-1].encode() * 2 + b'\n', b'pp\n', b'oo\n', b'mm\n', b'm0m\n', b'aa\n', b'A\n', b'0a0\n', b'012345678abcdefghijkoo\n', b'012345678abcdefghijk0\n', b'012345678abcdefghijklmm\n', b'012345678abcdefghija\n',
            b'012345678abcdefghij\n\n', b'0123456789abcdefgh\n', b'z', b'0123456789abcdefghijklmn', b'0123456789abcdefghijklm', b'0123456789abcdefghijklmn',
            # the turned-off part: '-' once, no id in both parts, and Settings (j) never in it
            b'1-2-3\n', b'1--2\n', b'--', b'--\n', b'-\n-', b'1-1\n', b'1-21\n', b'12-1', b'0-0', b'-j\n', b'1-j\n', b'12345-j\n', b'1-2j\n', b'j-j', b'-1-\n', b'1-2\n\n',
@@ -323,39 +335,40 @@ def arrange_model_tests(ctx):
     rnd = random.Random(7)
     for _ in range(400):
         n = rnd.choice((0, 1, 2, 5, 9, 10, 11, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26))
-        pool = b'0123456789\n -jxA' if rnd.random() < 0.3 else (P.ID_CHARS + '-').encode() if rnd.random() < 0.5 else b'012345678'
+        pool = b'0123456789\n -jxA' if rnd.random() < 0.3 else (ALL_CHARS + '-').encode() if rnd.random() < 0.5 else b'012345678'
         data = bytes(rnd.choice(pool) for _ in range(n))
         if rnd.random() < 0.5:   # a valid-looking permutation with at most one '-', so the accepted case is exercised too
-            ids = list(P.ID_CHARS.encode()); rnd.shuffle(ids); ids = ids[:rnd.randrange(0, len(P.ID_CHARS) + 1)]
+            ids = list(ALL_CHARS.encode()); rnd.shuffle(ids); ids = ids[:rnd.randrange(0, len(ALL_CHARS) + 1)]
             ids.insert(rnd.randrange(0, len(ids) + 1), ord('-')) if rnd.random() < 0.8 else None
             data = bytes(ids) + rnd.choice((b'', b'\n'))
         ids, off = P.parse_menu_full(data)
         m = open_menu(data)
-        want = [P.MENU.rows[i].label for i in ids] + ['Extras']
+        want = [P.ITEM_BY_ID[i].label for i in ids] + ['Extras']
         if shown_order(m) != want: expect(False, f'parser model differs for {data!r}: {shown_order(m)} vs {want}'); break
         mx, ex, res = extras_open(data)
-        want = [P.ITEMS[i].label for i in P.EXTRAS_ORDER if i != P.SETTINGS_ID and i not in ids and i not in off]
+        want = [P.ITEM_BY_ID[i].label for i in P.EXTRAS_ORDER if i != P.SETTINGS_ID and i not in ids and i not in off]
         if ex != want: expect(False, f'parser model differs for the Extras page, {data!r}: {ex} vs {want}'); break
         err = extras_ok(res, data)
         if err: expect(False, f'Extras page, saved {data!r}: {err}'); break
     else: expect(True, 'the payload reads 400 random lists as the Python model does (the menu and the Extras page with its groups)')
-    full_chars = P.ID_CHARS.encode()
+    full_chars = ALL_CHARS.encode()
     expect(P.parse_menu(b'0123456\n') == list(range(7)) == P.parse_menu(b'0123456') and P.parse_menu(b'0e8a\n') == [0, 13, 8, 9]
-           and P.parse_menu(b'012345678abcdefghi\n') == list(range(18)) and P.parse_menu(b'012345678abcdefghijk\n') == list(range(20)) and P.parse_menu(b'012345678abcdefghijkl\n') == list(range(21)) and P.parse_menu(b'012345678abcdefghijklm\n') == list(range(22)) and P.parse_menu(b'012345678abcdefghijklmn\n') == list(range(23)) and P.parse_menu(b'012345678abcdefghijklmno\n') == list(range(24)) and P.parse_menu(b'012345678abcdefghijklmnop\n') == list(range(25)) and P.parse_menu(full_chars + b'\n') == list(range(len(P.ITEMS))) and P.parse_menu(b'm\n') == [21] and P.parse_menu(b'n\n') == [22] and P.parse_menu(b'o\n') == [23] and P.parse_menu(b'p\n') == [24] and P.parse_menu(P.ID_CHARS[-1].encode() + b'\n') == [len(P.ITEMS) - 1]
+           and P.parse_menu(b'012345678abcdefghi\n') == list(range(18)) and P.parse_menu(b'012345678abcdefghijk\n') == list(range(20)) and P.parse_menu(b'012345678abcdefghijkl\n') == list(range(21)) and P.parse_menu(b'012345678abcdefghijklm\n') == list(range(22)) and P.parse_menu(b'012345678abcdefghijklmn\n') == list(range(23)) and P.parse_menu(b'012345678abcdefghijklmno\n') == list(range(24)) and P.parse_menu(b'012345678abcdefghijklmnop\n') == list(range(25)) and P.parse_menu(full_chars + b'\n') == ALL_IDS and P.parse_menu(b'm\n') == [21] and P.parse_menu(b'n\n') == [22] and P.parse_menu(b'o\n') == [23] and P.parse_menu(b'p\n') == [24] and P.parse_menu(ALL_CHARS[-1].encode() + b'\n') == [ALL_IDS[-1]]
            and P.parse_menu(b'0j\n') == [0, 18] and P.parse_menu(b'x\n') == P.DEFAULT_MENU,
-           f'the Python model: ids 0..{len(P.ITEMS) - 1} use the merged ID_CHARS, preserving Settings and existing items; x is unknown')
+           f'the Python model: actual ids {ALL_IDS} use their stable characters, preserving Settings and existing items; x is unknown')
     expect(P.OFF_CHAR == '-' and P.DEFAULT_OFF == [] and P.format_menu(P.DEFAULT_MENU) == '12345\n' and P.format_menu(P.DEFAULT_MENU, P.DEFAULT_OFF) == '12345\n'
            and P.parse_menu_full(b'12345\n') == (P.DEFAULT_MENU, []) and P.parse_menu_full(b'12345') == (P.DEFAULT_MENU, []) and P.parse_menu_full(None) == (P.DEFAULT_MENU, [])
            and P.parse_menu_full(b'\n') == ([], []) and P.parse_menu_full(b'-\n') == ([], []) and P.parse_menu_full(b'0ea\n') == ([0, 13, 9], [])
            and P.parse_menu_full(b'12345-ab\n') == (P.DEFAULT_MENU, [9, 10]) and P.parse_menu_full(b'0-1') == ([0], [1]) and P.parse_menu_full(b'-0\n') == ([], [0])
            and P.parse_menu_full(b'0-j\n') == (P.DEFAULT_MENU, []) and P.parse_menu_full(b'0-1-2\n') == (P.DEFAULT_MENU, []) and P.parse_menu_full(b'0-0\n') == (P.DEFAULT_MENU, [])
            and P.format_menu([1, 2, 3], [10, 9]) == '123-ab\n' and P.format_menu([1], [17, 0, 13]) == '1-0ei\n'
-           and P.format_menu([], []) == '\n' and P.format_menu(list(range(len(P.ITEMS)))) == P.ID_CHARS + '\n'
-           and len(P.format_menu(list(range(10)), list(range(10, 18)) + list(range(19, len(P.ITEMS))))) < P.MENU_FILE_MAX and len(P.format_menu([], list(range(18)) + list(range(19, len(P.ITEMS))))) < P.MENU_FILE_MAX,
+           and P.format_menu([], []) == '\n' and P.format_menu(ALL_IDS) == ALL_CHARS + '\n'
+           and len(P.format_menu(ALL_IDS[:10], [i for i in ALL_IDS[10:] if i != P.SETTINGS_ID])) < P.MENU_FILE_MAX
+           and len(P.format_menu([], [i for i in ALL_IDS if i != P.SETTINGS_ID])) < P.MENU_FILE_MAX,
            'the Python model: "<shown>[-<off>]", the default 12345, the off part in the Extras order, Settings never off, the longest list fits the file cap')
     m = open_menu(b'0\n'); m.fs[MENU_FILE] = b'0\n'
     expect(m.fs[MENU_FILE] == b'0\n', 'a valid list is never rewritten by reading it')
-    m = open_menu(P.ID_CHARS[::-1].encode() + b'\n', count=PERF)
+    m = open_menu(ALL_CHARS[::-1].encode() + b'\n', count=PERF)
     if PERF: expect(m.icount < 200000, f'the longest valid list: arranging {len(P.ITEMS)} rows stays cheap ({m.icount} instructions)')
     m = open_menu(b'876543210-abcdefghi\n', count=PERF)
     if PERF: expect(m.icount < 200000, f'a long list with a long off part: loading stays cheap ({m.icount} instructions)')
@@ -370,9 +383,9 @@ def arrange_extras_tests(ctx):
     # 12. Extras: every item the menu does not show, in the fixed five-group order (pod_pages.EXTRAS_GROUPS), Settings never listed.
     full = EXTRAS_PLAY + EXTRAS_LIB + EXTRAS_COLL + EXTRAS_STREAM + EXTRAS_TOOLS
     expect(P.EXTRAS_GROUPS == tuple(zip(EXTRAS_TITLES, map(tuple, (EXTRAS_PLAY, EXTRAS_LIB, EXTRAS_COLL, EXTRAS_STREAM, EXTRAS_TOOLS)))) and P.EXTRAS_TITLES == EXTRAS_TITLES
-           and sorted(full + ['Settings']) == sorted(items) and [items[i] for i in P.EXTRAS_ORDER] == full + ['Settings']
+           and sorted(full + ['Settings']) == sorted(items) and [P.ITEM_BY_ID[i].label for i in P.EXTRAS_ORDER] == full + ['Settings']
            and [P.EXTRAS_GROUP_OF[i] for i in P.EXTRAS_ORDER] == [0] * 3 + [1] * 12 + [2] * 5 + [3] * 3 + [4] * 2 + [5] and P.EXTRAS_GROUP_OF[CU] == len(P.EXTRAS_GROUPS),
-           f'the Extras order is Play, Library, Collections, Streaming, Tools, each item once, in the written order, then Settings (in no group) ({[items[i] for i in P.EXTRAS_ORDER]})')
+           f'the Extras order is Play, Library, Collections, Streaming, Tools, each item once, in the written order, then Settings (in no group) ({[P.ITEM_BY_ID[i].label for i in P.EXTRAS_ORDER]})')
     left = lambda shown: [x for x in full if x not in shown]
     m, order, res = extras()
     want_ex = left([items[i] for i in P.DEFAULT_MENU])
@@ -396,10 +409,10 @@ def arrange_extras_tests(ctx):
     want_ex = left(items[:7] + ['Favorites', 'Most Played'])
     expect(order == want_ex and 9 not in res[0] and 12 not in res[0] and extras_ok(res, b'0123456ad\n') == '',
            f'Favorites and Most Played shown in the menu leave Extras, the others in place ({order})')
-    no_settings = P.ID_CHARS.replace(P.ID_CHARS[P.SETTINGS_ID], '').encode() + b'\n'
+    no_settings = ALL_CHARS.replace(P.ID_TO_CHAR[P.SETTINGS_ID], '').encode() + b'\n'
     m, order, res = extras(no_settings)
     expect(order == [] and res == ([], []), 'every item but Settings shown in the menu: Extras is empty (Settings is never listed)')
-    m, order, res = extras(P.ID_CHARS.encode() + b'\n')
+    m, order, res = extras(ALL_CHARS.encode() + b'\n')
     expect(order == [] and res == ([], []), 'every item shown in the menu: Extras is empty (its menu row stays)')
     m, order, res = extras(b'i0\n')
     expect(order == left(['CD Ripper', 'Now Playing']), f'a shown last tile and a shown first item both leave Extras ({order})')
@@ -417,7 +430,7 @@ def arrange_extras_tests(ctx):
            f'Favorites and Recently Added turned off: not listed; Settings not listed either ({order})')
     m, order, res = extras(b'12345j-ab\n')
     expect(order == [x for x in DEF_EXTRAS if x not in ('Settings', 'Favorites', 'Recently Added')] and extras_ok(res, b'12345j-ab') == '', f'the same with Settings shown ({order})')
-    m, order, res = extras(b'-' + P.ID_CHARS.replace('j', '').encode() + b'\n')
+    m, order, res = extras(b'-' + ALL_CHARS.replace(P.ID_TO_CHAR[P.SETTINGS_ID], '').encode() + b'\n')
     expect(order == [] and res == ([], []), 'every item but Settings turned off (nothing shown): Extras is empty')
     m, order, res = extras(b'0-0\n')
     expect(order == DEF_EXTRAS, 'an item both shown and off is invalid: the default menu, nothing off')

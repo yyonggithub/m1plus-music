@@ -17,7 +17,7 @@ void menu_home_tap(int row);
 /* the Extras page's items by group (patch/lvextras.c); group, start: each group's number and first item */
 int menu_extras_items(unsigned char id[POD_MENU_ITEMS], unsigned start[POD_EXTRAS_GROUPS],
                       unsigned char group[POD_EXTRAS_GROUPS], int *groups);
-/* patch/m1plus.c: a row of the menu page (an item's id, POD_MENU_ITEMS: Extras) */
+/* patch/m1plus.c: a row of the menu page (a stable item id, or POD_MENU_ID_MAX for Extras; gaps and out-of-range ids have no word or tap) */
 const char *pod_menu_word(unsigned id, const char **icon);
 void pod_menu_tap(unsigned id);
 /* patch/pins.c */

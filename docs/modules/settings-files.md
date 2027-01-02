@@ -50,7 +50,7 @@ anything other than the listed values.
 | `home-recent-albums` | Recent Albums | `0` off; else on |
 | `home-listening-stats` | Listening Stats card | `0` off; else on ([listens](listens.md#home-card)) |
 | `home-sections` | Home sections order | letters `d` `r` `l`, the rest follow; default `drl` ([menu](menu.md)) |
-| `home-menu` | Main Menu / Extras | item ids in order, optional `-` and hidden ids; invalid = defaults ([menu](menu.md)) |
+| `home-menu` | Main Menu / Extras | saved characters mapped to stable item ids (`tools/pod_pages.py`; extensions assign reserved ids/characters in `tools/ext_pages.py`; `'q'` preserves NetEase's saved lists), optional `-` and hidden ids; invalid = defaults ([menu](menu.md)) |
 | `listening-history` | Listening Stats | `0` off; else on ([listens](listens.md)) |
 | `keyboard-english` | English keyboard | `0` off; else on ([keyboard](keyboard.md)) |
 | `keyboard-french`, `keyboard-pinyin` | French, Chinese keyboard | `1` on; else off |

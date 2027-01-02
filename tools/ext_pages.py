@@ -2,11 +2,15 @@
 import sys
 
 
-class Row:
-    """A menu row (label, action, arg) as pod_pages.Row expects."""
+MENU_ID_MAX = 64
 
-    def __init__(self, label, action, arg=0):
+
+class Row:
+    """A menu row (label, action, arg, stable id, saved character) as pod_pages.Row expects."""
+
+    def __init__(self, label, action, arg=0, id=None, char=None):
         self.label, self.action, self.arg = label, action, arg
+        self.id, self.char = id, char
 
 
 ACTIONS = {
@@ -15,7 +19,7 @@ ACTIONS = {
 
 ITEMS = [
     # NetEase Cloud Music (docs/modules/netease.md): the independent direct-streaming service; listed on Extras in Streaming.
-    Row('NetEase Cloud Music', ACTIONS['ACT_NEMUSIC']),
+    Row('NetEase Cloud Music', ACTIONS['ACT_NEMUSIC'], id=63, char='q'),
 ]
 
 EXTRAS_ADDITIONS = {
@@ -29,13 +33,13 @@ INFO_COUNTS = {}
 
 
 def check(upstream=None):
-    """Refuse duplicate extension action ids or collisions with upstream's ACT_* globals."""
+    """Refuse duplicate extension action ids, menu labels/ids/characters or collisions with upstream."""
     ids = {}
     for name, value in ACTIONS.items():
         assert value not in ids, f'extension actions share id {value}: {ids[value]} and {name}'
         ids[value] = name
+    pod_pages = sys.modules.get('pod_pages')
     if upstream is None:
-        pod_pages = sys.modules.get('pod_pages')
         if pod_pages is not None:
             upstream = getattr(pod_pages, 'UPSTREAM_ACTIONS', None)
             if upstream is None:
@@ -49,3 +53,16 @@ def check(upstream=None):
     labels = [r.label for r in ITEMS]
     assert len(labels) == len(set(labels)), 'extension menu items repeat a label'
     assert all(r.action in ACTIONS.values() for r in ITEMS), 'extension menu item uses an unregistered action id'
+    upstream_ids = set(getattr(pod_pages, 'UPSTREAM_MENU_IDS', ())) if pod_pages is not None else set()
+    upstream_chars = set(getattr(pod_pages, 'UPSTREAM_MENU_CHARS', ())) if pod_pages is not None else set()
+    seen_ids, seen_chars = set(), set()
+    for r in ITEMS:
+        iid, ch = getattr(r, 'id', None), getattr(r, 'char', None)
+        assert isinstance(iid, int) and 0 <= iid < MENU_ID_MAX, f'extension menu item {r.label!r} id {iid!r} is not in 0..{MENU_ID_MAX - 1}'
+        assert iid not in upstream_ids, f'extension menu item {r.label!r} id {iid} collides with an upstream item'
+        assert iid not in seen_ids, f'extension menu items share id {iid}'
+        seen_ids.add(iid)
+        assert isinstance(ch, str) and len(ch) == 1 and ch != '-' and 0 < ord(ch) < 128, f'extension menu item {r.label!r} has invalid saved character {ch!r}'
+        assert ch not in upstream_chars, f'extension menu item {r.label!r} character {ch!r} is used by upstream'
+        assert ch not in seen_chars, f'extension menu items share saved character {ch!r}'
+        seen_chars.add(ch)

@@ -49,7 +49,7 @@ def library_build(h):
 def _extras(h, down=0):
     """The Extras page over Home, `down` drags towards its end."""
     X = h.sibling('lvextras'); m = home(h, recent=()); m.windows['m1plus_lvgl'] = X.OVER
-    m.call(h.PSYMS['pod_menu_tap'], a0=len(X.P.ITEMS), count=X.VH.BIG); m.top_main = X.OVER; F.rest(m)
+    m.call(h.PSYMS['pod_menu_tap'], a0=X.P.MENU_ID_MAX, count=X.VH.BIG); m.top_main = X.OVER; F.rest(m)
     for _ in range(down): F.drag(m, 430, 60)
     return F.rest(m)
 

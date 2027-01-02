@@ -18,14 +18,14 @@ class LVX(VH.LVH):
         return super()._hook(u, address, size, _)
 
     def show(self):
-        self.calls = []; self.call(PSYMS['pod_menu_tap'], a0=len(P.ITEMS), count=BIG); seen = list(self.calls)
+        self.calls = []; self.call(PSYMS['pod_menu_tap'], a0=P.MENU_ID_MAX, count=BIG); seen = list(self.calls)
         self.top_main = OVER; self.tick(40); self.settle(); self.tick(80); return seen
 
     def rows(self):
         """The labels of the page's rows as the menu file has them, and the y of each one's middle, the list at its top."""
         out, y = {}, O['NAV_H']
         for kind, key in P.extras_display(*P.parse_menu_full(self.fs.get(MENU_FILE)))[0]:
-            if kind == 'row': out[P.ITEMS[key].label] = y + ROW // 2
+            if kind == 'row': out[P.ITEM_BY_ID[key].label] = y + ROW // 2
             y += 40 if kind == 'hdr' else ROW
         return out
 

@@ -17,12 +17,13 @@ def registry_tests(ctx):
            'NetEase keeps its menu action; the removed AWTK settings card actions are gone')
     expect(P.ITEMS[-1].label == 'NetEase Cloud Music' and P.ITEMS[-1].action == P.ACT_NEMUSIC and len(P.ITEMS) == 26,
            'the 26th menu item is NetEase Cloud Music')
-    expect(P.ITEM_IDS[-1] == 'NetEase Cloud Music' and P.ID_CHARS == '012345678abcdefghijklmnopq' and len(P.ID_CHARS) == len(P.ITEMS)
-           and P.MENU_FILE_MAX == 29, 'the saved menu has a character and file cap for 26 items')
-    expect(P.parse_menu(b'q\n') == [25] and P.parse_menu(b'012345678abcdefghijklmnopq\n') == list(range(26))
-           and len(P.format_menu(list(range(26)))) < P.MENU_FILE_MAX
+    expect(P.ITEMS[-1].id == 63 and P.ITEMS[-1].char == 'q' and P.ITEM_IDS[-1] == 'NetEase Cloud Music'
+           and P.ID_TO_CHAR[63] == 'q' and P.CHAR_TO_ID['q'] == 63 and P.POD_MENU_ID_CHARS[25] == 0 and P.POD_MENU_CHAR_IDS[ord('q')] == 63
+           and P.MENU_FILE_MAX == 29, 'NetEase has stable menu id 63 and saved character q, and the file cap covers 26 items')
+    expect(P.parse_menu(b'q\n') == [63] and P.parse_menu(b'012345678abcdefghijklmnopq\n') == list(range(25)) + [63]
+           and len(P.format_menu([r.id for r in P.ITEMS])) < P.MENU_FILE_MAX
            and P.parse_menu(b'0123456789abcdefghijklmnopq\n') == P.DEFAULT_MENU,
-           'the menu model reads and writes the 26th item and still rejects unknown characters')
+           'the menu model reads and writes NetEase by q/id 63 and still rejects unknown characters')
     expect(('Streaming', ('Subsonic', 'Tidal', 'NetEase Cloud Music')) in P.EXTRAS_GROUPS,
            'NetEase Cloud Music is listed in the Streaming group of Extras')
     expect(all(k not in P.PAGE_ORDER for k in ('m1plus_nemusic', 'm1plus_nelogin', 'm1plus_netquality', 'm1plus_necache',
@@ -3367,11 +3368,18 @@ def favorites_queue_tests(ctx):
 
 
 def menu_integration_tests(ctx):
-    """Menu/page wiring: NetEase is the 26th menu row and the LVGL page entry points are exported."""
+    """Menu/page wiring: NetEase is the 26th menu row with stable id 63/saved char q, and the LVGL page entry points are exported."""
     expect = ctx.expect
     expect(pod_pages.ITEMS[-1].action == pod_pages.ACT_NEMUSIC and pod_pages.ITEMS[-1].label == 'NetEase Cloud Music'
+           and pod_pages.ITEMS[-1].id == 63 and pod_pages.ITEMS[-1].char == 'q'
+           and pod_pages.ITEM_BY_ID[63].label == 'NetEase Cloud Music'
            and not hasattr(pod_pages, 'NEMUSIC_PAGE') and not hasattr(pod_pages, 'NELOGIN_PAGE'),
-           'the menu and page registry carry NetEase with browse and Sign In in LVGL')
+           'the menu and page registry carry NetEase (stable id 63, saved q) with browse and Sign In in LVGL')
+    m = Machine(); m.fs['/mnt/data/m1plus/home-menu'] = b'q\n'
+    buf = m.alloc(544); m.u.mem_write(buf, bytes(544))
+    m.call(PSYMS['menu_home'], a0=buf, count=3000000)
+    word = m.read_cstr(m.word(buf + 12))
+    expect(word == 'NetEase Cloud Music' and m.word(buf) == 2, 'a saved home-menu q still shows NetEase as the first menu row')
     expect(all(sym in PSYMS for sym in ('nemusic_open', 'nemusic_active', 'nemusic_visible',
                                         'nemusic_open_lookup', 'nemusic_export_changed',
                                         'nelogin_open', 'nelogin_open_import', 'nelogin_state', 'nelogin_export_changed')),

@@ -121,13 +121,13 @@ def asset_tests(ctx):
     expect, P = ctx.expect, pod_pages
     item = next(i for i, r in enumerate(P.ITEMS) if r.label == 'Audiobooks')
     ext_count = len(ext_pages.ITEMS)
-    expect(item == 24 == len(P.ITEMS) - 1 - ext_count and P.ITEMS[item].action == P.ACT_BOOKS == 144 and P.ID_CHARS[item] == 'p' and item not in P.DEFAULT_MENU and P.BOOKS in P.PAGES and P.BOOKS.kind == 'books'
+    expect(item == 24 == len(P.ITEMS) - 1 - ext_count and P.ITEMS[item].action == P.ACT_BOOKS == 144 and P.ITEMS[item].char == 'p' and P.ID_TO_CHAR[item] == 'p' and item not in P.DEFAULT_MENU and P.BOOKS in P.PAGES and P.BOOKS.kind == 'books'
            and P.MENU_FILE_MAX == len(P.ITEMS) + 3 and tuple(r.label for r in P.ITEMS[-ext_count:]) == tuple(r.label for r in ext_pages.ITEMS),
            'Audiobooks is item 24 (saved as "p"), hidden from the menu by default; the extension items follow it; its page is one of the pages')
     expect(P.EXTRAS_GROUPS[1][1][-4:] == ('Podcasts', 'Audiobooks', 'Radio', 'Search') and P.EXTRAS_GROUP_OF[item] == 1 and P.parse_menu_full(b'123456p\n') == ([1, 2, 3, 4, 5, 6, 24], []) and P.format_menu([1, 2, 24]) == '12p\n',
            'Extras lists it in the Library group after Podcasts; the saved list carries it as p')
-    full = ''.join(P.ID_CHARS[i] for i in range(len(P.ITEMS)))
-    expect(P.parse_menu_full(full.encode() + b'\n')[0] == list(range(len(P.ITEMS))) and len(full) + 1 < P.MENU_FILE_MAX, 'a saved list with every item still fits the file cap')
+    full = ''.join(r.char for r in P.ITEMS)
+    expect(P.parse_menu_full(full.encode() + b'\n')[0] == [r.id for r in P.ITEMS] and len(full) + 1 < P.MENU_FILE_MAX, 'a saved list with every item still fits the file cap')
     expect(pod_i18n.key_for('Audiobooks') == 'Audiobooks' and 'Audiobooks' not in pod_i18n.BRANDS, 'the label is a translated key (13 languages)')
     on_row = PSYMS['on_row']
     rows0 = PSYMS['pod_rows_0']

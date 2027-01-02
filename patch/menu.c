@@ -1,11 +1,12 @@
 /* M1+ Music's customisable main menu: which items show, in which order, and which of the others the Extras page lists (docs/modules/menu.md).
  * LVGL draws Home and Extras (patch/lvhome.c, lvextras.c); patch/lvedit.c edits the file.
  *
- * MENU_FILE: the shown items in menu order, one character each ('0'..'8', then 'a'..'q' for the ids 9..25; ID_CHARS in tools/pod_pages.py), then
- * optionally '-' and the items turned off (Extras does not list them), then an optional newline. "12345\n" is the default. It is read strictly:
- * known characters only, no id twice (in either part or across them), '-' at most once, Settings never after it (it stays reachable), shorter than
- * POD_MENU_FILE_MAX; anything else, or no file, is the default list with nothing off (tools/pod_pages.py parse_menu_full is the model,
- * test/pod/menu.py fuzzes the two against each other).
+ * MENU_FILE: the shown items in menu order, one stable item id character each (POD_MENU_CHAR_IDS / POD_MENU_ID_CHARS
+ * in stock.h, from tools/pod_pages.py), then optionally '-' and the items turned off (Extras does not list them), then an
+ * optional newline. "12345\n" is the default. It is read strictly: known characters of actual items only, no id twice
+ * (in either part or across them), '-' at most once, Settings never after it (it stays reachable), shorter than
+ * POD_MENU_FILE_MAX; anything else, or no file, is the default list with nothing off (tools/pod_pages.py parse_menu_full
+ * is the model, test/pod/menu.py fuzzes the two against each other).
  */
 #include "offsets.inc"
 #include "stock.h"
@@ -18,16 +19,18 @@
 
 #define N POD_MENU_ITEMS
 #define CUSTOMIZE POD_SETTINGS_ID
+#define EXTRAS_ID POD_MENU_ID_MAX
 
 static struct {
     unsigned char order[N]; /* the shown items, in menu order */
     unsigned n;
-    unsigned off; /* bit id: the item is turned off (not listed on Extras); never a shown item or Settings */
+    unsigned long long off; /* bit id: the item is turned off (not listed on Extras); never a shown item or Settings */
 } mn __attribute__((section(".scratch")));
 
 static const unsigned char EX_ORDER[N] = POD_EXTRAS_ORDER; /* the Extras page's rows (item ids), top to bottom */
 
-static const unsigned char EX_GROUP[N] = POD_EXTRAS_GROUP; /* the Extras group (section header) of each item id */
+static const unsigned char EX_GROUP[POD_MENU_ID_MAX] =
+    POD_EXTRAS_GROUP; /* the Extras group (section header) of each item id */
 
 static void
 mn_defaults(void) { /* tools/pod_pages.py DEFAULT_MENU: Cover Flow, Albums, Artists, Songs, Playlists ("12345") */
@@ -38,18 +41,21 @@ mn_defaults(void) { /* tools/pod_pages.py DEFAULT_MENU: Cover Flow, Albums, Arti
     mn.off = 0;
 }
 
-/* The item id of a saved character ('0'..'8' the menu items, 'a'..'q' the Extras tiles, ids 9..25), or 255. */
+/* The stable item id of a saved character, or 255 (unknown character or unused id). */
 static unsigned mn_id(unsigned c) {
-    if (c - '0' < 9) return c - '0';
-    if (c - 'a' < 17) return 9 + c - 'a';
-    return 255;
+    static const unsigned char ids[128] = POD_MENU_CHAR_IDS;
+    static const unsigned char chars[POD_MENU_ID_MAX] = POD_MENU_ID_CHARS;
+    unsigned id;
+    if (c >= 128u || (id = ids[c]) >= POD_MENU_ID_MAX || !chars[id]) return 255;
+    return id;
 }
 
 /* The saved list, or the defaults. */
 static void mn_load(void) {
     char buf[POD_MENU_FILE_MAX];
     int fd, n;
-    unsigned i, len, part = 0, k = 0, seen = 0, off = 0;
+    unsigned i, len, part = 0, k = 0, id;
+    unsigned long long seen = 0, off = 0;
     unsigned char ord[N];
     mn_defaults();
     fd = open(MENU_FILE, 0, 0);
@@ -59,21 +65,20 @@ static void mn_load(void) {
     if (n <= 0 || n >= (int)sizeof buf) return; /* empty, or too long to be a list */
     len = (unsigned)n - (buf[n - 1] == '\n');
     for (i = 0; i < len; i++) {
-        unsigned id;
         if (buf[i] == '-') { /* the off part starts: once */
             if (part) return;
             part = 1;
             continue;
         }
         id = mn_id((unsigned char)buf[i]);
-        if (id >= N || (seen >> id & 1)) return;
-        seen |= 1u << id;
+        if (id >= POD_MENU_ID_MAX || (seen >> id & 1ULL)) return;
+        seen |= 1ULL << id;
         if (!part)
             ord[k++] = (unsigned char)id;
         else if (id == CUSTOMIZE)
             return; /* Settings can never be turned off */
         else
-            off |= 1u << id;
+            off |= 1ULL << id;
     }
     for (i = 0; i < k; i++) mn.order[i] = ord[i];
     mn.n = k;
@@ -88,7 +93,7 @@ static int mn_shown(unsigned id) {
 }
 
 /* The Extras page lists an item the menu does not show and the list did not turn off; never Settings (its button is in the page's navbar). */
-static int mn_listed(unsigned id) { return id != CUSTOMIZE && !mn_shown(id) && !(mn.off >> id & 1); }
+static int mn_listed(unsigned id) { return id != CUSTOMIZE && !mn_shown(id) && !(mn.off >> id & 1ULL); }
 
 /* The Home sections (the ids of the Sections page's rows) and their letters in SECTIONS_FILE. */
 #define SC_DAILY 0
@@ -123,7 +128,7 @@ void menu_home(lve_model *m) {
     unsigned i;
     mn_load();
     for (i = 0; i < mn.n; i++) m->row[i] = pod_menu_word(mn.order[i], &m->icon[i]);
-    m->row[i] = pod_menu_word(N, &m->icon[i]);
+    m->row[i] = pod_menu_word(EXTRAS_ID, &m->icon[i]);
     m->rows = (int)i + 1;
     mn_sections(ord);
     for (i = 0; i < SC_N; i++) m->sec_order[i] = ord[i];
@@ -150,5 +155,5 @@ int menu_extras_items(unsigned char id[POD_MENU_ITEMS], unsigned start[POD_EXTRA
 }
 
 void menu_home_tap(int row) {
-    if (row >= 0 && row <= (int)mn.n) pod_menu_tap(row < (int)mn.n ? mn.order[row] : N);
+    if (row >= 0 && row <= (int)mn.n) pod_menu_tap(row < (int)mn.n ? mn.order[row] : EXTRAS_ID);
 }

@@ -62,6 +62,31 @@ def tests():
     expect('ext_pages.check accepts its own actions and upstream action ids are preserved',
            getattr(pod_pages, 'ACT_NEMUSIC', None) in ext_pages.ACTIONS.values())
 
+    ne = next(r for r in ext_pages.ITEMS if r.label == 'NetEase Cloud Music')
+    expect('NetEase menu item has stable id 63 and saved character q',
+           ne.id == 63 and ne.char == 'q')
+    for label, item in (('duplicate menu id', ext_pages.Row('Dup Id', ne.action, 0, 63, 'r')),
+                        ('duplicate menu character', ext_pages.Row('Dup Char', ne.action, 0, 62, 'q')),
+                        ('upstream menu character', ext_pages.Row('Upstream Char', ne.action, 0, 62, 'p'))):
+        saved_items = list(ext_pages.ITEMS)
+        try:
+            ext_pages.ITEMS.append(item)
+            try:
+                ext_pages.check(); rejected = False
+            except Exception:
+                rejected = True
+        finally:
+            ext_pages.ITEMS[:] = saved_items
+        expect('ext_pages.check rejects a ' + label, rejected)
+
+    expect('menu parser maps saved q to NetEase id 63',
+           pod_pages.parse_menu_full(b'q\n') == ([63], [])
+           and pod_pages.format_menu([63]) == 'q\n'
+           and pod_pages.parse_menu(b'012345678abcdefghijklmnopq\n') == list(range(25)) + [63])
+    expect('generated menu id/char tables keep gaps unused and preserve q',
+           pod_pages.POD_MENU_ID_CHARS[25] == 0 and pod_pages.POD_MENU_CHAR_IDS[ord('q')] == 63
+           and pod_pages.MENU_ID_MAX == 64 and pod_pages.ITEM_BY_ID[63].label == 'NetEase Cloud Music')
+
     migrated = dict(ext_i18n.specs(pod_i18n._t))
     expect('pod_i18n.TEXT keeps every migrated extension key',
            migrated and all(k in pod_i18n.TEXT and pod_i18n.TEXT[k] == v for k, v in migrated.items()))
