@@ -859,7 +859,7 @@ def shared_playback_ui_tests(ctx):
 def extension_seam_tests(ctx):
     """Neutral extension API defaults, ordinary local records and the staged boot order."""
     expect = ctx.expect
-    api = ('ext_rec_owned', 'ext_path_owned', 'ext_rec_remote', 'ext_rec_server', 'ext_rec_fav', 'ext_path_fav',
+    api = ('ext_rec_owned', 'ext_path_owned', 'ext_rec_remote', 'ext_rec_server', 'ext_rec_fav', 'ext_rec_liked', 'ext_path_fav',
            'ext_rec_fav_gen', 'ext_rec_likes_needed', 'ext_likes_sync', 'ext_likes_gen', 'ext_rec_likes_sync',
            'ext_rec_fav_toggle', 'ext_rec_lookup', 'ext_rec_lookup_available', 'ext_rec_cover', 'ext_rec_now_cover',
            'ext_rec_thumb', 'ext_cover_gen', 'ext_rec_cover_ver', 'ext_rec_song_id', 'ext_rec_size', 'ext_rec_level',
@@ -877,6 +877,7 @@ def extension_seam_tests(ctx):
            and m.call(PSYMS['ext_rec_server'], a0=0, count=2_000_000) == 0,
            'non-extension record/path queries return neutral 0')
     expect(s32(m.call(PSYMS['ext_rec_fav'], a0=0, count=2_000_000)) == -2
+           and m.call(PSYMS['ext_rec_liked'], a0=0, count=2_000_000) == 0
            and s32(m.call(PSYMS['ext_path_fav'], a0=m.cstr('/mnt/mmc/song.mp3'), count=2_000_000)) == -2
            and s32(m.call(PSYMS['ext_rec_lookup'], a0=0, a1=0, count=2_000_000)) == -1
            and s32(m.call(PSYMS['ext_lyric_state'], count=2_000_000)) == -1
@@ -899,11 +900,12 @@ def extension_seam_tests(ctx):
            and m.word(hand) == 0,
            'non-extension cover/info/lyric queries return neutral defaults (NULL/-1/0)')
     m.u.mem_write(hand, bytes(4))
-    paths = [m.read_cstr(m.call(PSYMS['ext_setting_file_path'], a0=i, count=2_000_000)) for i in range(2)]
-    expect(m.call(PSYMS['ext_setting_file_count'], count=2_000_000) == 2
-           and paths == ['/mnt/data/m1plus/netease-quality', '/mnt/data/m1plus/netease-cache']
-           and m.call(PSYMS['ext_setting_file_path'], a0=2, count=2_000_000) == 0,
-           f'the extension setting files are the two NetEase files in order ({paths})')
+    import ext_pages
+    paths = [m.read_cstr(m.call(PSYMS['ext_setting_file_path'], a0=i, count=2_000_000)) for i in range(len(ext_pages.SETTING_FILES))]
+    expect(m.call(PSYMS['ext_setting_file_count'], count=2_000_000) == len(ext_pages.SETTING_FILES)
+           and paths == ['/mnt/data/m1plus/' + name for name in ext_pages.SETTING_FILES]
+           and m.call(PSYMS['ext_setting_file_path'], a0=len(ext_pages.SETTING_FILES), count=2_000_000) == 0,
+           f'the extension setting files match ext_pages.SETTING_FILES in order ({paths})')
 
     # An ordinary local record stays on the stock paths through the neutral defaults.
     m = Machine()

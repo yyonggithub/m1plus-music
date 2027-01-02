@@ -131,7 +131,9 @@ static void lvk_row(int a, lyq_row *out) {
         out->title = qp_htext(e), out->sub = e->artist;
     } else if (rec) {
         out->title = qp_text(rec), out->sub = cc_str(rec, REC_ARTIST);
-        {
+        if (ext_rec_owned(rec))
+            out->star = ext_rec_liked(rec);
+        else {
             int fav = ext_rec_fav(rec);
             out->star = fav != -2 ? fav > 0 : (!qp_srv(rec) && !lvk_cache(rec) && !qp_stream() && fs_has_rec(rec));
         }
@@ -154,7 +156,7 @@ static int lvk_picture(void *rec, unsigned side, int radius, unsigned *px) {
     else if (bk_is_path(path))
         file = qp_book_url(&lvk.art, rec);
     else if (qp_srv(rec)) {
-        if (ext_rec_remote(rec)) {
+        if (ext_rec_owned(rec)) {
             memcpy(url, "file://", 8);
             r = ext_rec_thumb(rec, url + 7, sizeof url - 7);
         } else {

@@ -33,7 +33,7 @@ KEEP = [
     'ne_likes_sync', 'ne_lyric_state', 'ne_lyric_retry', 'ne_parse_playlist_info', 'ne_play_start_cached', 'ne_play_timer_active',
     'ne_playlist_info_free', 'ne_quality_get', 'ne_quality_set', 'ne_rec_song_id', 'ne_stream_budget_shrink', 'ne_stream_disk_bytes',
     'stock_start_playqueue_trampoline',
-    'ext_rec_owned', 'ext_path_owned', 'ext_rec_remote', 'ext_rec_server', 'ext_rec_fav', 'ext_path_fav',
+    'ext_rec_owned', 'ext_path_owned', 'ext_rec_remote', 'ext_rec_server', 'ext_rec_fav', 'ext_rec_liked', 'ext_path_fav',
     'ext_rec_fav_gen', 'ext_rec_likes_needed', 'ext_likes_sync', 'ext_likes_gen', 'ext_rec_likes_sync',
     'ext_rec_fav_toggle', 'ext_rec_lookup', 'ext_rec_lookup_available', 'ext_rec_cover', 'ext_rec_now_cover',
     'ext_rec_thumb', 'ext_cover_gen', 'ext_rec_cover_ver', 'ext_rec_song_id', 'ext_rec_size', 'ext_rec_level',
@@ -44,9 +44,7 @@ KEEP = [
 
 FUNCTIONS = {}
 DATA = {}
-LIBC = {
-    'pthread_self': ('unsigned long', 'void'),
-}
+LIBC = {}
 
 STOCK_H = [
     'extern int stock_start_playqueue_trampoline(int);',
@@ -95,7 +93,3 @@ def harness_handlers():
         name = h['target'][3:] if h['target'].startswith('ne_') else h['target']
         out[hex(h['resume'])] = name
     return out
-
-
-def manifest_hooks(ps):
-    return {h['key']: {'addr': h['addr'], 'target': ps[h['target']]} for h in HOOKS}

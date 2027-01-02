@@ -13,8 +13,9 @@ def registry_tests(ctx):
     expect = ctx.expect
     P = pod_pages
     expect(getattr(P, 'ACT_NEMUSIC', None) == 236
+           and max(P._ACTS) == P.ACT_NEMUSIC and all(n not in P._ACTS for n in (237, 238, 239))
            and not any(hasattr(P, x) for x in ('ACT_NEQUAL', 'ACT_NEQUALSET', 'ACT_NECACHE', 'ACT_NECACHESET')),
-           'NetEase keeps its menu action; the removed AWTK settings card actions are gone')
+           'NetEase keeps its menu action as the highest id (236); 237-239 stay unused and the removed AWTK settings card actions are gone')
     expect(P.ITEMS[-1].label == 'NetEase Cloud Music' and P.ITEMS[-1].action == P.ACT_NEMUSIC and len(P.ITEMS) == 26,
            'the 26th menu item is NetEase Cloud Music')
     expect(P.ITEMS[-1].id == 63 and P.ITEMS[-1].char == 'q' and P.ITEM_IDS[-1] == 'NetEase Cloud Music'
@@ -3296,7 +3297,7 @@ def playlist_ui_asset_tests(ctx):
 
 
 def favorites_queue_tests(ctx):
-    """LVGL Queue liked stars and covers (patch/lvqueue.c): NetEase rows use ne_rec_liked, ne_rec_thumb and ne_likes_gen; local rows keep fs_has_rec and never ask NetEase."""
+    """LVGL Queue liked stars and covers (patch/lvqueue.c): NetEase rows use ext_rec_liked (ne_rec_liked), ext_rec_thumb and ne_likes_gen; local rows keep fs_has_rec and never ask NetEase."""
     expect = ctx.expect
     L = sibling('lvgl')
 
@@ -3305,7 +3306,7 @@ def favorites_queue_tests(ctx):
         v = m.word(p + O['REC_ID'])
         return v - (1 << 32) if v >= 1 << 31 else v
 
-    def make(net=True, liked=0):
+    def make(net=True, liked=0, ready=1):
         m = L.playing()
         m.install_libcstl()
         recs = m.songs
@@ -3330,7 +3331,7 @@ def favorites_queue_tests(ctx):
         iso.add('ne_rec_liked', liked_fn)
         iso.add('ne_rec_thumb', lambda mm, a0, a1, a2, a3: (calls['thumb'].append(rid_of(mm, a0)), -1)[1])
         iso.add('ne_likes_gen', lambda mm, a0, a1, a2, a3: state['gen'])
-        iso.add('ne_likes_ready', lambda mm, a0, a1, a2, a3: 1)
+        iso.add('ne_likes_ready', lambda mm, a0, a1, a2, a3: ready)
         iso.add('sba_rec_cover', lambda mm, a0, a1, a2, a3: (calls['sba'].append(rid_of(mm, a0)), -1)[1])
         return m, ids, state, calls
 
@@ -3355,6 +3356,16 @@ def favorites_queue_tests(ctx):
     expect(m.frame() == first, 'clearing the likes repaints the unstarred rows')
     expect(not [c for c in m.calls if c[0] in ('checkFavExist', 'addMyFav', 'deleteMusicFromFav')],
            'unliked NetEase queue rows call no stock myfav')
+    m.destroy()
+
+    # loaded likes show on Queue rows even before the full likes set is ready
+    m, ids, state, calls = make(net=True, liked=0, ready=0)
+    m.calls = []; m.did.clear()
+    m.tap_at(288, 420); m.settle(); m.tick(60)
+    unliked = m.frame()
+    state['liked'] = 1; state['gen'] += 1
+    m.tick(40); m.settle()
+    expect(m.frame() != unliked, 'loaded NetEase likes show on Queue rows while the full likes set is not ready yet')
     m.destroy()
 
     # a local queue row never asks NetEase for its star

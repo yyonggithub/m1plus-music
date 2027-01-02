@@ -452,7 +452,7 @@ def patch(raw, payload, syms):
         target = syms[name]
         pod.check(PLAYER_BASE <= target < PLAYER_BASE + len(payload), f'{name} outside the payload')
         struct.pack_into('<I', image, pod.fileoff(image, a), target)
-    ext_player.patch(image, syms, pod)
+    ext_player.patch(image, syms, pod, len(payload))
     seg_off = pod.append_payload(image, payload, PLAYER_BASE)
     return bytes(image), seg_off
 

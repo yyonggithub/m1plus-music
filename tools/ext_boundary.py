@@ -14,13 +14,15 @@ if TOOLS not in sys.path: sys.path.insert(0, TOOLS)
 
 ROOTS = ('patch', 'tools', 'test', 'docs')
 SYMBOL_PATTERNS = tuple(re.compile(p) for p in (
-    r'\b(?:neapi|neaudio|necode|necover|nedl|neexport|nelist|nelogin|nelyric|neparse|neplay|nequal|nestream|netag)\b',
-    r'\bne_(?:rec|cache|likes|lyric|play|api|stream|dl|export|quality|queue|start_playqueue|cover)_?\w*',
+    r'\b(?:neapi|neaudio|necode|necover|nedl|neexport|nelist|nelogin|nelyric|neparse|neplay|nequal|nequeue|nestream|netag)\b',
+    r'\bne_[a-z][a-z0-9_]*\b',
     r'\bnemusic_\w*',
     r'\blvne(?!t\b)\w*',   # lvnet is the generic network test module
     r'\bACT_NEMUSIC\b',
     r'\bpod_open_ne\w*',
-    r'\bNE_(?:CACHE|LYRIC|ROWS|ID|KIND|QUALITY|ROW|KEEP|ExportING)\w*',
+    r'\bNE_(?!SONG\b|TEXT\b)[A-Z0-9_]+\b',   # NE_SONG/NE_TEXT are upstream online-art test keys
+    r'\bm1plus_ne(?!tservice|xtalbum)\w*',   # fork page keys (m1plus_netservice/nextalbum are upstream)
+    r'\bm1plus_lupick\b',
 ))
 UI_STRINGS = ('NetEase Cloud Music', 'NetEase likes are read-only', 'Scan with NetEase Cloud Music',
               'NetEase Settings', 'NetEase Cache')
@@ -36,7 +38,7 @@ def _is_fork(rel):
         return True
     if re.fullmatch(r'patch/ne(?:api|audio|code|cover|dl|export|list|login|lyric|parse|play|queue|qual|stream|tag)\w*\.[ch]', rel):
         return True
-    if re.fullmatch(r'test/pod/(?:lvne\w*|ne(?:tease|export|play_audit|power|quality|queue)\w*)\.py', rel):
+    if re.fullmatch(r'test/pod/(?:lvne(?!t\b)\w*|ne(?:tease|export|play_audit|power|quality|queue)\w*)\.py', rel):
         return True
     return bool(re.fullmatch(r'tools/(?:ext_\w*|necode)\.py', rel))
 
@@ -53,7 +55,7 @@ def shared_files(root='.'):
             for name in sorted(files):
                 rel = (Path(d) / name).relative_to(root).as_posix()
                 ext = os.path.splitext(name)[1]
-                if ext in ('.c', '.h', '.py', '.md') and not _is_fork(rel):
+                if ext in ('.c', '.h', '.py', '.md', '.inc') and not _is_fork(rel):
                     out.append(rel)
     return out
 
@@ -86,11 +88,28 @@ def tests():
                [(rel, n) for rel, n, _ in got] == [('patch/lvplay.c', 1)] and 'ne_rec_ours(rec)' in got[0][2])
 
     with tempfile.TemporaryDirectory() as td:
+        for rel, text in (
+                ('patch/uses.c', '#include "nequeue.h"\nstatic int f(void *r) { return ne_liked(r); }\n'),
+                ('patch/consts.h', '#define SOME_FLAG NE_QUEUE_BUSY\n'),
+                ('patch/values.inc', '#define SOME_VALUE NE_OK\n'),
+                ('test/pod/lvnet.py', 'x = lvne_open()\n'),
+                ('test/pod/shared.py', "KEYS = ('m1plus_nemusic',)\n")):
+            p = Path(td, rel); p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(text)
+        got = violations(td)
+        expect('shared nequeue include, ne_liked, NE_* constant, lvnet.py, .inc and page-key references are flagged',
+               [(rel, n) for rel, n, _ in got] == [('patch/consts.h', 1), ('patch/uses.c', 1), ('patch/uses.c', 2),
+                                                    ('patch/values.inc', 1), ('test/pod/lvnet.py', 1), ('test/pod/shared.py', 1)]
+               and any('nequeue.h' in line for _, _, line in got))
+
+    with tempfile.TemporaryDirectory() as td:
         pc = Path(td, 'patch/pcnet.c'); pc.parent.mkdir(parents=True)
         pc.write_text("/* NetEase's online-art service: NetEase Cloud Music covers and lyrics (pn_netease_take). */\n")
         i18n = Path(td, 'tools/pod_i18n.py'); i18n.parent.mkdir(parents=True)
         i18n.write_text("TEXT = [_t('NetEase', 'NetEase', 'NetEase')]\n")
-        expect('upstream online-art NetEase mentions are allowed', violations(td) == [])
+        oa = Path(td, 'test/pod/onlineart.py'); oa.parent.mkdir(parents=True)
+        oa.write_text("NE_SONG, NE_TEXT = 'https://music.163.com/api/search/get', 'https://music.163.com/api/song/media'\n")
+        expect('upstream online-art NetEase mentions and keys are allowed', violations(td) == [])
 
     expect('live shared tree has no NetEase references without an allow-list',
            violations(ROOT) == [])

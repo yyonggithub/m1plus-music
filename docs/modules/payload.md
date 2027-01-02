@@ -123,7 +123,7 @@ Sites without a number:
 | All Playback Settings Equalizer row (asm stub `pod_eq_site`) | [peq](peq.md) | stock page |
 | `mclGetPlayMode` display sites (`sh_display_mode`) | [shuffle](shuffle.md) | stock mode |
 | `scroll_view` before-children slot, a data word (empty in stock) | [gestures](gestures.md) | empty slot |
-| NetEase `start_playqueue` prologue hook (`ne_start_playqueue`, called Hook 51 in [NetEase](netease.md#playback); installed from `tools/ext_pod.py` `HOOKS`) | [NetEase](netease.md) | stock `start_playqueue` |
+| NetEase `start_playqueue` prologue hook (`ne_start_playqueue`, legacy "Hook 51", not row 51; [NetEase](netease.md#playback); installed from `tools/ext_pod.py` `HOOKS`) | [NetEase](netease.md) | stock `start_playqueue` |
 | hciplayer (second binary, own payload through its spare `PT_NULL`, `tools/mod_player.py` with `tools/ext_player.py`): a data word and branch words, no prologue hook | [peq](peq.md), [stereo](stereo.md), [streamtap](streamtap.md) | filter passes audio through (also with `/mnt/mmc/m1plus-off`) |
 
 Rules:

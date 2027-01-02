@@ -47,11 +47,11 @@ def check_stock(raw, pod):
         pod.check(_word(raw, addr, pod) == old, f'{addr:#x} ({name}): {_word(raw, addr, pod):#010x} != {old:#010x}')
 
 
-def patch(image, syms, pod):
+def patch(image, syms, pod, payload_len):
     from mod_player import PLAYER_BASE
     for addr, _, name in CALL_EDITS:
         target = syms[name]
-        pod.check(PLAYER_BASE <= target < PLAYER_BASE + 0x10000, f'{name} outside the payload')
+        pod.check(PLAYER_BASE <= target < PLAYER_BASE + payload_len, f'{name} outside the payload')
         struct.pack_into('<I', image, pod.fileoff(image, addr), 0x0c000000 | target >> 2)
 
 

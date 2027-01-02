@@ -2,11 +2,14 @@
  * capabilities without naming an extension; non-extension records and paths return the neutral defaults. */
 #pragma once
 
+#define EXT_SETTING_FILE_MAX 16 /* extension setting files appended after the shared table (patch/setfiles.c) */
+
 int ext_rec_owned(void *rec);
 int ext_path_owned(const char *path);
 int ext_rec_remote(void *rec); /* ext_rec_owned(rec) || ext_path_owned(REC_PATH) */
 int ext_rec_server(void *rec); /* extension record or cache path classified as server/read-only */
 int ext_rec_fav(void *rec); /* -2 not extension, -1 hidden, 0/1 state */
+int ext_rec_liked(void *rec); /* loaded extension like state; 0 for non-extension records */
 int ext_path_fav(const char *path); /* -2 not extension, -1 hidden */
 unsigned ext_rec_fav_gen(void *rec); /* 0 when not extension */
 int ext_rec_likes_needed(void *rec); /* 1 when this record's like state should be loaded */

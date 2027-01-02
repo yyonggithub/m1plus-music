@@ -126,8 +126,7 @@ static const struct sf_file sf_base[] = {
     {HOMESWIPE_FILE, K_CHAR},
 };
 #define SF_BASE (sizeof sf_base / sizeof sf_base[0])
-#define SF_EXT_MAX 16 /* extension setting files appended after the base table */
-#define SF_FILES (SF_BASE + SF_EXT_MAX)
+#define SF_FILES (SF_BASE + EXT_SETTING_FILE_MAX)
 #define SF_SETTING 5 /* the first setting file's row: the rows before it (guard files, folder) are never deleted */
 
 static char sf_val[SF_FILES][24] __attribute__((section(".scratch")));
@@ -137,7 +136,7 @@ static unsigned char sf_has[SF_FILES] __attribute__((section(".scratch")));
 static unsigned sf_ext_count(void) {
     int n = ext_setting_file_count();
     if (n < 0) n = 0;
-    return n > SF_EXT_MAX ? SF_EXT_MAX : (unsigned)n;
+    return n > EXT_SETTING_FILE_MAX ? EXT_SETTING_FILE_MAX : (unsigned)n;
 }
 static unsigned sf_total(void) { return SF_BASE + sf_ext_count(); }
 static const char *sf_path(unsigned i) {
@@ -267,7 +266,7 @@ int setfiles_old_delete_all(void) {
     return left ? -1 : 0;
 }
 
-/* Row idx's text (0 .. SF_FILES - 1), as read when the page opened. */
+/* Row idx's text (0 .. sf_total() - 1), as read when the page opened. */
 void setfiles_stat(int idx, char *buf, unsigned n) {
     snprintf(buf, n, "%s", idx >= 0 && (unsigned)idx < sf_total() ? sf_val[idx] : "");
 }

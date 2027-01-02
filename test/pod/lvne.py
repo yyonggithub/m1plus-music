@@ -2822,15 +2822,29 @@ def settings_tests(ctx):
 
 
 def i18n_tests(ctx):
-    """NetEase artist browsing texts fit their chips and rows in every language."""
+    """NetEase artist browsing texts fit their chips and rows in every language; extension menu labels fit their rows."""
     expect = ctx.expect
     from awtk_text import Ttf, StbText
-    import pod_i18n
+    import cdefs, ext_pages, pod_i18n
     LOC = pod_i18n.LOCALES
     font = Ttf(os.path.join(WORK, 'rootfs/release/assets/default/raw/fonts/default.ttf'))
     stbs = {}
     width = lambda text, px: (stbs.get(px) or stbs.setdefault(px, StbText(font, px))).layout(text)[1]
     tr_text = lambda loc, key: pod_i18n.tr(loc, key)
+    # Extension menu labels: strict on Home and Extras; Main Menu rows are ellipsized by lvu_fit only in these languages.
+    A = cdefs.defines(os.path.join(ROOT, 'patch', 'offsets.inc'))
+    hom, lve, lvx = (cdefs.defines(os.path.join(ROOT, 'patch', *f)) for f in (('lvgl', 'lvhom.c'), ('lvedit.c',), ('lvextras.c',)))
+    edit_room = A['SG_HANDLE_X'] - lve['LVE_TEXT_X'] - A['SG_SEL_COL']
+    home_room = hom['ROW_END'] - hom['ROW_X']
+    extras_room = A['LIST_TEXT_X'] + A['LIST_TEXT_W_CHEV'] - lvx['LVX_TEXT_X']
+    label = lambda loc, english: tr_text(loc, pod_i18n.key_for(english)) if pod_i18n.key_for(english) else english
+    ext_labels = [r.label for r in ext_pages.ITEMS]
+    over = [(what, e, loc) for loc in LOC for e in ext_labels
+            for what, room in (('Home', home_room), ('Extras', extras_room)) if width(label(loc, e), 21) > room]
+    expect(not over, f'extension menu labels fit Home and Extras in all 13 languages ({over[:8]})')
+    allowed = {('Main Menu', e, loc) for e in ext_labels for loc in ('en_US', 'fr_FR', 'ge_DE', 'sp_ES', 'it_IT', 'po_PL', 'ru_RU', 'uk_UK')}
+    cut = {('Main Menu', e, loc) for e in ext_labels for loc in LOC if width(label(loc, e), 21) > edit_room}
+    expect(cut == allowed, f'extension Main Menu rows are ellipsized only in the allowed languages ({sorted(cut ^ allowed)[:8]})')
     # NetEase artist browsing (patch/lvne.c): the keys exist in every table and fit their 16 px filter chips
     # (4 px minimum padding and 2 px gap on area/type, 12 px padding on the initial labels) and the 222 px artist/menu
     # row text (20 px) in all 13 languages. Area/type wrap into x 5..315; only multi-chip lines stretch to fill it.

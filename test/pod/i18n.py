@@ -2,7 +2,7 @@
 the stock translation, every language's payload output, widths per language, glyphs in the shipped font."""
 import ast, collections, os, re, stat
 from harness import *   # noqa: F401,F403  (test/patch.py initialises the harness before loading a module)
-import build, cdefs, awtk_strings, awtk_style, ext_pages, pcregion, pod_i18n, pod_keyboard, mod_nowplaying as mn
+import build, cdefs, awtk_strings, awtk_style, pcregion, pod_i18n, pod_keyboard, mod_nowplaying as mn
 from awtk_text import Ttf, StbText
 
 RAW = os.path.join('rootfs', 'release', 'assets', 'default', 'raw')
@@ -263,7 +263,7 @@ def run(ctx):
     expect(not over, f'every settings row, header and page title fits in all 13 languages ({over[:40]})')
     # Home's rows (patch/lvgl/lvhom.c), the Extras page's (patch/lvextras.c) and those of the pages with an order to set (patch/lvedit.c: a mark before the text, a handle after it)
     hom, lve, lvx, lvp = (cdefs.defines(os.path.join(ROOT, 'patch', *f)) for f in (('lvgl', 'lvhom.c'), ('lvedit.c',), ('lvextras.c',), ('lvpage.h',)))
-    menu = [r.label for r in pod_pages.ITEMS]
+    menu = [r.label for r in pod_pages.UPSTREAM_ITEMS]
     edit_room, edit_title = A['SG_HANDLE_X'] - lve['LVE_TEXT_X'] - A['SG_SEL_COL'], A['NAV_VIEW_X'] - A['NAV_TITLE_X'] - 4
     over = []
     for loc in LOC:
@@ -273,11 +273,8 @@ def run(ctx):
             over += [(what, e, loc, width(say(e), 21), room) for e in labels if width(say(e), 21) > room]
         over += [(t, 'title', loc) for t in ('Main Menu', 'Extras', 'Sections', 'Control Center') if width(say(t), 20) > edit_title]
         over += [(t, 'header', loc) for t in pod_pages.EXTRAS_TITLES + pod_pages.MENUCFG_TITLES + pod_pages.PULLDOWN_TITLES if width(say(t), 18) > 320 - 36 or len(say(t).encode()) >= lvp['LVL_HDR_MAX']]
-    # The Control Center edit navbar title (Japanese, Russian) and extension Main Menu rows that overflow
-    # are drawn with lvu_fit's ellipsis.
+    # The Control Center edit navbar title (Japanese, Russian) is drawn with lvu_fit's ellipsis.
     cut = {('Control Center', 'title', l) for l in ('ja_JP', 'ru_RU')}
-    cut |= {('Main Menu', r.label, l) for r in ext_pages.ITEMS for l in LOC
-            if width(tr_text(l, pod_i18n.key_for(r.label)) if pod_i18n.key_for(r.label) else r.label, 21) > edit_room}
     expect({o[:3] for o in over} == cut, f'the rows, headers and titles of Home, Extras and the pages with an order to set fit in all 13 languages ({sorted({o[:3] for o in over} ^ cut)})')
     # Now Playing's close tip (patch/nowplaying.c np_tip_poll): a wrapped 18 px label TIP_TEXT[2] px wide, words break at spaces (a text with none, or a word longer than the line, breaks anywhere), at most TIP_LINES lines
     def wrap_count(text, px, room):

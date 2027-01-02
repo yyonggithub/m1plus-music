@@ -19,9 +19,10 @@ The contract is grouped by shared concern rather than mirroring provider interna
 - **Record and path identity:** `ext_rec_owned`, `ext_path_owned`, `ext_rec_remote` and `ext_rec_server` classify a
   record or path as extension-owned, a server/read-only stream or a cache path. Source selection, history, scrobbling,
   queue restore, Online Art and server-track UI use these instead of testing a provider.
-- **Favourites and likes:** `ext_rec_fav`, `ext_path_fav`, `ext_rec_fav_gen`, `ext_rec_likes_needed`,
+- **Favourites and likes:** `ext_rec_fav`, `ext_rec_liked`, `ext_path_fav`, `ext_rec_fav_gen`, `ext_rec_likes_needed`,
   `ext_likes_sync`, `ext_likes_gen`, `ext_rec_likes_sync` and `ext_rec_fav_toggle` expose the read-only favourite state
-  and its generation; the toggle capability owns the read-only feedback and never writes a local favourite.
+  and its generation; `ext_rec_liked` is the loaded like flag for rows that show partial state before full readiness,
+  and the toggle capability owns the read-only feedback and never writes a local favourite.
 - **Covers, lookup and info:** `ext_rec_cover`, `ext_rec_now_cover`, `ext_rec_thumb`, `ext_cover_gen`,
   `ext_rec_cover_ver`, `ext_rec_song_id`, `ext_rec_size`, `ext_rec_level`, `ext_level_label`, `ext_rec_info_ver`,
   `ext_rec_info_place`, `ext_rec_lookup` and `ext_rec_lookup_available` serve cover resolution, album/artist lookup
@@ -38,8 +39,9 @@ The contract is grouped by shared concern rather than mirroring provider interna
   Queue page refresh.
 - **Navigation, destination picker and settings files:** `ext_open_row` dispatches an extension-owned menu/page action
   from the shared row handler; `ext_destination_closed` releases an extension destination picker without choosing.
-  `ext_setting_file_count` and `ext_setting_file_path` append extension-owned settings files after the upstream table
-  in `patch/setfiles.c`, preserving the Settings Files row order and indices.
+  `ext_setting_file_count` and `ext_setting_file_path` append extension-owned settings files (up to
+  `EXT_SETTING_FILE_MAX`) after the upstream table in `patch/setfiles.c`, preserving the Settings Files row order and
+  indices.
 
 Shared files keep the single decision or branch around the call. Provider workers, locks, caches and state stay in the
 provider; no heap, timer, thread or paint/main-loop work is added for the boundary. Extension files are compiled

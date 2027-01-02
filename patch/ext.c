@@ -38,6 +38,8 @@ int ext_rec_fav(void *rec) {
     return -2;
 }
 
+int ext_rec_liked(void *rec) { return ne_rec_ours(rec) && ne_rec_liked(rec) != 0; }
+
 int ext_path_fav(const char *path) { return path && ne_cache_path_ours(path) ? -1 : -2; }
 
 unsigned ext_rec_fav_gen(void *rec) { return ne_rec_ours(rec) ? ne_likes_gen() : 0; }
@@ -146,9 +148,11 @@ int ext_open_row(int action) {
 
 void ext_destination_closed(void) { ne_export_disarm(); }
 
-int ext_setting_file_count(void) { return 2; }
+static const char *const ext_setting_files[] = {NEQUAL_FILE, NE_CACHE_FILE};
+
+int ext_setting_file_count(void) { return (int)(sizeof ext_setting_files / sizeof ext_setting_files[0]); }
 
 const char *ext_setting_file_path(int i) {
-    static const char *const files[] = {NEQUAL_FILE, NE_CACHE_FILE};
-    return i >= 0 && i < (int)(sizeof files / sizeof files[0]) ? files[i] : (const char *)0;
+    return i >= 0 && i < (int)(sizeof ext_setting_files / sizeof ext_setting_files[0]) ? ext_setting_files[i]
+                                                                                       : (const char *)0;
 }

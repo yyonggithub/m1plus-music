@@ -3,7 +3,7 @@
  *
  * Copyright (c) 2026 Xin. MIT licence (see LICENSE).
  *
- * Six stock stream_read_internal call sites (tools/mod_player.py STREAM_READ_CALLS) become streamtap_read, which
+ * Six stock stream_read_internal call sites (tools/ext_player.py CALL_EDITS) become streamtap_read, which
  * calls stock first and always returns stock's value and buffer unchanged. While demo's control file is valid and
  * not killed, reads of an http(s) URL whose host is the control host or its subdomain are also copied to
  * STREAMTAP_DIR/<url-hash>-<gen>.part; a successful EOF writes the matching .done record for demo to adopt.
@@ -54,7 +54,7 @@ static long long now_ms(void) {
 static void tap_lock(void) { pthread_mutex_lock((void *)tap_mutex); }
 static void tap_unlock(void) { pthread_mutex_unlock((void *)tap_mutex); }
 
-/* stream_t fields (tools/mod_player.py pins the stock reads/writes). */
+/* stream_t fields (tools/ext_player.py PINS pins the stock reads/writes). */
 static int stream_type(void *s) { return *(volatile int *)((char *)s + 0x18); }
 static int stream_type_ok(void *s) {
     int t = stream_type(s);

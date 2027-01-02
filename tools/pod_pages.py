@@ -618,8 +618,11 @@ for _id, _row in enumerate(ITEMS):
     _row.id, _row.char = _id, _MENU_CHARS[_id]
 UPSTREAM_MENU_IDS = tuple(r.id for r in ITEMS)
 UPSTREAM_MENU_CHARS = tuple(r.char for r in ITEMS)
+UPSTREAM_ITEMS = tuple(ITEMS)
+UPSTREAM_MENU_LABELS = tuple(r.label for r in ITEMS)
 ITEMS += [Row(r.label, r.action, r.arg, r.id, r.char) for r in ext_pages.ITEMS]
 ext_pages.check(UPSTREAM_ACTIONS)
+assert len({r.label for r in ITEMS}) == len(ITEMS), 'menu items repeat a label'
 SETTINGS_ID = 18
 assert ITEMS[SETTINGS_ID].id == SETTINGS_ID and ITEMS[SETTINGS_ID].label == 'Settings'
 # The saved menu (/mnt/data/m1plus/home-menu, patch/menu.c) stores each item's stable id, so ids are frozen:
@@ -629,7 +632,7 @@ assert ITEMS[SETTINGS_ID].id == SETTINGS_ID and ITEMS[SETTINGS_ID].label == 'Set
 ITEM_IDS = _UPSTREAM_ITEM_IDS + tuple(r.label for r in ext_pages.ITEMS)
 assert tuple(r.label for r in ITEMS) == ITEM_IDS, 'menu items are frozen: append new items, never insert or reorder'
 MENU_ITEMS = ITEMS   # ordered actual items, each with its stable id and saved character
-MENU_ID_MAX = 64
+MENU_ID_MAX = ext_pages.MENU_ID_MAX
 ITEM_BY_ID = {r.id: r for r in MENU_ITEMS}
 assert len(ITEM_BY_ID) == len(MENU_ITEMS) and all(0 <= r.id < MENU_ID_MAX for r in MENU_ITEMS)
 assert len({r.char for r in MENU_ITEMS}) == len(MENU_ITEMS)

@@ -1052,8 +1052,8 @@ static int queue_edit(unsigned from, unsigned to, int remove, int save) {
 int pod_queue_move(unsigned from, unsigned to) { return queue_edit(from, to, 0, 0); }
 int pod_queue_remove(unsigned i, int save) { return queue_edit(i, i, 1, save); }
 
-/* Neutral queue edit primitives for the extension adapter (patch/nequeue.c): the caller holds the payload lock and
- * has already changed the queue. They keep Shuffle's saved order and the gapless preload rule in step with the edit. */
+/* Neutral queue edit primitives for extension adapters: the caller holds the payload lock and has already changed
+ * the queue. They keep Shuffle's saved order and the gapless preload rule in step with the edit. */
 void pod_queue_fix_after_replace(unsigned idx, int pos) {
     if (idx == (unsigned)pos + 1) {
         cancel_preload();
