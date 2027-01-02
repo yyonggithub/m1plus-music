@@ -626,9 +626,6 @@ def edit_integration_tests(ctx):
            f'Clear Up Next persisted as 1-song queue ({snap2["tracks"]})')
 
 
-def netease_cache_isolation_tests(ctx):
-    sibling('netease').qsave_cache_isolation_tests(ctx)
-
 def motion_defer_tests(ctx):
     """qsave_tick defers synchronous card fsync while m1_screen_lit() && lvh_busy() up to 5 s,
     flushing on the first idle tick; screen off and qsave_flush (Standby/Power Off/Reboot) write at once."""
@@ -741,6 +738,5 @@ SECTIONS = (
     missing_and_fallback_tests,
     guard_and_corruption_tests,
     edit_integration_tests,
-    netease_cache_isolation_tests,
     motion_defer_tests,
 )

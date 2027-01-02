@@ -8082,4 +8082,4 @@ SECTIONS = [registry_tests, qr_tests, parse_tests, cookie_tests, format_tests, h
             login_tests, login_ui_tests, likes_api_tests, likes_state_tests, favorites_queue_tests, cover_tests, queue_tests, refresh_tests, lifecycle_tests,
             playlist_ui_asset_tests, menu_integration_tests, isolation_tests, review_fix_tests, lyric_tests, paging_tests, search_tests, cache_tests,
             list_cache_tests, stream_cache_tests, stream_play_tests, dark_cache_tests, download_tests, audit_fix_tests, audit2_fix_tests, upnext_tests,
-            batch2_download_tests]
+            batch2_download_tests, playmore_netease_goto_tests, playmore_goto_rec_tests, qsave_cache_isolation_tests]

@@ -209,7 +209,8 @@ ACT_LUAUTO = 195      # switch row (Update Library): Auto Update, stock's switch
 ACT_PDLABELS = 209    # switch row (Settings > Appearance): Control Labels, on by default; off hides the Control Center tile captions (patch/pulldown.c pd_labels_toggle, /mnt/data/m1plus/pulldown-labels)
 ACT_TINT = 232        # switch row (Settings > Appearance): Tinted, off by default; washes Dark and Light surfaces with the chosen Accent (patch/palette.c pal_tint_toggle, /mnt/data/m1plus/appearance-tinted)
 ACT_STORAGE = 235     # value row (Settings > General): Storage, the card's free space; opens its page (patch/lvstorage.c)
-ext_pages.check()
+UPSTREAM_ACTIONS = {k: v for k, v in globals().items() if k.startswith('ACT_') and isinstance(v, int)}
+ext_pages.check(UPSTREAM_ACTIONS)
 for _name, _value in ext_pages.ACTIONS.items(): globals()[_name] = _value
 _ACTS = [v for k, v in globals().items() if k.startswith('ACT_')]
 assert len(set(_ACTS)) == len(_ACTS), 'two ACT_* share an id (patch/m1plus.c mirrors them)'

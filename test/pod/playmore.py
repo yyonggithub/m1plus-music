@@ -384,11 +384,4 @@ def subsonic_goto_tests(ctx):
         expect(ret == 1 and m.flag() == 0, f'Subsonic {key}: failed open restores SONGER_FLAG')
 
 
-def netease_goto_tests(ctx):
-    sibling('netease').playmore_netease_goto_tests(ctx)
-
-
-def goto_rec_tests(ctx):
-    sibling('netease').playmore_goto_rec_tests(ctx)
-
-SECTIONS = [hook_tests, album_goto_tests, artist_goto_tests, subsonic_goto_tests, netease_goto_tests, goto_rec_tests]
+SECTIONS = [hook_tests, album_goto_tests, artist_goto_tests, subsonic_goto_tests]

@@ -28,17 +28,21 @@ SETTING_FILES = ('netease-quality', 'netease-cache')
 INFO_COUNTS = {}
 
 
-def check():
+def check(upstream=None):
     """Refuse duplicate extension action ids or collisions with upstream's ACT_* globals."""
     ids = {}
     for name, value in ACTIONS.items():
         assert value not in ids, f'extension actions share id {value}: {ids[value]} and {name}'
         ids[value] = name
-    upstream = {}
-    pod_pages = sys.modules.get('pod_pages')
-    if pod_pages is not None:
-        upstream = {k: v for k, v in vars(pod_pages).items()
-                    if k.startswith('ACT_') and isinstance(v, int) and k not in ACTIONS}
+    if upstream is None:
+        pod_pages = sys.modules.get('pod_pages')
+        if pod_pages is not None:
+            upstream = getattr(pod_pages, 'UPSTREAM_ACTIONS', None)
+            if upstream is None:
+                upstream = {k: v for k, v in vars(pod_pages).items()
+                            if k.startswith('ACT_') and isinstance(v, int) and k not in ACTIONS}
+        else:
+            upstream = {}
     for name, value in ACTIONS.items():
         assert name not in upstream, f'extension action {name} collides with an upstream action name'
         assert value not in upstream.values(), f'extension action {name} id {value} collides with an upstream action'

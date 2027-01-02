@@ -34,6 +34,17 @@ def tests():
         ext_pages.ACTIONS.clear(); ext_pages.ACTIONS.update(saved)
     expect('ext_pages.check rejects an upstream action id collision', rejected)
 
+    saved = dict(ext_pages.ACTIONS)
+    try:
+        ext_pages.ACTIONS['ACT_HOME'] = 999
+        try:
+            ext_pages.check(); rejected = False
+        except Exception:
+            rejected = True
+    finally:
+        ext_pages.ACTIONS.clear(); ext_pages.ACTIONS.update(saved)
+    expect('ext_pages.check rejects an upstream action name collision', rejected)
+
     expect('ext_pod registers hook 51 for ne_start_playqueue',
            any(h['target'] == 'ne_start_playqueue' and h['addr'] == 0x4e4c00 for h in ext_pod.HOOKS))
     expect('ext_pod lists all NetEase sources',
