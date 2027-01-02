@@ -18,7 +18,8 @@ file-backed RWX `PT_LOAD` at va `0xb00000`. The mapping is checked not to overla
   close.
 - Compilation is non-PIC MIPS32r2 with `-Werror`, linked by `patch/link.ld` with `--gc-sections`. `SOURCES` in
   `tools/pod.py` (appending `ext_pod.SOURCES`) is the source order; extension hooks, linker keeps and stock tables
-  merge through `tools/ext_pod.py`.
+  merge through `tools/ext_pod.py`. The neutral extension adapter `patch/ext.c` ([extension](extension.md)) is an
+  extension source; its API symbols called directly by tests are linker keeps.
 
 ## $gp and the trampolines
 

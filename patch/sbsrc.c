@@ -25,8 +25,7 @@
 #include "tdapi.h"
 #include "shot.h"
 #include "fnv.h"
-#include "neplay.h"
-#include "neaudio.h"
+#include "ext.h"
 
 #define P(r, off) (*(char **)((char *)(r) + (off)))
 #define REC_ALBUMARTIST 0x24
@@ -814,7 +813,7 @@ int sbs_mosaic_keys(const lib_src_t *src, void *list, unsigned *key, int *miss) 
 int sbs_playing_stream(void) {
     void *rec = cc_playing();
     if (!rec) return 0;
-    if (ne_rec_ours(rec) || ne_cache_path_ours(P(rec, REC_PATH))) return 1;
+    if (ext_rec_owned(rec) || ext_path_owned(P(rec, REC_PATH))) return 1;
     if (sbc_is_path(P(rec, REC_PATH))) return 1;
     return sbn_http_url(P(rec, REC_PATH)) && (sba_rec_track(I(rec, REC_ID))[0] || (mclGetPlayType() & 0xf000));
 }
@@ -831,7 +830,7 @@ int sbs_play_record(void) {
     void *rec;
     if (access(KILL_SD, F_OK) != 0 && (rec = cc_playing()) &&
         (sbn_http_url(P(rec, REC_PATH)) || sbc_is_path(P(rec, REC_PATH)) || td_is_path(P(rec, REC_PATH)) ||
-         ne_rec_ours(rec) || ne_cache_path_ours(P(rec, REC_PATH))))
+         ext_rec_owned(rec) || ext_path_owned(P(rec, REC_PATH))))
         return 0;
     return add_playrecord();
 }

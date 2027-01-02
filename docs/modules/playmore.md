@@ -25,9 +25,9 @@ for AirPlay, DLNA, HiFi, Tidal and fallback; hook 7 (`dialog_playmore_dialog_ini
 
 ## Go to Album / Artist
 
-`pm_goto` is shared with the [Control Center](pulldown.md); `pm_goto_rec` is the same for any song of the queue. NetEase tracks resolve the album and
+`pm_goto` is shared with the [Control Center](pulldown.md); `pm_goto_rec` is the same for any song of the queue. Extension tracks route through `ext_rec_lookup` ([extension](extension.md)); NetEase resolves the album and
 primary artist from the song detail through the dedicated lookup API kind
-([netease](netease.md)) and open the existing album-tracks or artist L1 page in the NetEase browser
+([netease](netease.md)) and opens the existing album-tracks or artist L1 page in the NetEase browser
 (`nemusic_open_lookup`). Missing metadata, API errors or timeout leave the browser where it is with
 a toast ("Not found" for missing metadata, "Can't connect" for timeout). Navigation, page hide,
 auth reset or page close cancels a pending lookup. An active export and its Move frame are

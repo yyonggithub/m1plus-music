@@ -4939,6 +4939,8 @@ int nemusic_open(void) {
     return lvh_open(&page) ? -1 : 0;
 }
 
+int pod_open_nemusic(void) { return nemusic_open(); }
+
 int nemusic_open_lookup(const char *song_id, int artist, const char *fallback_title) {
     if (!song_id || !song_id[0]) return 0;
     np_lookup_cancel();

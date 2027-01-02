@@ -19,7 +19,6 @@
 #include "nextalbum.h"
 #include "tdapi.h"
 #include "queueshare.h"
-#include "neplay.h"
 
 /* The text of a track as the stock drawer shows it (@0x47a83c): the file name for a CUE track, else the title, else the file name. */
 const char *qp_text(void *rec) {

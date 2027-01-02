@@ -25,8 +25,7 @@
 #include "lvcc_view.h"
 #include "lvcc.h"
 #include "lvset.h"
-#include "neaudio.h"
-#include "neplay.h"
+#include "ext.h"
 
 #define LVCC_POLL_MS 500
 #define LVCC_DEFER_STOCK_MS 1
@@ -72,10 +71,8 @@ static struct {
 
 static const char *const LVCC_SPEED_NAME[PC_SPEEDS] = {"1\xc3\x97", "1.25\xc3\x97", "1.5\xc3\x97", "2\xc3\x97"};
 
-/* Server tracks (Subsonic, TIDAL, NetEase and cached playback) have no local favourite star or local album fallback. */
-static int lvcc_is_server(void *rec) {
-    return rec && (ls_rec_server(rec) || ne_cache_path_ours(cc_str(rec, REC_PATH)));
-}
+/* Server tracks (Subsonic, TIDAL and extension/cached playback) have no local favourite star or local album fallback. */
+static int lvcc_is_server(void *rec) { return rec && (ls_rec_server(rec) || ext_rec_server(rec)); }
 
 static int lvcc_speed(int src) {
     int mode = *(volatile int *)PLAYSPEED_MODE;

@@ -21,7 +21,7 @@
 #include "lvlists.h"
 #include "lvhome.h"
 #include "lvcc.h"
-#include "neexport.h"
+#include "ext.h"
 #include "lvedit.h"
 
 #define LVE_ACT_RESTORE LVL_OWN
@@ -1298,7 +1298,7 @@ static void lve_lp_end(void) {
     lve_lp_free_level();
     memset(&lve_lp, 0, sizeof lve_lp);
     lve_lp.pending = keep; /* scanSpecFolder worker may still read it until lvlupick_scan_done */
-    if (disarm) ne_export_disarm();
+    if (disarm) ext_destination_closed();
 }
 
 static int lve_lp_prefix(const char *s, const char *p, unsigned n) {

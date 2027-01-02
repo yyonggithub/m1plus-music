@@ -8,8 +8,7 @@
 #include "textgamma.h"
 #include "covercache.h"
 #include "lyrtag.h"
-#include "neplay.h"
-#include "nelyric.h"
+#include "ext.h"
 
 #define LY_SIZES 3
 static const struct {
@@ -153,10 +152,10 @@ static void ly_emb_drop(void) {
     if (ly_emb_live) unlink(LY_EMB_TMP), ly_emb_live = 0;
 }
 
-/* Local lyric files: the reader's access of "<track>.LRC" (payload hook, LRCACCESS_SITE in the reader 0x5d3598; the UI thread). For a NetEase
- * session record, the cached synced LRC (patch/nelyric.c) is named when present and stock's failure stands otherwise. */
+/* Local lyric files: the reader's access of "<track>.LRC" (payload hook, LRCACCESS_SITE in the reader 0x5d3598; the UI thread). For an
+ * extension record, its cached synced LRC is named when present and stock's failure stands otherwise. */
 int ly_lrc_access(char *path, int mode) {
-    int r = access(path, mode), raw = 0, ok;
+    int r = access(path, mode), raw = 0, ok, handled = 0;
     unsigned n = 0;
     char *t;
     void *f;
@@ -164,7 +163,8 @@ int ly_lrc_access(char *path, int mode) {
     if (!r || home_off()) return r;
     {
         void *rec = cc_playing();
-        if (ne_rec_ours(rec)) return ne_lyric_access(rec, path, 0x400) ? 0 : r;
+        int resolved = ext_lyric_resolve(rec, path, 0x400, &handled);
+        if (handled) return resolved ? 0 : r;
     }
     t = lt_track(cc_playing(), &n, &raw);
     if (!t) return r;

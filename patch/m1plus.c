@@ -138,8 +138,7 @@ static const char HOME_NAMES[18][3] = {"0", "1",  "2",  "3",  "4",  "5",  "6",  
 #include "artsplit.h" /* Split Artists */
 #include "sorttags.h" /* Use Sort Tags */
 #include "genresplit.h" /* Split Genres */
-#include "lvne.h"
-#include "lvneset.h"
+#include "ext.h"
 #include "lvhost.h"
 #include "lvhome.h"
 #include "lvset.h"
@@ -478,8 +477,8 @@ static int on_row(void *ctx, void *e) {
         books_open();
     else if (row->action == ACT_SUBSONIC)
         nd_root_open();
-    else if (row->action == ACT_NEMUSIC)
-        nemusic_open();
+    else if (ext_open_row(row->action))
+        return RET_OK;
     else if (row->action == ACT_SEARCH) {
         if (search_open() < 0)
             navigator_to_with_context(
@@ -990,10 +989,6 @@ int pod_open_wifitransfer(void) { return open_page(POD_WIFITRANSFER_PAGE, 0); }
 
 /* The Volume page, for the status bar tap (patch/volume.c vol_tap_open): the normal instance, with Back. */
 int pod_open_volume(void) { return open_page(POD_VOLUME_PAGE, 0); }
-
-/* The NetEase Settings page, for the root "..." popup (patch/lvneset.c): 0 once open, -1 when LVGL cannot open. */
-int pod_open_neset(void) { return lvneset_open(0); }
-int pod_open_nemusic(void) { return nemusic_open(); }
 
 /* The Gain picker, Max Volume and Volume & Sound, for open_shared and the Volume page's rows (patch/volume.c volpage_go): the normal instance, with Back. */
 int pod_open_psgain(void) { return open_page(POD_PSGAIN_PAGE, 0); }

@@ -9,8 +9,7 @@
 #include "libsrc.h"
 #include "artistphoto.h"
 #include "sbnet.h"
-#include "neaudio.h"
-#include "neplay.h"
+#include "ext.h"
 #include "lvonlineart.h"
 
 #define OA_PATH 300
@@ -23,7 +22,7 @@ int onlineart_can(void) {
     if (!rec) return 0;
     if (ls_rec_server(rec)) return 0;
     path = cc_str(rec, REC_PATH);
-    if (!*path || sbn_http_url(path) || ne_cache_path_ours(path)) return 0;
+    if (!*path || sbn_http_url(path) || ext_path_owned(path)) return 0;
     while (path[n] && n + 5 < OA_PATH) ++n;
     return !path[n];
 }

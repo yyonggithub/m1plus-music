@@ -230,7 +230,7 @@ void vol_relight(void); /* theme / accent changed (patch/palette.c): reload cach
 void *ly_lrc_open(const char *path, const char *mode); /* payload hook 43: the stock local .lrc reader's fopen */
 int ly_lrc_access(
     char *path,
-    int mode); /* payload hook 49: the stock local .lrc reader's access of "<track>.LRC"; may point path (its 0x400 buffer) at a NetEase cached LRC or the track's embedded lyrics */
+    int mode); /* payload hook 49: the stock local .lrc reader's access of "<track>.LRC"; may point path (its 0x400 buffer) at an extension cached LRC or the track's embedded lyrics */
 int pc_mem_type(
     void); /* payload hook 42: save_memoryplay_info's mclGetPlayType; spoken audio is saved as type 1 (folder) */
 int vol_tap_on(void); /* Tap for Volume, ours (VOLTAP_FILE): 0 off, anything else on (the default) */
@@ -245,10 +245,6 @@ void *pwr_shutdown_image(void *win, const char *name,
 
 /* patch/tidalgen.c */
 int tidal_genres_parse(const char *path); /* payload hook 50: stock Tidal Genres timer's parse; -1 for a bad record */
-int ne_start_playqueue(
-    int idx); /* stock start_playqueue (patch/neplay.c): a stale NetEase row defers its jump, else stock's trampoline */
-int nemusic_open(void); /* patch/lvne.c: the LVGL NetEase Cloud Music browse page */
-int nemusic_active(void);
 
 /* patch/qsave.c */
 int qsave_restore(void *out); /* payload hook 51: memeory_startplayer's prologue (boot resume) */

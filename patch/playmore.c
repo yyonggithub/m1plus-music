@@ -15,8 +15,7 @@
 #include "coverflow.h"
 #include "entries.h"
 #include "artists.h"
-#include "neplay.h"
-#include "lvne.h"
+#include "ext.h"
 #include "playmore.h"
 
 static void *pm_flag_owner __attribute__((section(".scratch")));
@@ -84,18 +83,13 @@ static void pm_local_open(int row) {
     pm_flag_hold(below, prev);
 }
 
-static int pm_ne_open(void *track, int artist) {
-    char sid[NE_ID];
-    if (!ne_rec_song_id(track, sid, sizeof sid)) return RET_OK;
-    return nemusic_open_lookup(sid, artist, cc_str(track, artist ? REC_ARTIST : REC_ALBUM)) ? RET_STOP : RET_OK;
-}
-
 static int pm_go_album(void *ctx) {
     void *track = cc_playing();
     const char *name;
-    int row;
+    int row, handled;
     if (!track) return RET_OK;
-    if (ne_rec_ours(track)) return pm_ne_open(track, 0);
+    handled = ext_rec_lookup(track, 0);
+    if (handled >= 0) return handled ? RET_STOP : RET_OK;
     {
         const lib_src_t *src = ls_rec_source(track);
         if (src) return pm_lookup_src(ctx, track, 0, src);
@@ -126,9 +120,10 @@ static int pm_artist_open(void *d) {
 static int pm_go_artist(void *ctx) {
     void *track = cc_playing(), *one;
     const char *name;
-    int ret;
+    int ret, handled;
     if (!track) return RET_OK;
-    if (ne_rec_ours(track)) return pm_ne_open(track, 1);
+    handled = ext_rec_lookup(track, 1);
+    if (handled >= 0) return handled ? RET_STOP : RET_OK;
     {
         const lib_src_t *src = ls_rec_source(track);
         if (src) return pm_lookup_src(ctx, track, 1, src);
@@ -170,12 +165,14 @@ int pm_goto_names(const char *album, const char *artist_name, int go_artist) {
     }
 }
 
-/* Look up Album/Artist for any record: NetEase lookup, Subsonic/TIDAL source pages, else the local library. */
+/* Look up Album/Artist for any record: extension lookup, Subsonic/TIDAL source pages, else the local library. */
 int pm_goto_rec(void *rec, int artist) {
     const lib_src_t *src;
+    int handled;
     if (!rec) return 0;
     pm_no_np = !navigator_window_is_exist("playing_page");
-    if (ne_rec_ours(rec)) return pm_ne_open(rec, artist) == RET_STOP;
+    handled = ext_rec_lookup(rec, artist);
+    if (handled >= 0) return handled == 1;
     src = ls_rec_source(rec);
     if (!src) return pm_goto_names(cc_str(rec, REC_ALBUM), cc_str(rec, REC_ARTIST), artist);
     pm_lookup_src((void *)0, rec, artist, src);

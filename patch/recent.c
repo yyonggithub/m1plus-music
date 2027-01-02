@@ -34,8 +34,7 @@
 #include "scrobble.h"
 #include "rowmenu.h"
 #include "pins.h"
-#include "neplay.h"
-#include "neaudio.h"
+#include "ext.h"
 #include "lvhome.h"
 #include "i18n.h"
 
@@ -294,7 +293,7 @@ int recent_note(void *t) {
     rc_flush_dirty(0);
     if (!t) return 0;
     if (pc_spoken_path(cc_str(t, REC_PATH))) return 0; /* an episode or a book part is not an album of the shelf */
-    if (ne_rec_ours(t) || ne_cache_path_ours(cc_str(t, REC_PATH)))
+    if (ext_rec_owned(t) || ext_path_owned(cc_str(t, REC_PATH)))
         return 0; /* a server track's path is its stream address (a credential, dead on the shelf): never written to the card */
     if (rc_is_stream(cc_str(t, REC_PATH))) return 0;
     album = cc_str(t, REC_ALBUM);

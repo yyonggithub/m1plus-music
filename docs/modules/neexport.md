@@ -39,7 +39,8 @@ state; row taps enter any folder (including empty/file-only folders showing `No 
 levels and closes at `/mnt/mmc`. The title is **Choose Folders** at the root or the current folder
 name, and the bottom pill reads **Move Here**, always live. Choosing it calls
 `ne_export_begin(current full path)`: return 1 marks the picker chosen and closes; return 0 leaves
-it open. Closing unchosen calls `ne_export_disarm`. The picker starts at `/mnt/mmc` (or another
+it open. Closing unchosen calls `ext_destination_closed` ([extension](extension.md)), which disarms the
+session. The picker starts at `/mnt/mmc` (or another
 start path at/below it); `ne_export_paths` accepts any root at or below `/mnt/mmc`.
 
 ## Destination paths

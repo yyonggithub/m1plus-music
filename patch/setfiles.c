@@ -28,8 +28,7 @@
 #include "stereo.h"
 #include "btsync.h"
 #include "xfade.h"
-#include "nequal.h"
-#include "neaudio.h"
+#include "ext.h"
 
 enum { K_CHAR, K_PRESENT, K_MENU, K_LINES, K_TEXT };
 
@@ -39,7 +38,7 @@ struct sf_file {
 };
 
 /* The order of the page's rows (INFO_SF + index): 4 guard files, the folder, then the setting files from SF_SETTING on. */
-static const struct sf_file sf_files[] = {
+static const struct sf_file sf_base[] = {
     {START_FILE, K_CHAR},
     {MARKER, K_PRESENT},
     {BAD_NOTE, K_PRESENT},
@@ -125,36 +124,52 @@ static const struct sf_file sf_files[] = {
     {TINT_FILE, K_CHAR},
     {SORTTAGS_FILE, K_CHAR},
     {HOMESWIPE_FILE, K_CHAR},
-    {NEQUAL_FILE, K_CHAR},
-    {NE_CACHE_FILE, K_CHAR},
 };
-#define SF_FILES (sizeof sf_files / sizeof sf_files[0])
+#define SF_BASE (sizeof sf_base / sizeof sf_base[0])
+#define SF_EXT_MAX 16 /* extension setting files appended after the base table */
+#define SF_FILES (SF_BASE + SF_EXT_MAX)
 #define SF_SETTING 5 /* the first setting file's row: the rows before it (guard files, folder) are never deleted */
 
 static char sf_val[SF_FILES][24] __attribute__((section(".scratch")));
 /* 1 when the file was there at the last read */
 static unsigned char sf_has[SF_FILES] __attribute__((section(".scratch")));
 
+static unsigned sf_ext_count(void) {
+    int n = ext_setting_file_count();
+    if (n < 0) n = 0;
+    return n > SF_EXT_MAX ? SF_EXT_MAX : (unsigned)n;
+}
+static unsigned sf_total(void) { return SF_BASE + sf_ext_count(); }
+static const char *sf_path(unsigned i) {
+    if (i < SF_BASE) return sf_base[i].path;
+    return i < sf_total() ? ext_setting_file_path((int)(i - SF_BASE)) : (const char *)0;
+}
+static int sf_kind(unsigned i) { return i < SF_BASE ? sf_base[i].kind : K_CHAR; }
+
 /* Reads one row's file into out; returns 1 when the file is there. */
-static int sf_read(const struct sf_file *f, char *out) {
+static int sf_read(const char *path, int kind, char *out) {
     char b[512];
     int fd, n, lines = 0, i;
-    if (f->kind == K_PRESENT) {
-        int there = access(f->path, F_OK) == 0;
+    if (!path) {
+        snprintf(out, 24, "missing");
+        return 0;
+    }
+    if (kind == K_PRESENT) {
+        int there = access(path, F_OK) == 0;
         snprintf(out, 24, "%s", there ? "present" : "missing");
         return there;
     }
-    fd = open(f->path, O_RDONLY, 0);
+    fd = open(path, O_RDONLY, 0);
     if (fd < 0) {
         snprintf(out, 24, "missing");
         return 0;
     }
-    if (f->kind == K_LINES) {
+    if (kind == K_LINES) {
         while ((n = read(fd, b, sizeof b)) > 0)
             for (i = 0; i < n; i++)
                 if (b[i] == '\n') lines++;
         snprintf(out, 24, "%d", lines);
-    } else if (f->kind == K_MENU) {
+    } else if (kind == K_MENU) {
         n = read(fd, b, 16);
         if (n > 0 && b[n - 1] == '\n') n--;
         if (n <= 0) {
@@ -164,7 +179,7 @@ static int sf_read(const struct sf_file *f, char *out) {
             out[i] = 0;
             if (n > 12) snprintf(out + 12, 12, "\xe2\x80\xa6");
         }
-    } else if (f->kind == K_TEXT) { /* a short word (the Podcast Region's two letters) */
+    } else if (kind == K_TEXT) { /* a short word (the Podcast Region's two letters) */
         n = read(fd, b, 8);
         if (n > 0 && b[n - 1] == '\n') n--;
         if (n <= 0 || n > 4)
@@ -219,7 +234,7 @@ static int sf_old_there(unsigned k) {
 /* The page is opening: read everything once. */
 void setfiles_open(void) {
     unsigned i, k;
-    for (i = 0; i < SF_FILES; i++) sf_has[i] = (unsigned char)sf_read(&sf_files[i], sf_val[i]);
+    for (i = 0; i < sf_total(); i++) sf_has[i] = (unsigned char)sf_read(sf_path(i), sf_kind(i), sf_val[i]);
     for (k = 0; k < SF_OLD; k++) sf_old_has[k] = (unsigned char)sf_old_there(k);
 }
 
@@ -254,18 +269,21 @@ int setfiles_old_delete_all(void) {
 
 /* Row idx's text (0 .. SF_FILES - 1), as read when the page opened. */
 void setfiles_stat(int idx, char *buf, unsigned n) {
-    snprintf(buf, n, "%s", idx >= 0 && (unsigned)idx < SF_FILES ? sf_val[idx] : "");
+    snprintf(buf, n, "%s", idx >= 0 && (unsigned)idx < sf_total() ? sf_val[idx] : "");
 }
 
 /* Whether row idx's file was there when it was last read: a setting row is tappable (ACT_SFDEL) only then. */
-int setfiles_present(int idx) { return idx >= 0 && idx < (int)SF_FILES && sf_has[idx]; }
+int setfiles_present(int idx) { return idx >= 0 && idx < (int)sf_total() && sf_has[idx]; }
 
 /* Deletes row idx's setting file, then reads that row again. Refused (-1) for the guard files and the folder (idx below SF_SETTING)
  * and for an index out of range, and when the file is still there after unlink (-1). A file that is already gone counts as deleted. */
 int setfiles_delete(int idx) {
-    if (idx < SF_SETTING || idx >= (int)SF_FILES) return -1;
-    if (unlink(sf_files[idx].path) != 0 && access(sf_files[idx].path, F_OK) == 0) return -1;
-    sf_has[idx] = (unsigned char)sf_read(&sf_files[idx], sf_val[idx]);
+    const char *path;
+    if (idx < SF_SETTING || idx >= (int)sf_total()) return -1;
+    path = sf_path((unsigned)idx);
+    if (!path) return -1;
+    if (unlink(path) != 0 && access(path, F_OK) == 0) return -1;
+    sf_has[idx] = (unsigned char)sf_read(path, sf_kind((unsigned)idx), sf_val[idx]);
     return 0;
 }
 

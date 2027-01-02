@@ -17,7 +17,7 @@
 #include "radio.h"
 #include "fnv.h"
 #include "lvhost.h"
-#include "neplay.h"
+#include "ext.h"
 
 /* Cached in .scratch: read once from flash on first use and updated by the setters below so Now Playing's 200 ms poll
  * does no flash I/O. Zero means unread; nonzero holds value + 1. */
@@ -114,9 +114,9 @@ const char *np_cover_resolve(int *busy, const char *server_cover) {
 
 const char *np_cover_file(int *busy) {
     void *playing = cc_playing();
-    if (ne_rec_ours(playing)) {
+    if (ext_rec_owned(playing)) {
         *busy = 0;
-        return ne_now_cover(playing);
+        return ext_rec_now_cover(playing);
     }
     return np_cover_resolve(busy, ls_now_cover(playing));
 }

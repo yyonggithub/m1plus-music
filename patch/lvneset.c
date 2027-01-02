@@ -281,3 +281,5 @@ int lvneset_open(int page) {
     }
     return 0;
 }
+
+int pod_open_neset(void) { return lvneset_open(0); }

@@ -18,7 +18,7 @@
 #include "playlists.h"
 #include "lvhome.h"
 #include "lyrics.h"
-#include "neplay.h"
+#include "ext.h"
 
 #define LVH_LOG_MAX (512 * 1024) /* cap opt-in /mnt/mmc/m1plus.log so it never grows unbounded */
 #define LVH_TICK_MS \
@@ -1771,7 +1771,7 @@ static void lvh_front_now(int lit_ok) {
     was_away = lvh.away;
     lvh.away = 0, lvh.dark = 0, lvh.covered = 0;
     lvh_panel(0);
-    ne_play_retime();
+    ext_play_retime();
     if (!m1_screen_lit()) lvh.wake_play = 1;
     if (!was_away) {
         if (!lvp_on()) {
@@ -1858,7 +1858,7 @@ static int lvh_tick(const void *unused) {
     }
     if (lvh.wake_play) {
         lvh.wake_play = 0;
-        ne_play_retime();
+        ext_play_retime();
     }
     lvh_check_look(1);
     if (lvh.asleep) {
@@ -1871,12 +1871,12 @@ static int lvh_tick(const void *unused) {
         lvh.away = 0, lvh.dark = 0, lvh.covered = 0, lvh.bar = ~0u;
         lvh_panel(0); /* drop touches queued while another window was in front */
         if (lvh.page->front) lvh.page->front();
-        ne_play_retime();
+        ext_play_retime();
     } else if (lvh.dark) {
         lvh.dark = 0;
         lvh_panel(0);
         if (lvp_on()) lvp_front();
-        ne_play_retime();
+        ext_play_retime();
     }
     if (!bitmap_lock_buffer_for_write(lvh.bitmap)) return RET_REPEAT;
     if (lvh.part.paint_end && lvu_moving()) ++lvh.part.n, lvh.part.after += t - lvh.part.paint_end;

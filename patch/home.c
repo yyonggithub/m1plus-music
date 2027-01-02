@@ -26,8 +26,7 @@
 #include "home.h"
 #include "xfade.h"
 #include "entries.h"
-#include "nestream.h"
-#include "nedl.h"
+#include "ext.h"
 #include "lvhome.h"
 #include "radio.h"
 #include "lvhost.h"
@@ -437,11 +436,11 @@ void home_boot(void *win) {
     vupage_boot(); /* a VU Meter mark left by an earlier run (docs/modules/vu.md) */
     rd_icy_boot(); /* a radio ICY metadata mark left by an earlier run (docs/modules/radio.md) */
     xfade_boot(); /* a crossfade runtime mark left by an earlier run (docs/modules/crossfade.md) */
-    ne_stream_boot(); /* a stream tap control and partial streams left by an earlier run (patch/nestream.c) */
+    ext_boot_early(); /* extension early cleanup before the guard marker */
     if (hs.state == H_NEW) hm_arm();
     if (hm_ready()) {
         hs.home = win;
-        ne_dl_boot(); /* NetEase explicit downloads: restore the queue and resume partial files (patch/nedl.c) */
+        ext_boot_ready(); /* extension ready work after the marker is valid */
         hm_add_icon(win); /* after the marker, in the guard's path; a failure adds nothing */
         widget_on(win, EVT_WINDOW_TO_FG, hm_fg, win);
         fr_boot(); /* the UI language's CJK forms, before the first frame; a mismatch leaves the font as it is */

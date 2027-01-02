@@ -28,15 +28,16 @@ Memory Playback. See [payload safety](safety.md).
       left;
    6. **arm**: a one-shot UI timer (5 s, `CLEAR_MS`) removes the marker and fsyncs the directory;
       with no timer the marker is removed at once;
-   7. if ready: **add the "M1+ Music" icon** to the grid (`hm_add_icon`; any failure adds nothing),
+   7. if ready: run `ext_boot_ready` ([extension](extension.md)), **add the "M1+ Music" icon** to the grid (`hm_add_icon`; any failure adds nothing),
       register a Home `EVT_WINDOW_TO_FOREGROUND` handler and run the boot-time setup (`fr_boot` CJK
       forms, `kp_seek_boot`, `kp_home_boot`). `hm_swap_player` then replaces a stock `playing_page`
       that Memory Playback or Car Mode opened during stock init (not AirPlay or DLNA) with LVGL Now
       Playing, under the now-durable marker. When the setting is M1+ Music, the grid content is hidden
       (after the marker is durable) and the first menu open is scheduled.
 
-`home_boot` first runs `vupage_boot`, `rd_icy_boot` and `xfade_boot`, before anything is armed: each
-clears a mark an earlier run left ([vu](vu.md), [radio](radio.md), [crossfade](crossfade.md)).
+`home_boot` first runs `vupage_boot`, `rd_icy_boot`, `xfade_boot` and `ext_boot_early`, before anything
+is armed: each clears a mark or extension state an earlier run left ([vu](vu.md), [radio](radio.md),
+[crossfade](crossfade.md), [extension](extension.md)).
 
 Only one-shot UI-thread timers and plain file calls through demo's own GOT. No thread, no polling,
 nothing in paint or the main loop.

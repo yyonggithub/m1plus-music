@@ -277,8 +277,6 @@ extern int pod_open_psmaxvol(
     void); /* patch/m1plus.c: open_page(POD_PSMAXVOL_PAGE), the Max Volume slider page; 0 once its window is up */
 extern int
 pod_open_psvolume(void); /* patch/m1plus.c: open_page(POD_PSVOLUME_PAGE), Volume & Sound; 0 once its window is up */
-extern int pod_open_neset(void); /* patch/m1plus.c: lvneset_open(0), the NetEase Settings LVGL cards page */
-extern int pod_open_nemusic(void); /* patch/m1plus.c: nemusic_open, the NetEase Cloud Music page */
 extern int pod_open_volume(void); /* patch/m1plus.c: open_page(POD_VOLUME_PAGE); 0 once its window is up */
 extern void *
 pd_window_open(const char *asset); /* patch/pulldown.c: window_open, the page in front recorded as the opener */
@@ -322,16 +320,16 @@ extern int pod_queue_insert(void *rows, int after);
 #define POD_EDIT_LIBCSTL (-3)
 extern int pod_queue_move(unsigned from, unsigned to);
 extern int pod_queue_remove(unsigned i, int save);
-/* patch/shuffle.c: NetEase queue helpers (patch/neplay.c): replace a record's path with a fresh URL, remove one record, read an index's REC_ID. */
+/* patch/shuffle.c: extension queue helpers: replace a record's path with a fresh URL, remove one record, read an index's REC_ID. */
 extern int pod_queue_replace_path(int expected_rec_id, const char *new_path);
-/* Replace a future NetEase row's path and record file name (title + URL extension). */
+/* Replace a future extension row's path and record file name (title + URL extension). */
 extern int pod_queue_replace_netease(int expected_rec_id, const char *new_path, const char *new_name);
 /* Same path replacement for any live queue row (including the playing and history rows), used when a song's audio cache completes. */
 extern int pod_queue_replace_cache_path(int expected_rec_id, const char *new_path);
 extern int pod_queue_remove_netease(int expected_rec_id);
 extern int pod_queue_id_at(int idx);
 extern int queuepage_netease_jump_complete(
-    void); /* patch/queuepage.c: re-read the open Queue page after an async NetEase row jump */
+    void); /* patch/queuepage.c: re-read the open Queue page after an async extension row jump */
 /* UI-owned snapshot requested by save on Clear / Remove. */
 extern void pod_queue_undo_drop(void);
 extern int pod_queue_undo_ready(void);

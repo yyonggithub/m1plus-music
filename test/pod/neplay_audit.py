@@ -606,14 +606,18 @@ def shared_ui_isolation_tests(ctx):
     cachep = f'{NE_AUDIO_DIR}/4242.flac'
     m = PlayMachine(); rec = m.record(path=cachep, rid=0x60000082, album='NE Album', artist='NE Artist', title='NE Cached')
     m.play([rec], 0)
-    for fn in ('ne_rec_ours', 'ne_rec_liked', 'ne_rec_cover', 'ne_rec_thumb', 'sba_rec_track'):
+    for fn in ('ne_rec_ours', 'ne_rec_liked', 'ne_rec_cover', 'ne_rec_thumb', 'sba_rec_track',
+               'ext_rec_owned', 'ext_path_owned', 'ext_rec_server'):
         if fn in PSYMS: m.handlers[PSYMS[fn]] = fn + '_stub'
     old = m._hook
     def hook(u, address, size, ud):
         name = m.handlers.get(address, '')
-        if name in ('ne_rec_ours_stub', 'ne_rec_liked_stub', 'ne_rec_cover_stub', 'ne_rec_thumb_stub', 'sba_rec_track_stub'):
+        if name in ('ne_rec_ours_stub', 'ne_rec_liked_stub', 'ne_rec_cover_stub', 'ne_rec_thumb_stub', 'sba_rec_track_stub',
+                    'ext_rec_owned_stub', 'ext_path_owned_stub', 'ext_rec_server_stub'):
             if name == 'sba_rec_track_stub': ret = m.cstr('')
-            else: ret = 0 if name == 'ne_rec_ours_stub' else -1 if 'cover' in name or 'thumb' in name else 0
+            elif name in ('ext_path_owned_stub', 'ext_rec_server_stub'): ret = 1
+            elif name in ('ne_rec_ours_stub', 'ext_rec_owned_stub'): ret = 0
+            else: ret = -1 if 'cover' in name or 'thumb' in name else 0
             u.reg_write(UC_MIPS_REG_V0, ret & 0xffffffff); u.reg_write(UC_MIPS_REG_PC, u.reg_read(UC_MIPS_REG_RA)); return
         return old(u, address, size, ud)
     m._hook = hook
@@ -852,6 +856,111 @@ def shared_playback_ui_tests(ctx):
            f'Sign Out stops active NetEase playback before credential/logout cleanup ({stopped})')
 
 
+def extension_seam_tests(ctx):
+    """Neutral extension API defaults, ordinary local records and the staged boot order."""
+    expect = ctx.expect
+    api = ('ext_rec_owned', 'ext_path_owned', 'ext_rec_remote', 'ext_rec_server', 'ext_rec_fav', 'ext_path_fav',
+           'ext_rec_fav_gen', 'ext_rec_likes_needed', 'ext_likes_sync', 'ext_likes_gen', 'ext_rec_likes_sync',
+           'ext_rec_fav_toggle', 'ext_rec_lookup', 'ext_rec_lookup_available', 'ext_rec_cover', 'ext_rec_now_cover',
+           'ext_rec_thumb', 'ext_cover_gen', 'ext_rec_cover_ver', 'ext_rec_song_id', 'ext_rec_size', 'ext_rec_level',
+           'ext_level_label', 'ext_rec_info_ver', 'ext_rec_info_place', 'ext_lyric_state', 'ext_lyric_request',
+           'ext_lyric_retry', 'ext_lyric_resolve', 'ext_boot_early', 'ext_boot_ready', 'ext_play_retime', 'ext_open_row',
+           'ext_destination_closed', 'ext_setting_file_count', 'ext_setting_file_path')
+    missing = [n for n in api if n not in PSYMS]
+    expect(not missing, f'the neutral extension API is exported ({missing})')
+    if missing: return
+
+    m = Machine(); buf = m.alloc(128); hand = m.alloc(4)
+    expect(m.call(PSYMS['ext_rec_owned'], a0=0, count=2_000_000) == 0
+           and m.call(PSYMS['ext_path_owned'], a0=m.cstr('/mnt/mmc/song.mp3'), count=2_000_000) == 0
+           and m.call(PSYMS['ext_rec_remote'], a0=0, count=2_000_000) == 0
+           and m.call(PSYMS['ext_rec_server'], a0=0, count=2_000_000) == 0,
+           'non-extension record/path queries return neutral 0')
+    expect(s32(m.call(PSYMS['ext_rec_fav'], a0=0, count=2_000_000)) == -2
+           and s32(m.call(PSYMS['ext_path_fav'], a0=m.cstr('/mnt/mmc/song.mp3'), count=2_000_000)) == -2
+           and s32(m.call(PSYMS['ext_rec_lookup'], a0=0, a1=0, count=2_000_000)) == -1
+           and s32(m.call(PSYMS['ext_lyric_state'], count=2_000_000)) == -1
+           and s32(m.call(PSYMS['ext_open_row'], a0=-1, count=2_000_000)) == 0
+           and m.call(PSYMS['ext_rec_fav_gen'], a0=0, count=2_000_000) == 0
+           and m.call(PSYMS['ext_rec_likes_needed'], a0=0, count=2_000_000) == 0
+           and m.call(PSYMS['ext_rec_fav_toggle'], a0=0, count=2_000_000) == 0
+           and m.call(PSYMS['ext_rec_lookup_available'], a0=0, count=2_000_000) == 0
+           and m.call(PSYMS['ext_rec_info_ver'], a0=0, count=2_000_000) == 0
+           and m.call(PSYMS['ext_rec_info_place'], a0=0, a1=buf, a2=128, count=2_000_000) == 0
+           and m.call(PSYMS['ext_rec_cover_ver'], a0=0, count=2_000_000) == 0,
+           'non-extension extension queries return their neutral defaults (-2/-1/0)')
+    expect(s32(m.call(PSYMS['ext_rec_cover'], a0=0, a1=buf, a2=128, count=2_000_000)) == -1
+           and s32(m.call(PSYMS['ext_rec_thumb'], a0=0, a1=buf, a2=128, count=2_000_000)) == -1
+           and m.call(PSYMS['ext_rec_now_cover'], a0=0, count=2_000_000) == 0
+           and s32(m.call(PSYMS['ext_rec_song_id'], a0=0, a1=buf, a2=128, count=2_000_000)) == 0
+           and m.call(PSYMS['ext_rec_size'], a0=0, count=2_000_000) == 0
+           and s32(m.call(PSYMS['ext_rec_level'], a0=0, a1=buf, a2=128, count=2_000_000)) == 0
+           and s32(m.call(PSYMS['ext_lyric_resolve'], a0=0, a1=buf, a2=128, a3=hand, count=2_000_000)) == 0
+           and m.word(hand) == 0,
+           'non-extension cover/info/lyric queries return neutral defaults (NULL/-1/0)')
+    m.u.mem_write(hand, bytes(4))
+    paths = [m.read_cstr(m.call(PSYMS['ext_setting_file_path'], a0=i, count=2_000_000)) for i in range(2)]
+    expect(m.call(PSYMS['ext_setting_file_count'], count=2_000_000) == 2
+           and paths == ['/mnt/data/m1plus/netease-quality', '/mnt/data/m1plus/netease-cache']
+           and m.call(PSYMS['ext_setting_file_path'], a0=2, count=2_000_000) == 0,
+           f'the extension setting files are the two NetEase files in order ({paths})')
+
+    # An ordinary local record stays on the stock paths through the neutral defaults.
+    m = Machine()
+    iso = _iso(m)
+    iso.add_addr(pod.FUNCTIONS['mclGetPlayType'][2], 'mclGetPlayType', lambda mm, a0, a1, a2, a3: 0)
+    rec = m.record(album='Album', artist='Artist', path='/mnt/mmc/Music/song.mp3', title='Song', name='song.mp3', rid=7)
+    expect(m.call(PSYMS['ls_rec_server'], a0=rec, count=2_000_000) == 0,
+           'an ordinary local record is not a server track through the neutral default')
+    m.fav_rows.append(('song.mp3', '/mnt/mmc/Music/song.mp3', 'Song'))
+    expect(s32(m.call(PSYMS['lvp_fav'], a0=rec, count=2_000_000)) == 1,
+           'lvp_fav on an ordinary local record uses the local favourite')
+    m.play([rec], 0)
+    expect(m.call(PSYMS['onlineart_can'], count=2_000_000) == 1, 'Online Art still accepts an ordinary local record')
+
+    L = sibling('lvgl')
+    m = L.playing(); m.tick(60); m.settle()
+    m.swipe(250, 90, 6, y=200); m.settle(); m.swipe(250, 90, 6, y=200); m.settle()
+    text = [t.decode() for t in bytes(m.u.mem_read(PSYMS['lvin'] + 16, 1536)).split(b'\0') if t]
+    expect(any(t.startswith('SD:/') for t in text) and not any('NetEase' in t for t in text),
+           f'ordinary local Info rows are unchanged through the neutral extension defaults ({text[:8]})')
+    m.destroy()
+
+    # Boot order: early extension cleanup runs before the guard marker; ready work only after the marker is valid.
+    RUN, BAD, KILL = '/mnt/data/m1plus-run', '/mnt/data/m1plus-bad', '/mnt/mmc/m1plus-off'
+    class BootMachine(Machine):
+        def __init__(self):
+            super().__init__()
+            self.handlers[PSYMS['ext_boot_early']] = 'ext_boot_early'
+            self.handlers[PSYMS['ext_boot_ready']] = 'ext_boot_ready'
+        def _hook(self, u, address, size, _):
+            name = self.handlers.get(address)
+            if name in ('ext_boot_early', 'ext_boot_ready'):
+                self.calls.append((name,))
+                u.reg_write(UC_MIPS_REG_V0, 0); u.reg_write(UC_MIPS_REG_PC, u.reg_read(UC_MIPS_REG_RA))
+                return
+            return super()._hook(u, address, size, _)
+    def boot(m):
+        return m.call(PSYMS['m1plus_home_init'], a0=0x23000000, a1=0, count=3_000_000)
+    def idx(calls, pred):
+        return next((i for i, c in enumerate(calls) if pred(c)), -1)
+    m = BootMachine(); boot(m)
+    calls = list(m.calls)
+    early = idx(calls, lambda c: c[0] == 'ext_boot_early')
+    marker_open = idx(calls, lambda c: c[0] == 'open' and len(c) > 1 and c[1] == RUN + '.tmp')
+    marker_rename = idx(calls, lambda c: c[0] == 'rename' and c[1:] == (RUN + '.tmp', RUN))
+    ready = idx(calls, lambda c: c[0] == 'ext_boot_ready')
+    expect(early >= 0 and marker_open > early and marker_rename > marker_open and ready > marker_rename,
+           f'home_boot calls ext_boot_early before the guard marker and ext_boot_ready after it ({early}, {marker_open}, {marker_rename}, {ready})')
+    m = BootMachine(); m.present.add(KILL); boot(m)
+    names = [c[0] for c in m.calls]
+    expect('ext_boot_early' in names and 'ext_boot_ready' not in names and RUN not in m.fs and not m.timers,
+           f'the kill switch keeps stock boot: no marker, no ready work, no timers ({names[:8]}, {m.timers})')
+    m = BootMachine(); m.fs[RUN] = b'1\n'; boot(m)
+    expect('ext_boot_early' in [c[0] for c in m.calls] and 'ext_boot_ready' not in [c[0] for c in m.calls] and m.fs.get(BAD) == b'1\n',
+           'a found crash marker keeps stock fallback and runs no ready work')
+
+
 SECTIONS = [prefetch_tests, queue_replace_tests, offline_hook_tests, error_map_tests,
             lyric_state_tests, lyric_ui_tests, stream_tap_sync_tests, likes_playback_tests,
-            shared_ui_isolation_tests, queue_lookup_tests, shared_playback_ui_tests]
+            shared_ui_isolation_tests, queue_lookup_tests, shared_playback_ui_tests, extension_seam_tests]

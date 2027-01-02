@@ -1,6 +1,6 @@
 # Settings files
 
-**Sources:** `patch/home.c`, `patch/home.h`, `patch/setfiles.c`.
+**Sources:** `patch/home.c`, `patch/home.h`, `patch/setfiles.c`, `patch/ext.c` (extension setting file paths).
 
 What the mod persists on flash and card, the Settings Files and Cache pages, and Reset All Settings.
 
@@ -166,7 +166,8 @@ Settings > Developer > Tools > **Settings Files** (`m1plus_files`, `patch/setfil
 raw values under their file names. Everything is read once as the page opens (`setfiles_open`); no timer.
 
 - Card 1: the guard files. Card 2: `m1plus/`, one row per file (binary and long files show present or missing
-  or a short summary).
+  or a short summary). Extension-owned setting files follow the upstream table in manifest order (`ext_pages.SETTING_FILES`
+  read through `ext_setting_file_count/path`).
 - Only a present setting file is tappable: after a confirm, `setfiles_delete` unlinks that one file. It refuses
   the guard files and folder rows. A value the running player holds stays until it is read again or a restart.
 - **Unsupported Files** lists old settings files nothing reads (`sf_retired`, each with its `.tmp`; mirrored as

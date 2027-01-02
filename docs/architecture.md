@@ -16,6 +16,7 @@ binary. See [workflow](workflow.md) for commands, [UI](ui.md) for layout and ass
 |---|---|
 | [Build pipeline](modules/pipeline.md) | Build stages, ordering, package validation |
 | [Payload](modules/payload.md) | Segment, trampolines, stock calls, hook inventory |
+| [Extension boundary](modules/extension.md) | Neutral `ext_*` API, shared-vs-provider ownership, boundary guard |
 | [Addresses](modules/addresses.md) | Stock symbols, offsets, record layouts |
 | [Safety](modules/safety.md) | Allowed entry points, required invariants |
 | [Validation](modules/validation.md) | Test boundaries and what they prove |

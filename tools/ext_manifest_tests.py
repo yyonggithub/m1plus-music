@@ -47,10 +47,12 @@ def tests():
 
     expect('ext_pod registers hook 51 for ne_start_playqueue',
            any(h['target'] == 'ne_start_playqueue' and h['addr'] == 0x4e4c00 for h in ext_pod.HOOKS))
-    expect('ext_pod lists all NetEase sources',
-           {'nequal.c', 'necode.c', 'neparse.c', 'nelist.c', 'neapi.c', 'nelogin.c', 'necover.c', 'neaudio.c',
+    expect('ext_pod lists all NetEase sources and the extension boundary',
+           {'ext.c', 'nequal.c', 'necode.c', 'neparse.c', 'nelist.c', 'neapi.c', 'nelogin.c', 'necover.c', 'neaudio.c',
             'netag.c', 'neexport.c', 'nedl.c', 'nestream.c', 'neplay.c', 'nelyric.c', 'lvne.c', 'lvnelogin.c', 'lvneset.c'}
            <= set(ext_pod.SOURCES))
+    expect('ext_pod keeps the neutral extension API symbols for tests',
+           {'ext_rec_owned', 'ext_boot_early', 'ext_open_row', 'ext_setting_file_path'} <= set(ext_pod.KEEP))
 
     upstream = subprocess.check_output(['git', '-C', ROOT, 'show', '1.15.0:tools/pod_pins.py'])
     expect('tools/pod_pins.py byte-equals upstream 1.15.0',

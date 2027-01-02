@@ -167,7 +167,7 @@ enum {
 #define LVL_FORM 57 /* 2-row form tap on inactive row (arg: 0 or 1) */
 #define LVL_ITEM_PILL 58 /* tap on an LVL_CARDS row's inline action pill (arg: item); keeps LVL_OWN = 17 */
 #define LVL_MODAL_CANCEL 59 /* tap on lvl_model.modal Cancel button; below LVM_ROW (60) */
-#define LVL_FILTER 61 /* generic filter chip tap (arg: lvl_chip.id); NetEase own actions start above it */
+#define LVL_FILTER 61 /* generic filter chip tap (arg: lvl_chip.id); extension actions start above it */
 enum {
     LVL_GRID,
     LVL_ROWS,
@@ -520,8 +520,8 @@ typedef struct {
     int (*delay)(int i, int c);
     unsigned (*opacity)(int dist);
     unsigned (*dot_op)(int k, int el, int len);
-    const char *loading, *failed; /* NetEase status texts */
-    int status; /* NetEase lyric state (nelyric.h NE_LYRIC_*), -1: not a NetEase record */
+    const char *loading, *failed; /* extension status texts */
+    int status; /* extension lyric state (EXT_LYRIC_*), -1: not an extension record */
 } lvn_lyrics;
 
 /* The track information: rows of a label and a value, then the file's folder. */

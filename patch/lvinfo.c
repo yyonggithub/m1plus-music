@@ -16,8 +16,7 @@
 #include "songinfo.h"
 #include "xfade.h"
 #include "lvlyr.h"
-#include "neplay.h"
-#include "nequal.h"
+#include "ext.h"
 
 static struct {
     unsigned sig, track;
@@ -73,8 +72,8 @@ static const char *lvin_srv_host(void) {
 
 static void lvin_look(lvn_info *i, void *rec, int again, const int *in) {
     const char *id3 = (const char *)PLAYSONG_ID3INFO, *path = cc_str(rec, REC_PATH);
-    int rec_id = I(rec, REC_ID), ne = ne_rec_ours(rec), td_stream = td_is_path(path) || tda_rec_track(rec_id)[0] != 0,
-        srv_stream = sbc_is_path(path);
+    int rec_id = I(rec, REC_ID), ext = ext_rec_owned(rec),
+        td_stream = td_is_path(path) || tda_rec_track(rec_id)[0] != 0, srv_stream = sbc_is_path(path);
     int rate, bits, kbps, out = xfade_out_rate(), tags = !strcmp(id3, path), k;
     const char *codec = (const char *)in + PLAYINFO_FMT;
     char t[48], full[48], alt[24];
@@ -93,13 +92,7 @@ static void lvin_look(lvn_info *i, void *rec, int again, const int *in) {
     {
         int part[5] = {rate, bits, kbps, out, tags};
         for (k = 0; k < 5; ++k) sig = (sig ^ (unsigned)part[k]) * FNV_PRIME;
-        if (ne) {
-            char sid[NE_ID], lv[16];
-            int hs = ne_rec_song_id(rec, sid, sizeof sid), hl = ne_rec_level(rec, lv, sizeof lv);
-            sig = (sig ^ (unsigned)ne_rec_size(rec)) * FNV_PRIME;
-            for (k = 0; hs && sid[k]; ++k) sig = (sig ^ (unsigned char)sid[k]) * FNV_PRIME;
-            for (k = 0; hl && lv[k]; ++k) sig = (sig ^ (unsigned char)lv[k]) * FNV_PRIME;
-        }
+        if (ext) sig = (sig ^ ext_rec_info_ver(rec)) * FNV_PRIME;
     }
     if (sig == lvin.sig && !again) return;
     if (track != lvin.track) lvin.track = track, lvin.size = *path == '/' ? cc_file_size(path) : 0;
@@ -126,31 +119,16 @@ static void lvin_look(lvn_info *i, void *rec, int again, const int *in) {
         lvin_row(i, TR("Genre"), id3 + ID3_GENRE);
         if (year > 0) snprintf(t, sizeof t, "%d", year), lvin_row(i, TR("Year"), t);
     }
-    if (ne) {
-        unsigned bytes = (unsigned)ne_rec_size(rec);
+    if (ext) {
+        unsigned bytes = (unsigned)ext_rec_size(rec);
         char place[96];
-        int n = 0;
         if (bytes) {
             songinfo_size(t, bytes);
             lvin_row(i, TR("File Size"), t);
         } else
             lvin_row(i, TR("File Size"), TR("Unknown"));
-        n = snprintf(place, sizeof place, "%s", TR("NetEase Cloud Music"));
-        {
-            char sid[NE_ID], lv[16];
-            int hs = ne_rec_song_id(rec, sid, sizeof sid), hl = ne_rec_level(rec, lv, sizeof lv);
-            if ((hs || hl) && n > 0 && n + 2 < (int)sizeof place) {
-                n += snprintf(place + n, sizeof place - (unsigned)n, " (");
-                if (hs && n + (int)strlen(sid) + 3 < (int)sizeof place)
-                    n += snprintf(place + n, sizeof place - (unsigned)n, "%s", sid);
-                if (hl && n + (int)strlen(lv) + 3 < (int)sizeof place) {
-                    if (hs) n += snprintf(place + n, sizeof place - (unsigned)n, ", ");
-                    n += snprintf(place + n, sizeof place - (unsigned)n, "%s", TR(ne_level_label(lv)));
-                }
-                if (n + 2 < (int)sizeof place) snprintf(place + n, sizeof place - (unsigned)n, ")");
-            }
-        }
-        i->place_key = TR("player_location"), i->place = lvin_put(place);
+        if (ext_rec_info_place(rec, place, sizeof place))
+            i->place_key = TR("player_location"), i->place = lvin_put(place);
     } else if (td_stream) {
         i->place_key = TR("player_location"), i->place = "TIDAL"; /* (its size is not known) */
     } else if (srv_stream) {

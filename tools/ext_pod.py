@@ -1,7 +1,7 @@
 """Fork-owned payload build manifest: NetEase sources, linker roots, libc and hook 51."""
 
 SOURCES = [
-    'nequal.c', 'necode.c', 'neparse.c', 'nelist.c', 'neapi.c', 'nelogin.c', 'necover.c', 'neaudio.c',
+    'ext.c', 'nequal.c', 'necode.c', 'neparse.c', 'nelist.c', 'neapi.c', 'nelogin.c', 'necover.c', 'neaudio.c',
     'netag.c', 'neexport.c', 'nedl.c', 'nestream.c', 'neplay.c', 'nelyric.c',
     'lvne.c', 'lvnelogin.c', 'lvneset.c',
 ]
@@ -32,6 +32,13 @@ KEEP = [
     'ne_likes_sync', 'ne_lyric_state', 'ne_lyric_retry', 'ne_parse_playlist_info', 'ne_play_start_cached', 'ne_play_timer_active',
     'ne_playlist_info_free', 'ne_quality_get', 'ne_quality_set', 'ne_rec_song_id', 'ne_stream_budget_shrink', 'ne_stream_disk_bytes',
     'stock_start_playqueue_trampoline',
+    'ext_rec_owned', 'ext_path_owned', 'ext_rec_remote', 'ext_rec_server', 'ext_rec_fav', 'ext_path_fav',
+    'ext_rec_fav_gen', 'ext_rec_likes_needed', 'ext_likes_sync', 'ext_likes_gen', 'ext_rec_likes_sync',
+    'ext_rec_fav_toggle', 'ext_rec_lookup', 'ext_rec_lookup_available', 'ext_rec_cover', 'ext_rec_now_cover',
+    'ext_rec_thumb', 'ext_cover_gen', 'ext_rec_cover_ver', 'ext_rec_song_id', 'ext_rec_size', 'ext_rec_level',
+    'ext_level_label', 'ext_rec_info_ver', 'ext_rec_info_place', 'ext_lyric_state', 'ext_lyric_request',
+    'ext_lyric_retry', 'ext_lyric_resolve', 'ext_boot_early', 'ext_boot_ready', 'ext_play_retime', 'ext_open_row',
+    'ext_destination_closed', 'ext_setting_file_count', 'ext_setting_file_path',
 ]
 
 FUNCTIONS = {}

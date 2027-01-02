@@ -2,6 +2,7 @@
 #pragma once
 int nemusic_open(void);
 int nemusic_active(void);
+int pod_open_nemusic(void); /* patch/lvne.c: nemusic_open, the NetEase Cloud Music page */
 int nemusic_visible(void); /* the NetEase page is open and in front */
 /* Open or bring up the NetEase page and push the album (artist=0) or artist page of song_id after resolving it
  * through song detail; 1 once accepted or toasted, 0 for an empty id or open failure. */

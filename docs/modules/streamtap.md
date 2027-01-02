@@ -109,8 +109,8 @@ mutex serializes tap work.
   ignored. `ne_stream_budget_shrink(bytes)` lowers `max_total` for a download reservation, keeping
   at least 1, and returns the bytes actually removed; failures change nothing. `ne_stream_disk_bytes()`
   sums current `.part` sizes in `STREAMTAP_DIR` for the cache quota checks.
-- `ne_stream_boot()` is `ne_stream_disable()` called from `home_boot` to remove a stale control file
-  and partial streams left by an earlier run.
+- `ne_stream_boot()` is `ne_stream_disable()` called from `ext_boot_early` ([extension](extension.md))
+  to remove a stale control file and partial streams left by an earlier run.
 - `ne_cache_cancel()` calls `ne_stream_disable()`, so stop, logout, mode/source changes, Radio start,
   kill switch and session deactivation clear the control and stream directory. `patch/neplay.c`
   `stream_sync()` runs on preparation finish, queue appends and playback steps: it enables the tap

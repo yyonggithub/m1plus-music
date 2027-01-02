@@ -14,8 +14,7 @@
 #include "covercache.h"
 #include "fnv.h"
 #include "lyrics.h"
-#include "neplay.h"
-#include "nelyric.h"
+#include "ext.h"
 #include "lvlyr.h"
 #include "lyrtag.h"
 #include "tdapi.h"
@@ -240,10 +239,10 @@ int lvly_look(lvn_lyrics *y, int again) {
         lvly.sig = sig, changed = lvly_read(y);
         lvly_rows_end();
     }
-    st = ne_lyric_state();
+    st = ext_lyric_state();
     if (st >= 0) {
-        if (!y->count) ne_lyric_request_current();
-        find = st == NE_LYRIC_FAILED;
+        if (!y->count) ext_lyric_request();
+        find = st == EXT_LYRIC_FAILED;
     } else
         find = !y->count && get_wifisignal() > 0 && onlineart_can();
     if (st != y->status) {
@@ -253,7 +252,7 @@ int lvly_look(lvn_lyrics *y, int again) {
     }
     if (find != y->find) {
         y->find = find;
-        if (find) y->find_word = st == NE_LYRIC_FAILED ? TR("Try Again") : TR("Find Lyrics");
+        if (find) y->find_word = st == EXT_LYRIC_FAILED ? TR("Try Again") : TR("Find Lyrics");
         changed = 1;
         ++y->gen;
     }

@@ -1,6 +1,6 @@
 # Change recipes
 
-Every common-change touchpoint. Copy the precedent; read its module doc.
+Copy the precedent; read its doc.
 
 ## Where things live
 
@@ -16,7 +16,7 @@ Every common-change touchpoint. Copy the precedent; read its module doc.
 | Row dispatch (`acts.h` generated): `on_row`, `pod_switch`, `open_page`, `pod_open_*` | `patch/m1plus.c` |
 | `*_FILE`, `pod_open_*` | `patch/home.h` |
 | Payload entry points & hooks; stock offsets & constants | `patch/entries.h`; `patch/offsets.inc` |
-| Settings Files | `patch/setfiles.c` |
+| Settings Files, extension boundary | `patch/setfiles.c`, `patch/ext.h`/`ext.c`; [extension](modules/extension.md) |
 | Emulator (`test/pod/harness.py`) | Guard `m.count()` and cost assertions with `if PERF`. Register subprocess tests in `SUBPROC_MODS` or `_needs_fork` in `tools/check.py`. |
 | Cache | Use literal `sibling('module')`. Add host helpers to `_dev_test_keys` in `tools/check.py`. |
 | Real frames of our pages (`SHOTS`, `@live`) | `tools/preview/manual_shots_*.py`, `manual_frames.py` (+ `tools/ext_preview.py`) |
@@ -28,12 +28,12 @@ Every common-change touchpoint. Copy the precedent; read its module doc.
 
 ## Switch row (a persisted on/off setting)
 
-Precedent: Buttons & Power > the swipe up to Home (`git show 97e39839`; skip its hook parts).
+Precedent: Buttons & Power > swipe up to Home (`git show 97e39839`; skip its hooks).
 
-1. `tools/pod_pages.py`: new `ACT_<X> = <next unused id above the maximum>` with a comment saying
-   where it is used. Add it to `SWITCH_ACTIONS` and a `Row('<Label>', ACT_<X>)` to the page's
-   `layout`. If persisted, append its file name to `SETTING_FILES`, then increase `INFO_DUR` and
-   `INFO_SFOLD` by one. The id is written only here: `tools/pod.py` generates `acts.h`.
+1. `tools/pod_pages.py`: new `ACT_<X> = <next unused id above the maximum>`. Add it to
+   `SWITCH_ACTIONS` and a `Row('<Label>', ACT_<X>)` to the page's `layout`. If persisted, append its
+   file name to `SETTING_FILES`, then increase `INFO_DUR` and `INFO_SFOLD` by one. The id is written
+   only here: `tools/pod.py` generates `acts.h`.
 2. `patch/m1plus.c`: add `{ACT_<X>, <x>_setting, <x>_toggle}` to the `pod_switch` table.
 3. `patch/home.h`: `<X>_FILE` (`/mnt/data/m1plus/<name>`; state about library items goes on the
    card in `/mnt/mmc/.m1plus/`), plus the setter and getter declarations. Implement them in the
@@ -48,7 +48,7 @@ Precedent: Buttons & Power > the swipe up to Home (`git show 97e39839`; skip its
 Precedent: Lyrics Text Size (`ACT_LYRSIZE`, `ACT_LYRSIZESET`).
 
 - The value row's `ACT_` goes into `VALUE_ACTIONS`; the picker's rows use a second `ACT_..SET` in
-  `CHECK_ACTIONS`. The picker is its own `Page` (next recipe).
+  `CHECK_ACTIONS`. The picker is its own `Page`.
 - `patch/m1plus.c`: add the pick definition that `pick_set_of` finds, and the value text.
 
 ## Settings page
@@ -59,8 +59,8 @@ Precedent: Lyrics Text Size (`ACT_LYRSIZE`, `ACT_LYRSIZESET`).
    - `<X>_PAGE = Page('m1plus_<x>', 'm1plus_<x>_page', '<Title>', layout=[...])`.
    - Append `'m1plus_<x>'` to `PAGE_ORDER` to preserve page numbers.
    - `<X>_PAGE_INDEX = page_index('m1plus_<x>')` and the parent row `Row('<Title>', ACT_PAGE, <X>_PAGE_INDEX)`.
-2. For `POD_<X>_PAGE`, add `'<X>'` to the macro tuple in `gen_stock_h`. For external callers add
-   `pod_open_<x>` in `patch/m1plus.c` and `patch/home.h`.
+2. Add `'<X>'` to `gen_stock_h`'s macro tuple; external callers also add `pod_open_<x>` in
+   `patch/m1plus.c` and `patch/home.h`.
 3. New card type: class in `tools/pod_pages.py`, `LVP_*` branch in `tools/pod.py` (`POD_LVSET_PAGES`), item
    in `patch/lvset.c`, drawing in `patch/lvgl/lvcard.c`.
 4. Register link icons in `tools/mod_icons.py` (`CARD_GLYPHS`), strings in `tools/pod_i18n.py` and
@@ -81,31 +81,26 @@ Precedents: `patch/lvalbums.c` for a list, `patch/lvstats.c` with `patch/lvgl/lv
 
 ## Looking at a page
 
-Real frames from the built payload in the tests' emulator:
+Real frames from the built payload:
 
 ```sh
-uv run python -I tools/preview/preview_manual.py --tree work/check/release/work/mod-release --out out/preview NAME
+uv run python -I tools/preview/preview_manual.py --build latest --out out/preview NAME
 ```
 
-`NAME` is a `SHOTS` entry in `tools/preview/manual_shots_*.py`. A new page or state gets a function under
-`@live` there (`manual_frames.settings` opens a Settings page by its key).
+`NAME` is a `SHOTS` entry in `tools/preview/manual_shots_*.py`; new shots live under `@live` there
+(`manual_frames.settings` opens a Settings page by its key).
 
 ## Call-site hook (stock calls ours instead of a stock function)
 
-Precedent: the Volume page's tap (`VOLUME_SITE`, hook 33); its pins, stub and tests, not its page. Read
-[safety](modules/safety.md) first. A boot-reachable site needs bounded work and must fall back
-to stock.
+Precedent: Volume page tap (`VOLUME_SITE`, hook 33). Read [safety](modules/safety.md): a boot site
+needs bounded work and stock fallback.
 
-1. `tools/pod_pins.py`: add `<X>_SITE = 0x...` and `<X>_PINS`: the site word, its delay slot, the
-   instructions the hook relies on, and the prologue of every stock function it calls, each as
-   `(addr, word, reason)`. Read words with `uv run python -I tools/stock.py addr ADDR [LEN]`
-   (also `sym`, `callers`, `strings`).
-2. `tools/pod.py`:
-   - `<X>_PINS` into the `check_pins(...)` sum in `patch_demo`.
-   - The `struct.pack_into(... jal(ps['<fn>'], <X>_SITE))`.
-   - The site into the hook-overlap tuple (`HOME_CLICK, HOME_INIT, ...`).
-   - `--undefined=<fn>` and `'hook_<x>'` in `main`'s manifest.
-   - Stock symbols the C code calls go in `FUNCTIONS` and `DATA`.
+1. `tools/pod_pins.py`: add `<X>_SITE = 0x...` and `<X>_PINS`: site word, delay slot, relied-on
+   instructions and every called stock function's prologue as `(addr, word, reason)`. Read words with
+   `uv run python -I tools/stock.py addr ADDR [LEN]` (`sym`, `callers`, `strings`).
+2. `tools/pod.py`: `<X>_PINS` into `patch_demo`'s `check_pins(...)`; the `struct.pack_into(... jal(ps['<fn>'], <X>_SITE))`;
+   the site into the hook-overlap tuple; `--undefined=<fn>` and `'hook_<x>'` in `main`'s manifest; stock
+   symbols in `FUNCTIONS` and `DATA`.
 3. `patch/entries.h`: declare the hook with a `payload hook N` comment. On any failure it calls
    the stock function it replaced.
 4. Tests that list every hook: `test/demo_diff.py`, `test/pod/rows.py`, `test/pod/lyrics.py`, and the
@@ -121,18 +116,22 @@ to stock.
 
 ## Extension manifest entry
 
-Fork-owned extensions register in `tools/ext_*.py`, never inline in upstream tools: `ext_pod` (sources, keeps,
+Fork-owned extensions register only in `tools/ext_*.py`: `ext_pod` (sources, keeps,
 stock tables, libc, `STOCK_H`, `HOOKS`), `ext_pages` (actions/items/Extras/setting files), `ext_i18n` (specs),
 `ext_assets` (glyphs/rows/select bar), `ext_preview` (shots), `ext_player` (hciplayer edits/libc/keeps/manifest).
 Merge only through the seams in `pod.py`, `pod_pages.py`, `pod_i18n.py`, `mod_icons.py`, `mod_player.py`,
-`manual_shots_system.py`; collisions fail. Shared tests read the manifests; `tools/ext_manifest_tests.py` checks them.
+`manual_shots_system.py`; collisions fail; `tools/ext_manifest_tests.py` checks them. Read
+[extension](modules/extension.md) before a capability: shared files include only `patch/ext.h` and call `ext_*`
+(`patch/ext.c` keeps neutral defaults and provider dispatch); register page actions in `ext_pages` + `ext_open_row`,
+setting files in `ext_pages.SETTING_FILES` + `ext_setting_file_path` (after `setfiles.c`'s table), and test-called
+`ext_*` in `ext_pod.KEEP`; check `uv run python -I tools/ext_boundary.py --list`.
 
 ## Rootfs binary patch (`tools/mod_<x>.py`)
 
-Precedent: `tools/mod_bluealsa.py` (call-site hooks and a C payload in `bluealsa`).
+Precedent: `tools/mod_bluealsa.py` (hooks and C payload).
 
 1. `tools/mod_<x>.py`: pin the stock input by SHA-256 and exact offsets/bytes/ELF fields, raise
-   `ValueError` on a mismatch, keep mode and mtime with `write_keep_mode`, leave kernel `xImage` untouched.
+   `ValueError` on mismatch, keep mode/mtime with `write_keep_mode`, leave kernel `xImage` untouched.
 2. `tools/build.py`: append `('mod_<x>', [])` to `STEPS` (`added_rels` if adding files; `DEMO_STEPS` if it edits `demo`).
 3. `test/pod/<x>.py`: stock pin, determinism, mode/mtime, bad-input refusals, ELF/disasm checks and
    Unicorn execution.
@@ -144,10 +143,10 @@ Precedent: `tools/mod_bluealsa.py` (call-site hooks and a C payload in `bluealsa
    update the base steps and `DEMO_SHA` in `tools/mod_space.py`.
 2. `tools/stockmap.py inventory`, `apply --write`, `verify`; `residual` lists the sites inside
    functions stock rewrote, which need reading.
-3. The map cannot see: non-address literals (colours), stub asm text, stand-alone words, test GOT
-   offsets, `$gp` jump tables, old-sized fake memory images, machine-code blobs.
+3. The map cannot see: non-address literals (colours), stub asm, standalone words, test GOT offsets,
+   `$gp` jump tables, old-sized fake memory images, machine-code blobs.
 4. `hciplayer` (`mod_player.py` with `ext_player.py`; base against `.bss`) and `bluealsa`
-   (`mod_bluealsa.py`) are separate: check their hook assumptions and pin every payload address.
+   (`mod_bluealsa.py`) are separate: check hooks and pin every payload address.
 5. Read stock's behaviour changes in the functions we call before trusting green tests, then `make dev`.
 
 ## Collateral to expect

@@ -18,7 +18,7 @@
 #include "tdapi.h"
 #include "tdsrc.h"
 #include "palette.h"
-#include "neplay.h"
+#include "ext.h"
 
 /* A stock list copied; NULL when empty or the copy failed. */
 static void *ls_copy(void *list) {
@@ -331,15 +331,15 @@ int ls_pl_own(const lib_src_t *src, void *scope) {
     return pl && scope && pl->own(scope);
 }
 
-int ls_rec_server(void *rec) { return ne_rec_ours(rec) || ls_rec_source(rec) != (const lib_src_t *)0; }
+int ls_rec_server(void *rec) { return ext_rec_owned(rec) || ls_rec_source(rec) != (const lib_src_t *)0; }
 
 int ls_rec_cover(void *rec, char *url, unsigned cap, int *server) {
     const lib_src_t *src;
-    if (ne_rec_ours(rec)) {
+    if (ext_rec_owned(rec)) {
         *server = 1;
         if (cap <= 8) return -1;
         memcpy(url, "file://", 8);
-        return ne_rec_cover(rec, url + 7, cap - 7);
+        return ext_rec_cover(rec, url + 7, cap - 7);
     }
     src = ls_rec_source(rec);
     *server = src != (const lib_src_t *)0;
@@ -352,7 +352,7 @@ int ls_rec_cover(void *rec, char *url, unsigned cap, int *server) {
 const char *ls_now_cover(void *rec) {
     static char td_path[128] __attribute__((section(".scratch")));
     if (!rec) return (const char *)0;
-    if (ne_rec_ours(rec)) return ne_now_cover(rec);
+    if (ext_rec_owned(rec)) return ext_rec_now_cover(rec);
     if (ls_rec_source(rec) == &lib_td)
         return tda_rec_cover(rec, td_path, sizeof td_path) == 1 ? td_path : (const char *)0;
     return sba_now_cover(rec);

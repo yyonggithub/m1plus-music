@@ -8,7 +8,7 @@
  * spring bring it, each a little after the one before.
  */
 #include "lvcore.h"
-#include "nelyric.h"
+#include "ext.h"
 #include "src/misc/lv_area_private.h" /* lv_area_intersect */
 #include "src/misc/lv_text_private.h" /* lv_text_get_next_line */
 
@@ -445,9 +445,9 @@ void lyv_draw(lv_layer_t *l, int x, int y, float a) {
     if (!L->count) {
         const char *msg = L->none;
         if (!L->ready) return;
-        if (L->status == NE_LYRIC_NONE || L->status == NE_LYRIC_LOADING)
+        if (L->status == EXT_LYRIC_NONE || L->status == EXT_LYRIC_LOADING)
             msg = L->loading ? L->loading : L->none;
-        else if (L->status == NE_LYRIC_FAILED)
+        else if (L->status == EXT_LYRIC_FAILED)
             msg = L->failed ? L->failed : L->none;
         lvu_put_text(l, msg, x, y + 28 + (LY_VIEW_H - 28) / 2, LVU_W, 28, 18,
                      LVU_NP_SUB | (unsigned)(255 - (int)(a * 255)) << 24, LV_TEXT_ALIGN_CENTER, 1);

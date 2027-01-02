@@ -1,6 +1,6 @@
 # NetEase Cloud Music
 
-**Sources:** `patch/lvne.c`/`lvne.h`, `patch/lvnelogin.c`/`lvnelogin.h`, `patch/nelogin.c`/`nelogin.h`, `patch/lvneset.c`/`lvneset.h`, `patch/ne*.c`/`ne*.h`, `patch/lvgl/lvlist.c`, `patch/lvgl/lvcard.c`; shared hooks `patch/{m1plus,libsrc,nowplaying,minibar,lvcc,lvplay,lvinfo,lvqueue,lvlyr,onlineart,lyrics,recent,sbsrc,scrobble,qsave,shuffle,playmore,lvedit}.c`; assets in `tools/`.
+**Sources:** `patch/lvne.c`/`lvne.h`, `patch/lvnelogin.c`/`lvnelogin.h`, `patch/nelogin.c`/`nelogin.h`, `patch/lvneset.c`/`lvneset.h`, `patch/ne*.c`/`ne*.h`, `patch/lvgl/lvlist.c`, `patch/lvgl/lvcard.c`; `patch/ext.*` ([extension](extension.md)); `patch/{m1plus,libsrc,nowplaying,minibar,lvcc,lvplay,lvinfo,lvqueue,lvlyr,onlineart,lyrics,recent,sbsrc,scrobble,qsave,shuffle,playmore,lvedit}.c`; assets in `tools/`.
 
 Streams from `https://interface.music.163.com` over Wi-Fi (no proxy) via **Extras → NetEase Cloud Music** (`nemusic_open`, `lvl_view`) and the `lvnelogin_open`/`lvneset_open` pages. Every NetEase screen uses the shared LVGL palette in Dark, Light, Tinted or Accent ([accent](accent.md)); no AWTK NetEase page, window or asset is built, and an LVGL open failure returns without fallback. Rows/queue stay separate from local/Subsonic; caches live in `.m1plus/` (`ne-audio/`, `ne-lists/`, `ne-lyrics/`, `ne-art/`, `ne-cache-art/`, `ne-dl/`, `ne-stream/`). Collections are read-only: no playlist/album/like writes; only non-read `/api/feedback/weblog`.
 
@@ -78,12 +78,12 @@ Browsing never writes to the account; playlist detail follows its `trackIds` sna
 
 ## Shared playback UI and isolation
 
-NetEase records have positive `REC_ID`s; shared surfaces test `ne_rec_ours()` and cache paths `ne_cache_path_ours()` before Subsonic/local paths:
+NetEase records have positive `REC_ID`s; `patch/ext.c` wraps `ne_rec_ours()`/`ne_cache_path_ours()` for shared callers ([extension](extension.md)):
 
-- **libsrc/covers**: `ls_rec_server` covers NetEase/Subsonic; `ls_rec_cover` serves `ne_rec_cover` as `file://<path>` (`*server = 1`, no album cache); `np_cover_file` uses `ne_now_cover`; `mb_art_cover`/`lvp_cover` avoid local album fallback.
-- **LVGL Now Playing/More**: `lvp_server` includes NetEase records, cache paths and Subsonic. Server tracks in `lvp_track`/`lvp_cover`/`lvp_first` never use local `lvt_cover`/`lvt_home` art, local album caches or album tone; NetEase covers use `ne_now_cover`/`ne_rec_cover`, tone neutral or cover-sampled. `lvp_fav` is liked once ready and -1 otherwise; `lvp_star` refuses NetEase/cache writes with `NetEase likes are read-only`; `lvp_track`/`lvp_look` call `ne_likes_sync`. `lvin_info` shows File Size and `NetEase Cloud Music (<id>, <level>)`, no URL/token. More dims Add to Playlist/Cover & Lyrics/Delete for NetEase streams. Look up routes through `pm_goto`/`nemusic_open_lookup`; Queue uses `pm_goto_rec`/`pm_goto`, History `pm_goto_names`.
-- **Queue/Control Center/Online Art**: Queue rows use `ne_rec_thumb`/`ne_rec_liked`, trigger `ne_likes_sync` (all queued rows) and repaint on `ne_likes_gen`; cache paths have no favorite/add actions or local star/cover fallback. Control Center treats them as server tracks (hidden star, no stock myfav); `onlineart.c` refuses NetEase/cache/HTTP(S) paths.
-- **History/restore**: `sbs_play_record`/`recent_note`/`scrobble.c`/listens/Queue History skip NetEase/cache paths; `qsave.c` refuses cache paths as local rows.
+- **libsrc/covers**: `ls_rec_server` covers extension/Subsonic; `ls_rec_cover` serves `ext_rec_cover` as `file://<path>` (`*server = 1`, no album cache); `np_cover_file` uses `ext_rec_now_cover`; `mb_art_cover`/`lvp_cover` avoid local album fallback.
+- **LVGL Now Playing/More**: `lvp_server` includes NetEase records, cache paths and Subsonic. Server tracks never use local `lvt_cover`/`lvt_home` art, album caches or album tone; NetEase covers use `ne_now_cover`/`ne_rec_cover`, tone neutral or cover-sampled. `lvp_fav` is liked once ready and -1 otherwise; `lvp_star` refuses NetEase/cache writes with `NetEase likes are read-only`; `lvp_track`/`lvp_look` call `ne_likes_sync`. `lvin_info` shows File Size and `ext_rec_info_place` (service, id, level), no URL/token. More dims Add to Playlist/Cover & Lyrics/Delete for NetEase streams. Look up routes through `pm_goto`/`ext_rec_lookup`/`nemusic_open_lookup`; Queue uses `pm_goto_rec`/`pm_goto`, History `pm_goto_names`.
+- **Queue/Control Center/Online Art**: Queue rows use `ne_rec_thumb`/`ne_rec_liked`, trigger `ne_likes_sync` (all queued rows) and repaint on `ne_likes_gen`; cache paths have no favorite/add actions or local star/cover fallback. Control Center treats extension/cache paths as server tracks (`ext_rec_server`, hidden star, no myfav); `onlineart.c` refuses extension/cache/HTTP(S) via `ext_path_owned`.
+- **History/restore**: `sbs_play_record`/`recent_note`/`scrobble.c`/listens/Queue History skip extension/cache paths (`ext_rec_owned`/`ext_path_owned`); `qsave.c` refuses cache paths as local rows.
 
 ## Limits and known limitations
 

@@ -51,7 +51,8 @@ void ne_likes_need_at(const char *uid,
 int ne_likes_sync(
     void); /* UI-thread: fetch the liked set for the signed-in account when its uid is known; 1 when ready */
 void ne_play_cache_dropped(const char *song_id); /* cache file removed/evicted: invalidate matching playback slots */
-int ne_start_playqueue(int idx);
+int ne_start_playqueue(
+    int idx); /* stock start_playqueue (patch/neplay.c): a stale NetEase row defers its jump, else stock's trampoline */
 void ne_play_step(unsigned now_ms);
 void ne_play_retime(void); /* wake/foreground: recompute the cadence; an inactive session stays stopped */
 int ne_play_timer_active(void);
