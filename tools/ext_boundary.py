@@ -3,8 +3,7 @@
 
 Shared/upstream-owned files may call the neutral extension API, never fork NetEase symbols, headers or UI
 strings. Pre-existing upstream online-art/lyrics NetEase provider mentions stay untouched: only fork
-extension identifiers and quoted UI keys are matched. The temporary allow-list records paths still to be
-migrated.
+extension identifiers and quoted UI keys are matched. Every shared-file match fails; there is no allow-list.
 """
 import os, re, sys, tempfile
 from pathlib import Path
@@ -12,7 +11,6 @@ from pathlib import Path
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 ROOT = Path(TOOLS).parent
 if TOOLS not in sys.path: sys.path.insert(0, TOOLS)
-import ext_allowlist   # noqa: E402
 
 ROOTS = ('patch', 'tools', 'test', 'docs')
 SYMBOL_PATTERNS = tuple(re.compile(p) for p in (
@@ -63,13 +61,11 @@ def shared_files(root='.'):
 SHARED_FILES = tuple(shared_files(ROOT))
 
 
-def violations(root='.', allow=None):
-    """Return (relative path, line number, line text) for shared-file violations outside allow."""
+def violations(root='.'):
+    """Return (relative path, line number, line text) for shared-file violations."""
     root = Path(root)
-    skip = set(allow or ())
     found = []
     for rel in shared_files(root):
-        if rel in skip: continue
         patterns = UI_PATTERNS if rel.endswith('.md') else FORK_PATTERNS
         lines = (root / rel).read_text(encoding='utf-8', errors='replace').splitlines()
         for n, line in enumerate(lines, 1):
@@ -88,8 +84,6 @@ def tests():
         got = violations(td)
         expect('shared-file fork NetEase symbol is flagged',
                [(rel, n) for rel, n, _ in got] == [('patch/lvplay.c', 1)] and 'ne_rec_ours(rec)' in got[0][2])
-        expect('temporary allow-list suppresses its violation',
-               violations(td, allow={'patch/lvplay.c': 'temporary'}) == [])
 
     with tempfile.TemporaryDirectory() as td:
         pc = Path(td, 'patch/pcnet.c'); pc.parent.mkdir(parents=True)
@@ -98,14 +92,11 @@ def tests():
         i18n.write_text("TEXT = [_t('NetEase', 'NetEase', 'NetEase')]\n")
         expect('upstream online-art NetEase mentions are allowed', violations(td) == [])
 
-    expect('live shared tree has no unallowed NetEase references',
-           violations(ROOT, allow=ext_allowlist.ALLOWED) == [])
+    expect('live shared tree has no NetEase references without an allow-list',
+           violations(ROOT) == [])
 
 
 if __name__ == '__main__':
-    if '--list' in sys.argv[1:]:
-        for path in sorted(ext_allowlist.ALLOWED): print(path)
-    else:
-        bad = violations(ROOT, allow=ext_allowlist.ALLOWED)
-        for path, line, text in bad: print(f'{path}:{line}: {text}')
-        sys.exit(1 if bad else 0)
+    bad = violations(ROOT)
+    for path, line, text in bad: print(f'{path}:{line}: {text}')
+    sys.exit(1 if bad else 0)

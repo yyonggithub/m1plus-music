@@ -116,15 +116,15 @@ needs bounded work and stock fallback.
 
 ## Extension manifest entry
 
-Fork-owned extensions register only in `tools/ext_*.py`: `ext_pod` (sources, keeps,
-stock tables, libc, `STOCK_H`, `HOOKS`), `ext_pages` (actions/items/Extras/setting files), `ext_i18n` (specs),
-`ext_assets` (glyphs/rows/select bar), `ext_preview` (shots), `ext_player` (hciplayer edits/libc/keeps/manifest).
-Merge only through the seams in `pod.py`, `pod_pages.py`, `pod_i18n.py`, `mod_icons.py`, `mod_player.py`,
-`manual_shots_system.py`; collisions fail; `tools/ext_manifest_tests.py` checks them. Read
-[extension](modules/extension.md) before a capability: shared files include only `patch/ext.h` and call `ext_*`
-(`patch/ext.c` keeps neutral defaults and provider dispatch); register page actions in `ext_pages` + `ext_open_row`,
-setting files in `ext_pages.SETTING_FILES` + `ext_setting_file_path` (after `setfiles.c`'s table), and test-called
-`ext_*` in `ext_pod.KEEP`; check `uv run python -I tools/ext_boundary.py --list`.
+Extensions register only in `tools/ext_*.py`: `ext_pod` (sources, keeps, stock tables, libc, `STOCK_H`, `HOOKS`),
+`ext_pages` (`ACTIONS`, `ITEMS`, `SETTING_FILES`), `ext_i18n`, `ext_assets`, `ext_preview`, `ext_player`. Upstream
+tools load them through the seams in `pod.py`, `pod_pages.py`, `pod_i18n.py`, `mod_icons.py`, `mod_player.py`,
+`manual_shots_system.py`; collisions fail in `ext_pages.check`. Read [extension](modules/extension.md): shared files
+include only `patch/ext.h` and call `ext_*` (`patch/ext.c` holds defaults/dispatch); test-called `ext_*` in
+`ext_pod.KEEP`. Menu `id` (`0..MENU_ID_MAX - 1`) and saved `char` are never reused. Handle actions in `ext_open_row`,
+settings files in `ext_setting_file_path`, hooks in `ext_pod.HOOKS`, strings/icons/shots/hciplayer edits in their
+manifest. Add loader tests to `tools/ext_manifest_tests.py`, behaviour to fork modules; run
+`uv run python -I tools/ext_boundary.py`.
 
 ## Rootfs binary patch (`tools/mod_<x>.py`)
 

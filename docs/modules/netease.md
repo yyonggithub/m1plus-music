@@ -68,7 +68,7 @@ Partials live outside `ne-audio` as `<song_id>.part` and `.part.etag` (`NEDLRS1`
 
 ## Liked state
 
-Browsing never writes to the account; playlist detail follows its `trackIds` snapshot and sheets/selection expose no like/playlist/album edits. Liked songs are read-only. `NE_KIND_LIKES` fetches `/api/song/like/get` into a memory-only hash (`neplay`; <=8192 ids); `ne_likes_need(uid)` loads it once when unloaded/idle/no pending (backoff/retry/timeout; auth reset). `ne_likes_sync` runs from the UI; `ne_liked`/`ne_rec_liked` and `ne_likes_gen` repaint stars; nothing writes or posts a like. Browse/Cached Songs/LVGL rows show liked stars once available. Now Playing/Queue show read-only stars via `ext_*`; tapping a NetEase/cache star toasts `NetEase likes are read-only` (`lvp_star`/`lvk_fav_toggle`). `lvk_likes_row` scans every queued row
+Browsing never writes to the account; playlist detail follows its `trackIds` snapshot and sheets/selection expose no like/playlist/album edits. `NE_KIND_LIKES` fetches `/api/song/like/get` into a memory-only hash (`neplay`; <=8192 ids); `ne_likes_need(uid)` loads it once when unloaded/idle/no pending (backoff/retry/timeout; auth reset). `ne_likes_sync` runs from the UI; `ne_liked`/`ne_rec_liked` and `ne_likes_gen` repaint stars; nothing writes or posts a like. Browse/Cached Songs/LVGL rows show liked stars once available. Now Playing/Queue show read-only stars via `ext_*`; tapping one toasts `NetEase likes are read-only` (`lvp_star`/`lvk_fav_toggle`). `lvk_likes_row` scans queued rows for likes.
 
 ## Lyrics
 

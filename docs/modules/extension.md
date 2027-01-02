@@ -26,9 +26,9 @@ The contract is grouped by shared concern rather than mirroring provider interna
   `ext_rec_cover_ver`, `ext_rec_song_id`, `ext_rec_size`, `ext_rec_level`, `ext_level_label`, `ext_rec_info_ver`,
   `ext_rec_info_place`, `ext_rec_lookup` and `ext_rec_lookup_available` serve cover resolution, album/artist lookup
   routing and the Now Playing Info rows. Extension Info place text, labels and service name stay in the provider.
-- **Lyrics:** `EXT_LYRIC_*` and `ext_lyric_state`, `ext_lyric_request`, `ext_lyric_retry`, `ext_lyric_resolve` carry the
-  fetch state, manual request/retry and hook 49's cached lyric resolution without shared files knowing a provider enum
-  or cache path.
+- **Lyrics:** the `patch/ext.h` lyric-state enum and `ext_lyric_state`, `ext_lyric_request`, `ext_lyric_retry`,
+  `ext_lyric_resolve` carry the fetch state, manual request/retry and hook 49's cached lyric resolution without shared
+  files knowing a provider enum or cache path.
 - **Boot and playback lifecycle:** `ext_boot_early` runs before the crash-guard marker logic in `home_boot`;
   `ext_boot_ready` runs only after that marker is valid. `ext_play_retime` retimes wake/foreground after a page change;
   the kill switch and stock fallbacks remain the shared boot guard's decisions.
@@ -59,10 +59,11 @@ Fork-owned files own the provider, the neutral adapter, extension tests and the 
 - `tools/ext_i18n.py`, `tools/ext_assets.py`, `tools/ext_preview.py`, `tools/ext_player.py`: strings, icons, preview
   shots and hciplayer edits.
 - Upstream tools read these manifests through one narrow loader seam each; collisions fail the build.
+- `tools/ext_manifest_tests.py` and fork-owned `test/pod/ne*.py` / `lvne*.py` modules own extension tests.
 
-The boundary check (`uv run python -I tools/ext_boundary.py`, `--list` prints any allowed remainders) scans shared
-source, tool, test and doc files for provider headers, symbols and UI strings. Its allow-list is empty after the shared playback and queue migration. A new direct provider reference in a shared file
-fails the check; the guard's self-tests prove synthetic violations are caught and upstream online-art mentions pass.
+The boundary check (`uv run python -I tools/ext_boundary.py`) scans shared source, tool, test and doc files for
+provider headers, symbols and UI strings. It has no allow-list: a new direct provider reference in a shared file fails
+the check. The guard's self-tests prove synthetic violations are caught and upstream online-art mentions pass.
 
 ## Adding a capability or entry
 
@@ -70,5 +71,7 @@ fails the check; the guard's self-tests prove synthetic violations are caught an
    inputs, and implement the provider call there. Add symbols the tests call directly to `tools/ext_pod.py` `KEEP`.
 2. Replace the provider call in the shared file with one `ext_*` call; include only `ext.h` in shared code.
 3. Add neutral-default/local assertions and the provider behaviour to fork tests; run the boundary check.
-4. Register extension menu/page actions and settings files in `tools/ext_pages.py` and handle them in `ext_open_row` or
-   `ext_setting_file_path`. Keep provider wording and paths in fork files.
+4. Register recurring entry points in the manifests (`tools/ext_*.py`): menu items need an unused manifest-assigned
+   id/character, page actions and settings files go to `ext_pages.py` and their handlers, hooks to `ext_pod.HOOKS`,
+   strings/icons/previews/player edits to their own manifests. Keep provider wording, ids, paths and constants in fork
+   files; [recipes](../recipes.md#extension-manifest-entry) lists the loader seams and checks.

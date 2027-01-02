@@ -84,6 +84,7 @@ Other hook sites (call-site words and two-word stubs):
 | Display page Lock Screen row | `0x4a6708` (row handler `0x4a6670`) | resumes `0x4a66e8` or `0x4a66f4` |
 | Equalizer row | `0x4a0c70` | resumes epilogue `0x4a0ad0` |
 | Empty `scroll_view` event slot | `0x97e9c0` | data word |
+| NetEase `start_playqueue` prologue hook | `0x4e4c00` | prologue `0x3c1c0052, 0x279c3950`; resume `0x4e4c0c`; pinned in `tools/ext_pod.py` `HOOKS` ([payload](payload.md#hook-sites)) |
 
 hciplayer (`$gp` `0xb17950`, payload `0xe20000`): equalizer `af_info` `0x895058` (open slot
 `0x89506c`), rate gates `0x42cf30` / `0x42fde4`, `mcl-seteq` flag parse `0x42ce18`, gains

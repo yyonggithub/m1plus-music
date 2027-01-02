@@ -35,12 +35,13 @@ Each page's own behaviour is in its feature doc. `patch/lv<x>.c` is the stock si
 | Audiobooks | `patch/lvbooks.c` | [Audiobooks](audiobooks.md) |
 | Subsonic root, genres, folders, server | `patch/lvnd.c`, `patch/lvndsrv.c` | [Subsonic](subsonic.md) |
 | Listening Stats | `patch/lvstats.c`, `patch/lvgl/lvst.c` | [Listening Stats](listens.md) |
-| NetEase Cloud Music | `patch/lvne.c`, view `patch/lvgl/lvlist.c` | [NetEase](netease.md) |
-| NetEase Sign In, Account, Settings | `patch/lvnelogin.c`, `patch/lvneset.c`, view `patch/lvgl/lvcard.c` | [NetEase](netease.md) |
+| NetEase Cloud Music (fork extension) | `patch/lvne.c`, view `patch/lvgl/lvlist.c` | [NetEase](netease.md), [extension](extension.md) |
+| NetEase Sign In, Account, Settings (fork extension) | `patch/lvnelogin.c`, `patch/lvneset.c`, view `patch/lvgl/lvcard.c` | [NetEase](netease.md), [extension](extension.md) |
 | Settings | `patch/lvset.c`, `patch/lvgl/lvcard.c` | [Settings](settings.md) |
 | Control Center | `patch/lvcc.c`, `patch/lvgl/lvcc.c` | [Pull-down](pulldown.md) |
 
-Lists, touch, scrolling, select mode, menus and the server lists: [LVGL lists](lvgl-lists.md).
+The NetEase page sources are fork-owned extension pages drawn through the shared LVGL views. Lists, touch,
+scrolling, select mode, menus and the server lists: [LVGL lists](lvgl-lists.md).
 
 ## Build
 

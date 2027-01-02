@@ -5,7 +5,7 @@
 `patch/neparse.c` (`ne_parse_song_meta`, `ne_parse_album_meta`), `patch/neaudio.c`
 (`ne_cache_export_protect`, `ne_cache_export_clear`), `patch/necover.c`, `patch/nelyric.c`,
 `patch/lvne.c` (page/selection/progress frames on `lvl_view`), `patch/nelogin.c`, `patch/lvedit.c`
-(`lvlupick_open_destination`), `patch/lvgl/lvlist.c`, `tools/pod_i18n.py`.
+(`lvlupick_open_destination`), `patch/lvgl/lvlist.c`, `tools/ext_i18n.py`.
 
 Cached Songs can move cached NetEase audio to a folder on the card, writing audio tags, cover and
 lyrics sidecars. It runs through the NetEase cache protection and API worker, and never touches the
