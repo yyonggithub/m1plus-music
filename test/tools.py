@@ -459,6 +459,7 @@ def main():
     manual_art_tests()
     workflow_tests()
     fast_uc_tests()
+    import ext_boundary; ext_boundary.tests()
     print(f'{ok} passed, {fail} failed')
     sys.exit(1 if fail else 0)
 
