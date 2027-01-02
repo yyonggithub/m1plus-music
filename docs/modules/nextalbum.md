@@ -19,14 +19,14 @@ A source is a reference-counted block: the album keys as shown (at most `CC_CMAP
 and the current album. It passes through three slots (pending, open page, active queue), so nothing frees what
 plays:
 
-- The Albums page (library or artist / composer) and Cover Flow note their shown order (`na_note_albums`; All
-  Songs and Unknown Album left out).
+- The Albums page (library or artist / composer), Cover Flow and the [albums view](songs.md#albums-and-songs) of a
+  genre or Hi-Res note their shown order (`na_note_albums`; All Songs and Unknown Album left out).
 - The album page takes it (`na_page_open`); Play, Shuffle and row taps arm it around the load (`na_arm` /
   `na_disarm`).
 - `na_on_load`, called from hook 14 (`sh_load_playlist`), drops the source for any queue load that is not armed.
 - The Queue's Clear, or removing its last row, drops it ([queue](queue.md#clear)). Other edits keep it.
 
-Other starts (Recently Added, Search, Look up Album, Songs, playlists, folders, Daily Mix, podcasts, DLNA, radio,
+Other starts (Recently Added, Search, Go to Album, Songs, playlists, folders, Daily Mix, podcasts, DLNA, radio,
 Pod mode) are not sources. There is no wrap at the end.
 
 No lock: the flags are single bytes touched on the UI thread, and arm to `mclLoadPlayList` runs in one call. A

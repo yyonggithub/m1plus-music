@@ -141,25 +141,7 @@ int playlists_scan(int id, void *albums, unsigned key[4], int *nk, int *songs, v
 
 /* The state and the orders */
 
-/* The database's state: modification time (seconds, nanoseconds) and size of the file and of its WAL and journal (a write may land only in those). Every playlist's
- * songs are rows of that file, so an edit anywhere (the stock picker, our pages, the player's own writes) changes it. 0 when the file cannot be read (no signature:
- * nothing is kept). struct stat (MIPS o32): st_size at +0x30, st_mtime at +0x40, its nanoseconds at +0x44. */
-static int pl_dbsig(unsigned sig[PL_SIG]) {
-    static const char *const path[3] = {PL_DB, PL_DB "-wal", PL_DB "-journal"};
-    unsigned st[40];
-    int i;
-    for (i = 0; i < 3; ++i) {
-        memset(st, 0, sizeof st);
-        if (__xstat(3, path[i], st) != 0)
-            sig[3 * i] = sig[3 * i + 1] = sig[3 * i + 2] = 0xffffffffu;
-        else
-            sig[3 * i] = st[0x40 / 4], sig[3 * i + 1] = st[0x44 / 4], sig[3 * i + 2] = st[0x30 / 4];
-        if (i == 0 && sig[0] == 0xffffffffu) return 0;
-    }
-    return 1;
-}
-
-/* PLAYLISTS_META_FILE's state, as pl_dbsig takes a file's: all ones when there is none. A date order that moved (a playlist was played, a song added) sorts again. */
+/* PLAYLISTS_META_FILE's state, as lib_db_sig takes a file's: all ones when there is none. A date order that moved (a playlist was played, a song added) sorts again. */
 static void pl_metasig(unsigned sig[3]) {
     unsigned st[40];
     memset(st, 0, sizeof st);
@@ -169,7 +151,7 @@ static void pl_metasig(unsigned sig[3]) {
         sig[0] = st[0x40 / 4], sig[1] = st[0x44 / 4], sig[2] = st[0x30 / 4];
 }
 
-int playlists_sig(unsigned sig[PL_SIG]) { return pl_dbsig(sig); }
+int playlists_sig(unsigned sig[PL_SIG]) { return lib_db_sig(sig); }
 void playlists_metasig(unsigned sig[3]) { pl_metasig(sig); }
 
 static int pl_same_str(const char *a, const char *b) {
@@ -382,7 +364,7 @@ int pl_new_id(int low, int count) {
     return mx >= PL_STOCK_IDS - 1 && mx < 0x7fffffff ? mx + 1 : -1;
 }
 
-/* Done on our keyboard (patch/keyboard.c; not modal: it calls this after the keyboard page was told to close, the name trimmed, 1 to 63 bytes): the
+/* Done on our keyboard (patch/lvkb.c; not modal: it calls this after the keyboard page was told to close, the name trimmed, 1 to 63 bytes): the
  * stock create handler's tail (@0x5404e4): the stock list is read first, createPlayListItem adds the playlist to the database (-1 full, -2 exists),
  * the stock message box for those two, and this page, which is in front again (or about to be: the other order only reads twice), reads its list again. */
 int playlists_make(const char *name) {
@@ -671,7 +653,9 @@ int playlists_open(void) { return lvplaylists_open() ? pod_home_open(HOME_PLAYLI
 
 /* The page over a library source; NULL or &lib_stock is the stock playlists. */
 int playlists_open_src(const lib_src_t *src) {
-    return src && src != &lib_stock ? lvplaylists_open_src(src) : playlists_open();
+    return src && src != &lib_stock ? lvplaylists_open_src(src, (void *)0) : playlists_open();
 }
+
+int playlists_open_src_in(const lib_src_t *src, void *scope) { return lvplaylists_open_src(src, scope); }
 
 int playlists_pick(void) { return lvpick_open(); }

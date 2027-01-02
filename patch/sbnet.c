@@ -56,7 +56,7 @@ const char *sbn_ws(const char *p, const char *end) {
 }
 
 /* Decode one JSON string, bounded to its containing response. */
-const char *sbn_string(const char *p, const char *end, char *out, unsigned cap) {
+static const char *sbn_decode(const char *p, const char *end, char *out, unsigned cap, char newline) {
     unsigned used = 0;
     if (p >= end || *p != '"') return 0;
     ++p;
@@ -92,7 +92,9 @@ const char *sbn_string(const char *p, const char *end, char *out, unsigned cap) 
                         x < 0 || y < 0 || z < 0 || w < 0 ? 0 : (unsigned)((x << 12) | (y << 8) | (z << 4) | w);
                     if (lo >= 0xdc00 && lo <= 0xdfff) c = 0x10000u + ((c - 0xd800u) << 10) + lo - 0xdc00u, p += 6;
                 }
-            } else if (c == 'n' || c == 'r' || c == 't' || c == 'b' || c == 'f')
+            } else if (c == 'n')
+                c = (unsigned char)newline;
+            else if (c == 'r' || c == 't' || c == 'b' || c == 'f')
                 c = ' ';
         }
         /* JSON's unescaped UTF-8 bytes are already encoded; only \u escapes
@@ -106,6 +108,10 @@ const char *sbn_string(const char *p, const char *end, char *out, unsigned cap) 
     if (p >= end) return 0;
     out[used] = 0;
     return p + 1;
+}
+
+const char *sbn_string(const char *p, const char *end, char *out, unsigned cap) {
+    return sbn_decode(p, end, out, cap, ' ');
 }
 
 const char *sbn_skip(const char *p, const char *end) {
@@ -217,7 +223,7 @@ static int sbn_member_mode(const char *obj, const char *end, const char *key, ch
         p = sbn_ws(p, end);
         if (sbn_eq(name, sbn_len(name), key)) {
             if (*p == '"') {
-                q = sbn_string(p, end, out, cap);
+                q = sbn_decode(p, end, out, cap, truncate_text == 3 ? '\n' : ' ');
                 if (!q) {
                     if (!truncate_text || !out || !cap || !sbn_string(p, end, (char *)0, 0)) return -1;
                     sbn_trim_utf8(out, cap);
@@ -254,6 +260,10 @@ static int sbn_member_mode(const char *obj, const char *end, const char *key, ch
 
 int sbn_member(const char *obj, const char *end, const char *key, char *out, unsigned cap, unsigned *num) {
     return sbn_member_mode(obj, end, key, out, cap, num, 0);
+}
+
+int sbn_member_lines(const char *obj, const char *end, const char *key, char *out, unsigned cap) {
+    return sbn_member_mode(obj, end, key, out, cap, (unsigned *)0, 3);
 }
 
 int sbn_bool(const char *obj, const char *end, const char *key) {
@@ -444,23 +454,30 @@ int sbn_url(char *out, unsigned cap, sbn_server_t srv, const char *method, const
         if (n + x >= cap) return -1;
         for (i = 0; i < x; ++i) out[n++] = extra[i];
     }
-    out[n] =
-        0; /* m1_urlenc leaves no terminator: this is the one place that ends the string (n < cap on every path here) */
+    out[n] = 0;
     return 0;
 }
 
 int sbn_get(sbn_server_t srv, const char *view, const char *id, const char *extra, sbn_sink_t *sink) {
     char url[1024];
+    net_conn_t *saved = sink->conn;
+    int rc;
     sbn_sink_reset(sink);
     if (sbn_url(url, sizeof url, srv, view, id, extra)) return SBN_E_URL;
-    return sbn_http(url, sink, 180L, (const char *)0);
+    /* scrobble is non-idempotent: use a one-shot handle so libcurl cannot resend on keep-alive EOF. */
+    if (view && !strcmp(view, "scrobble")) sink->conn = (net_conn_t *)0;
+    rc = sbn_http(url, sink, 180L, (const char *)0);
+    sink->conn = saved;
+    return rc;
 }
 
 void sbn_sink_reset(sbn_sink_t *sink) {
     char *data = sink->data;
     unsigned cap = sink->cap;
+    net_conn_t *conn = sink->conn;
     memset(sink, 0, sizeof *sink);
     sink->data = data, sink->cap = data ? cap : 0;
+    sink->conn = conn;
     sink->file.fd = -1;
 }
 
@@ -501,6 +518,17 @@ int sbn_init(sbn_xfer_fn xfer, sbn_after_fn after) {
 
 static int sbn_resume_save(const sbn_sink_t *sink, const char *path);
 
+unsigned sbn_mem_write(char *ptr, unsigned size, unsigned nmemb, void *ctx) {
+    sbn_sink_t *s = (sbn_sink_t *)ctx;
+    unsigned n = size * nmemb;
+    if (!s || (size && n / size != nmemb)) return 0;
+    if (n >= SBN_RESPONSE_MAX - s->used || !sbn_room(s, s->used + n + 1)) return 0;
+    memcpy(s->data + s->used, ptr, n);
+    s->used += n;
+    s->data[s->used] = 0;
+    return n;
+}
+
 static unsigned sbn_write(char *ptr, unsigned size, unsigned nmemb, void *ctx) {
     sbn_sink_t *s = (sbn_sink_t *)ctx;
     unsigned n = size * nmemb;
@@ -527,11 +555,7 @@ static unsigned sbn_write(char *ptr, unsigned size, unsigned nmemb, void *ctx) {
         }
         return net_file_write(&s->file, ptr, n); /* (the reserve is asked again after every MiB) */
     }
-    if (n >= SBN_RESPONSE_MAX - s->used || !sbn_room(s, s->used + n + 1)) return 0;
-    memcpy(s->data + s->used, ptr, n);
-    s->used += n;
-    s->data[s->used] = 0;
-    return n;
+    return sbn_mem_write(ptr, size, nmemb, ctx);
 }
 
 /* Are the headers of this response the ones a download wants? A fresh file: 200. A resumed one: a 206 for exactly the bytes after the saved ones, ending at the file's end, with the strong ETag
@@ -565,6 +589,7 @@ int sbn_http(const char *url, sbn_sink_t *sink, long timeout, const char *range)
     if (sink->file.fd < 0 && !sink->data && !sbn_room(sink, 1))
         return SBN_E_INIT; /* (an answer with no body still leaves data a string) */
     memset(&r, 0, sizeof r);
+    r.conn = sink->conn;
     r.url = url, r.write = sbn_write, r.wdata = sink, r.header = sbn_header, r.hdata = sink;
     r.xfer = sbn_st.xfer, r.xdata = sink;
     r.type = sink->content_type, r.type_size = sizeof sink->content_type;

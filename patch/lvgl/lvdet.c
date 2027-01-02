@@ -39,6 +39,7 @@ static struct {
     int drawn, up; /* the offset root was last drawn for; it is on the screen */
     float p, v, behind; /* how far it is open, its speed a ms */
     int want, rolling;
+    int still; /* closing with the cover scrolled away: no cover flies back, the rest closes as ever */
     int (*from)(int *x, int *y, int *side);
     void (*closed)(void);
     unsigned then, press_at;
@@ -258,7 +259,7 @@ static void put_header(lv_layer_t *l, int y, float a) {
 
 static void put_cover(lv_layer_t *l) {
     int x, y, side, fx, fy, fside, opa = 255, r;
-    if (lvn_lent()) return; /* (Now Playing draws it) */
+    if (lvn_lent() || det.still) return; /* (Now Playing draws it, or it stays out of sight) */
     cover_place(&x, &y, &side);
     r = cover_radius(side);
     if (det.s.off > 0) opa = 255 - LV_MIN(det.s.off, AH_ART + 10) * 255 / (AH_ART + 10);
@@ -296,7 +297,7 @@ static void on_draw(lv_layer_t *l) {
         return;
     }
     if (det.standalone_morph && det.p < 1.0f)
-        lvu_put_under(l, lvu_host.morph.under, lvu_host.morph.x, lvu_host.morph.y, lvu_host.morph.side);
+        lvu_put_under(l, lvu_host.morph.under, lvu_host.morph.x, lvu_host.morph.y, det.still ? 0 : lvu_host.morph.side);
     put_ground(l, LVU_H, det.from ? (int)(part(det.p / SOLID) * 255) : 255);
     if (a > 0) {
         for (i = track_at(-oy); i < det.m->count && (y = oy + row_y(i)) - AB_DISC_H < LVU_H; ++i) {
@@ -313,6 +314,7 @@ static void on_draw(lv_layer_t *l) {
         if (!det.m->count) put_wait(l, oy + AH_HDR_H - 40 + det.two, a);
     }
     put_cover(l);
+    if (det.standalone_morph && det.p < 1.0f && !det.still) lvu_put_morph_bar(l, det.p);
     /* Soft top fade under navbar when scrolling, and navbar title once the header's title is under it */
     {
         int top_opa = LV_CLAMP(0, det.s.off * 255 / 12, 255) * (int)(a * 255) / 255;
@@ -451,16 +453,24 @@ static void on_nav_tap(int ask) {
 }
 
 /* Opening and closing. */
-void lvd_build(void) {
+static int cover_at(int *x, int *y, int *side);
+
+static void nav_to(int no_more) {
     static const lvu_nav nav[3] = {{7, 44, LVU_BACK, "ah_nav_back", "ah_nav_back_down"},
                                    {NAV_VIEW_X, NAV_VIEW_W, LVD_MORE, "pod_nav_more", "pod_nav_more_down"},
-                                   {260, 60, LVD_PLAYER, "ah_nav_play", "ah_nav_play_down"}};
+                                   {260, 60, LVD_PLAYER, "ah_nav_play", "ah_nav_play_down"}},
+                         bare[2] = {{7, 44, LVU_BACK, "ah_nav_back", "ah_nav_back_down"},
+                                    {260, 60, LVD_PLAYER, "ah_nav_np", "ah_nav_np_down"}};
+    lv_obj_clean(det.nav);
+    lvu_nav_build(det.nav, no_more ? bare : nav, no_more ? 2 : 3, on_nav_tap);
+}
+
+void lvd_build(void) {
     lv_memzero(&det, sizeof det);
     det.root = lvu_box(lv_screen_active(), 0, 0, LVU_W, LVU_H);
     lv_obj_set_clickable(det.root, true);
     lv_obj_add_event_cb(det.root, on_root, LV_EVENT_ALL, NULL);
     det.nav = lvu_box(det.root, 0, 0, LVU_W, LVU_NAV_H + 20);
-    lvu_nav_build(det.nav, nav, 3, on_nav_tap);
     lv_obj_set_hidden(det.root, 1);
     lvn_build(); /* over it */
 }
@@ -476,6 +486,7 @@ void lvd_show(const lvd_model *m, int (*from)(int *x, int *y, int *side), void (
     lv_obj_t *root = det.root, *nav = det.nav;
     lv_memzero(&det, sizeof det);
     det.root = root, det.nav = nav, det.m = m, det.from = from, det.closed = closed;
+    nav_to(m->no_more);
     det.up = det.want = 1, det.hit = HIT_NONE, det.then = lvu_host.now_ms();
     lvu_image_dsc(&det.art, AH_ART, AH_ART, m->cover, 1);
     lay_out();
@@ -484,7 +495,11 @@ void lvd_show(const lvd_model *m, int (*from)(int *x, int *y, int *side), void (
 }
 
 void lvd_close(void) {
+    int x, y, side;
     if (!det.up || !det.want) return;
+    det.still = !cover_at(&x, &y, &side);
+    if (det.still && det.closed && !det.standalone_morph)
+        det.closed(); /* (the page below shows its picture again from the start) */
     det.want = 0, det.s.coast = det.s.down = det.s.drag = 0;
     light(0);
 }
@@ -506,7 +521,8 @@ static void beat(unsigned now) {
 static void gone(void) {
     lv_anim_delete(&det.sw_x, NULL);
     det.up = 0, det.p = det.v = 0, det.sw_on = det.sw_item = det.sw_x = 0;
-    lv_obj_set_hidden(det.root, 1);
+    if (!det.standalone_morph)
+        lv_obj_set_hidden(det.root, 1); /* (else it draws the page below until its window goes) */
     if (det.closed) det.closed();
     lvu_ask(LVD_CLOSED, 0);
 }

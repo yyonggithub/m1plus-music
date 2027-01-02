@@ -110,7 +110,7 @@ class LabelMachine(SelectMachine):
             p = art_file(a2)
             self.fake_calls.append(('cover', a2))
             if p in self.present:   # (the source's file: Navidrome's folder, named by the 8 hex digits of the key the page reads it back by)
-                n = '/mnt/mmc/.m1plus/subsonic/covers/%08x-168.jpg' % a2
+                n = '/mnt/mmc/.m1plus/subsonic/covers/%08x-320.jpg' % a2
                 self.present.add(n); self.files[n] = self.files.get(p, 4096)
                 if 'file://' + p in self.images: self.images['file://' + n] = self.images['file://' + p]
                 self.u.mem_write(a3, n.encode() + b'\0'); return 1
@@ -130,7 +130,6 @@ class PM:
 
     def __new__(cls, lists, albums=8, missing=(), other_artist=(), window=0x20001000):
         m = LabelMachine()
-        m.nav_asset = ui_asset('m1plus_playlists')
         m.fs[SORT_FILE] = b'0\n'
         m.load_image = 0
         for w in ('btn_return', 'btn_backtoplayer', 'label_row_title', 'label_row_sub', 'view_grid', 'label_status', 'label_grid_title', 'label_grid_sub', 'label_title', 'pl_title', 'img_nb_fade', 'btn_selall', 'pl_bar', 'pl_del', 'btn_plactions', 'pl_spin') + CARD_WIDGETS: Machine.widget(m, w)

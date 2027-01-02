@@ -43,12 +43,13 @@ OBJCOPY = os.path.join(LLVM, 'llvm-objcopy')
 LD = os.path.join(LLD, 'ld.lld')
 
 # compiled in this order, linked with --gc-sections (docs/architecture.md)
-SOURCES = ['m1plus.c', 'common.c', 'filetime.c', 'libload.c', 'menu.c', 'covercache.c', 'sorttags.c', 'artistphoto.c', 'durations.c', 'coverflow.c', 'albums.c', 'artists.c', 'artsplit.c', 'genresplit.c', 'shuffle.c', 'nowplaying.c', 'bigcover.c', 'lockscreen.c', 'display.c', 'keyspower.c', 'playset.c', 'minibar.c', 'grid.c', 'pins.c', 'plmeta.c', 'favset.c', 'recent.c','dailymix.c', 'homecover.c', 'covlist.c', 'setfiles.c', 'rows.c', 'shot.c', 'home.c', 'fontregion.c', 'textgamma.c', 'nequal.c', 'necode.c', 'neparse.c', 'nelist.c', 'neapi.c', 'nelogin.c', 'necover.c', 'neaudio.c', 'netag.c', 'neexport.c', 'nedl.c', 'nestream.c', 'neplay.c', 'nelyric.c', 'lvne.c', 'lvnelogin.c', 'lvneset.c',
-           'scroll.c', 'playmore.c', 'pulldown.c', 'playlists.c', 'azlist.c', 'songops.c', 'selmode.c', 'libsrc.c', 'rowmenu.c', 'songs.c', 'queuepage.c', 'upnext.c', 'ipod.c', 'ipod_cf.c', 'ipod_theme.c', 'ipod_render.c', 'pcmodel.c', 'bkmodel.c', 'bknet.c', 'bkdl.c', 'pcfeed.c', 'pcjson.c', 'pcopml.c', 'pcpng.c', 'pccover.c', 'pcnotes.c', 'upver.c', 'net.c', 'netfile.c', 'pcnet.c', 'podcasts.c', 'bkpage.c', 'bkfind.c', 'radio.c', 'radiopage.c', 'radionp.c', 'radioinfo.c', 'songinfo.c', 'tape.c', 'palette.c', 'vinyl.c', 'vupage.c', 'onlineart.c', 'update.c', 'relnotes.c', 'keyboard.c', 'search.c', 'battery.c', 'power.c', 'charging.c', 'btsync.c', 'btavrcp.c', 'batthist.c', 'nextalbum.c', 'stereoset.c', 'lineout.c', 'lyrics.c', 'lyrtag.c', 'picker.c', 'folders.c', 'timezones.c', 'pcregion.c', 'wifictl.c', 'wifipage.c', 'sbnet.c', 'sbparse.c', 'sbdl.c', 'sbapi.c', 'sbsrc.c', 'ndserver.c', 'ndroot.c', 'ndfolders.c',
-           'tidalkb.c', 'tidalgen.c', 'peq.c', 'peq_ui.c', 'peqpage.c', 'peqout.c', 'scrobble.c', 'listens.c', 'lsstats.c', 'lspage.c', 'qhist.c', 'qsave.c', 'scrobup.c', 'scrobpage.c', 'tracklamp.c', 'language.c', 'datetime.c', 'sleeptimer.c', 'netservice.c', 'qr.c', 'libupdate.c', 'btset.c', 'btpage.c', 'volume.c', 'cardrun.c', 'xfadeset.c', 'plcover.c', 'plcpage.c', 'lvhost.c', 'lvlists.c', 'lvsrc.c', 'lvalbums.c', 'lvartists.c', 'lvextras.c', 'lvradio.c', 'lvpods.c', 'lvmix.c', 'lvbooks.c', 'lvplaylists.c', 'lvpick.c', 'lvalbum.c', 'lvplay.c', 'lvfolders.c', 'lvsongs.c', 'lvlyr.c', 'lvinfo.c', 'lvhome.c', 'lvqueue.c', 'lvkb.c', 'lvsearch.c', 'lvcover.c', 'lvnd.c', 'lvstats.c', 'lvset.c', 'lvextra_pages.c', 'lvedit.c', 'lvonlineart.c', 'lvwifi.c', 'lvbt.c', 'lvndsrv.c', 'lvpeq.c', 'lvcc.c', 'lvconfirm.c']
+SOURCES = ['m1plus.c', 'common.c', 'filetime.c', 'libload.c', 'menu.c', 'covercache.c', 'sorttags.c', 'artistphoto.c', 'durations.c', 'coverflow.c', 'albums.c', 'artists.c', 'artsplit.c', 'genresplit.c', 'shuffle.c', 'nowplaying.c', 'bigcover.c', 'lockscreen.c', 'display.c', 'keyspower.c', 'playset.c', 'minibar.c', 'grid.c', 'pins.c', 'plmeta.c', 'favset.c', 'recent.c','dailymix.c', 'homecover.c', 'setfiles.c', 'rows.c', 'shot.c', 'home.c', 'fontregion.c', 'textgamma.c', 'nequal.c', 'necode.c', 'neparse.c', 'nelist.c', 'neapi.c', 'nelogin.c', 'necover.c', 'neaudio.c', 'netag.c', 'neexport.c', 'nedl.c', 'nestream.c', 'neplay.c', 'nelyric.c', 'lvne.c', 'lvnelogin.c', 'lvneset.c',
+           'scroll.c', 'playmore.c', 'pulldown.c', 'playlists.c', 'azlist.c', 'songops.c', 'selmode.c', 'libsrc.c', 'rowmenu.c', 'songs.c', 'queuepage.c', 'upnext.c', 'ipod.c', 'ipod_cf.c', 'ipod_theme.c', 'ipod_render.c', 'pcmodel.c', 'bkmodel.c', 'bknet.c', 'bkdl.c', 'pcfeed.c', 'pcjson.c', 'pcopml.c', 'pcpng.c', 'pccover.c', 'pcnotes.c', 'upver.c', 'm1job.c', 'net.c', 'netfile.c', 'pcnet.c', 'podcasts.c', 'bkpage.c', 'bkfind.c', 'radio.c', 'radiopage.c', 'radionp.c', 'songinfo.c', 'tape.c', 'pagepull.c', 'palette.c', 'vinyl.c', 'vupage.c', 'onlineart.c', 'relnotes.c', 'keyboard.c', 'search.c', 'battery.c', 'power.c', 'charging.c', 'btsync.c', 'btavrcp.c', 'batthist.c', 'nextalbum.c', 'stereoset.c', 'lineout.c', 'lyrics.c', 'lyrtag.c', 'picker.c', 'folders.c', 'timezones.c', 'pcregion.c', 'wifictl.c', 'wifipage.c', 'sbnet.c', 'sbparse.c', 'sblyr.c', 'sbdl.c', 'sbapi.c', 'sbcache.c', 'sbsrc.c', 'ndserver.c', 'ndroot.c',
+           'tidalgen.c', 'tdparse.c', 'tdnet.c', 'acache.c', 'tdapi.c', 'tdsrc.c', 'tdauto.c', 'autoplay.c', 'sbauto.c', 'tdtag.c', 'tdexport.c', 'lvtdexport.c', 'lvtdshelf.c', 'peq.c', 'peq_ui.c', 'peqpage.c', 'peqout.c', 'scrobble.c', 'listens.c', 'lsstats.c', 'lspage.c', 'qhist.c', 'qsave.c', 'scrobup.c', 'scrobpage.c', 'tracklamp.c', 'language.c', 'datetime.c', 'sleeptimer.c', 'netservice.c', 'qr.c', 'libupdate.c', 'btset.c', 'btpage.c', 'volume.c', 'cardrun.c', 'xfadeset.c', 'plcover.c', 'lvhost.c', 'lvlists.c', 'lvsrc.c', 'lvalbums.c', 'lvartists.c', 'lvextras.c', 'lvradio.c', 'lvpods.c', 'lvmix.c', 'lvbooks.c', 'lvplaylists.c', 'lvpick.c', 'lvalbum.c', 'lvplay.c', 'storage.c', 'lvstorage.c', 'lvfiles.c', 'lvfolders.c', 'lvsongs.c', 'lvlyr.c', 'lvinfo.c', 'lvhome.c', 'lvqueue.c', 'lvkb.c', 'lvsearch.c', 'lvcover.c', 'lvnd.c', 'lvtd.c', 'lvtdhome.c', 'lvtdfeed.c', 'lvtdpage.c', 'lvtdartist.c', 'lvtdauth.c', 'lvstats.c', 'lvset.c', 'lvextra_pages.c', 'lvedit.c', 'lvonlineart.c', 'lvwifi.c', 'lvbt.c', 'lvndsrv.c', 'lvpeq.c', 'lvcc.c', 'lvconfirm.c']
 
-# LibriVox (patch/bknet.c, patch/bkdl.c) and public C helpers tested directly: kept by the linker
-BN_KEEP = ['bd_fat', 'bd_present', 'pn_arch_code', 'pn_current', 'lvset_active_page', 'lvpeq_active_view', 'lvlupick_scan_done', 'lvcc_open', 'lvcc_is_open', 'lvradioinfo_open', 'lvsonginfo_open', 'lvcovlist_open']
+# Functions only tests call, kept by the linker. One with a caller in patch/ needs no entry.
+TEST_KEEP = ['sba_songs', 'pn_arch_code', 'lvset_active_page', 'bs_codec_key', 'm1_ctok_xfer', 'm1_ctok_wait_ms', 'm1_task_reset']
+
 # NetEase entry points and helpers the tests call directly, passed as linker roots so --gc-sections keeps
 # them even when their only production caller is optional. Some entries also have page/playback callers.
 NE_KEEP = ['ne_quality_level', 'ne_quality_label', 'ne_level_label', 'neqr_make', 'ne_rows_free', 'ne_parse_login_code', 'ne_parse_qr_key',
@@ -73,12 +74,6 @@ NE_KEEP = ['ne_quality_level', 'ne_quality_label', 'ne_level_label', 'neqr_make'
            'ne_cache_path_ours', 'ne_cache_protect_set', 'ne_cache_rows', 'ne_cache_set', 'ne_cache_take_saved', 'ne_cover_cancel_queued', 'ne_cache_usage_line',
            'ne_likes_sync', 'ne_lyric_state', 'ne_lyric_retry', 'ne_parse_playlist_info', 'ne_play_start_cached', 'ne_play_timer_active',
            'ne_playlist_info_free', 'ne_quality_get', 'ne_quality_set', 'ne_rec_song_id', 'ne_stream_budget_shrink', 'ne_stream_disk_bytes']
-
-# Settings > Bluetooth control layer (patch/btset.c): the entry point the page (patch/btpage.c) does not call, kept by the linker; test/pod/btset.py calls these
-BS_KEEP = ['bs_codec_key']
-
-# Navidrome data layer (patch/sbapi.c): kept by the linker until the pages that call it exist; the integration drops names as callers appear
-ND_KEEP = ['sba_free_tracks', 'sba_free_albums', 'sba_free_artists', 'sba_free_playlists', 'sba_user', 'sba_conf_url_set', 'sba_conf_user_set', 'sba_conf_password_set', 'sba_conf_clear', 'sba_cancel', 'sba_sync_due', 'sba_sync', 'sba_fetch_album', 'sba_fetch_artist', 'sba_fetch_playlist', 'sba_fetch_songs', 'sba_fetch_folder', 'sba_folder_rows', 'sba_search', 'sba_star', 'sba_cover', 'sba_cover_path', 'sba_cover_have', 'sba_cover_get', 'sba_track_cover', 'sba_rec_cover', 'sba_albums', 'sba_artists', 'sba_playlists', 'sba_starred_tracks', 'sba_album_tracks', 'sba_artist_albums', 'sba_playlist_tracks', 'sba_songs', 'sba_songs_more', 'sba_search_tracks', 'sba_search_albums', 'sba_search_artists', 'sba_songs_cached', 'sba_stream_url', 'sba_track_filename', 'sba_is_dsd', 'sba_now_cover', 'sba_rec_track', 'sba_queue_note', 'sba_net_open']
 
 FLAGS = ['--target=mipsel-linux-gnu', '-march=mips32r2', '-mabi=32', '-mfp64',
          '-mno-abicalls', '-fno-pic', '-G0', '-ffreestanding', '-fno-builtin',
@@ -139,8 +134,7 @@ STYLE_COLOR_RET = 0x65e250   # patch/offsets.inc STYLE_COLOR_GRADIENT_RET (the t
 FUNCTIONS = {
     'widget_lookup':           ('void *', 'void *, const char *, int', 0x66ac74),
     'widget_on':               ('int', 'void *, int, void *, void *', 0x66af20),
-    'edit_set_focus':          ('int', 'void *, int', 0x62e3dc),   # patch/tidalkb.c: stock's own focus (and so T9) when our keyboard is not used
-    'parseTidalGenresJson':    ('int', 'const char *', 0x51bb64),   # patch/tidalgen.c: the Tidal Genres answer onto *deqTidalGenre; 1, or -1 (GENRES_PINS)
+    'parseTidalGenresJson':    ('int', 'const char *', 0x51bb64),   # patch/tidalgen.c: the stock Tidal Genres answer onto *deqTidalGenre; 1, or -1 (GENRES_PINS)
     'widget_get_window':       ('void *', 'void *', 0x66eba8),
     'widget_set_text_utf8':    ('int', 'void *, const char *', 0x673920),
     'navigator_back':          ('int', 'void', 0x4d2410),
@@ -222,12 +216,14 @@ FUNCTIONS = {
     # Settings > Library > Update Library (patch/libupdate.c, tools/pod_pins.py LIBUPDATE_PINS): the row handlers' calls, the song count, the scan's stop flag (the dialog's refresh of its texts, 0x47bc14, is no export: patch/libupdate.c scan_refresh)
     'toolsCheckMount':         ('int', 'const char *', 0x5e5fb4),
     'toolsGetUserStop':        ('int', 'void', 0x5f1b48),
+    'toolsIconvConvertNew':    ('int', 'char *, const char *, const char *', 0x5e7774),   # (text, to, from): converts in place, the buffer 3 * strlen + 1 bytes; it takes as much stack (patch/songinfo.c gi_gbk)
     'toolsGetMusicInfo':       ('int', 'int, void *, const char *', 0x5f0828),   # (audio properties, the record, path): the scan's tag read, st_scan_info stands in for its call (patch/sorttags.c)
     'toolsDatabaseCommit':     ('void', 'void', 0x5f1b60),   # the scan's last call (COMMIT, sqlite3_close, the handle = 0): lu_commit stands in for its two stock call sites
     'toolsGetDbTableNumber':   ('int', 'const char *, const char *', 0x5f3d90),
     # the Lock Screen's Wallpaper picker (patch/lockscreen.c lkwp_*): stock's picture list builder (0x4d7e1c: toolsGetScreenSaverPic fills the deque pdeq_screensaverlist, the Default entry in front, an unreadable
     # chosen picture back to the default) and its config writer (0x5e7f04: file, section, key, value), as the stock wallpaper grid's tap handler 0x4abf8c calls it
     'get_screensaver_image':   ('int', 'void', 0x4d7e1c),
+    'toolsReadConfig':         ('int', 'const char *, const char *, const char *, char *, int', 0x5e7c74),
     'toolsWriteConfig':        ('int', 'const char *, const char *, const char *, const char *', 0x5e7f04),
     # the Equalizer page (patch/peq_ui.c): stock's own switch handler (on_eqswitch_onclick 0x49e1b0) flips equalizer_flag, writes
     # [PLAYSET] EQFLAG and calls this with equalizer_mode (1..11, clamped by config_init): mcl-seteq with the mode's ten gains,
@@ -261,7 +257,6 @@ FUNCTIONS = {
     'widget_set_prop_bool':    ('int', 'void *, const char *, int', 0x674370),
     'widget_set_name':         ('int', 'void *, const char *', 0x66aad0),
     'label_set_line_wrap':     ('int', 'void *, int', 0x632268),
-    'slide_view_set_active':   ('int', 'void *, unsigned', 0x61dd38),   # (patch/nowplaying.c np_show_lyrics; the page's own init calls it too, playing_choiceshowpage)
     'slide_indicator_set_max': ('int', 'void *, unsigned', 0x61ad70),
     'widget_destroy':          ('int', 'void *', 0x672744),
     'dialog_quit':             ('int', 'void *, int', 0x653578),   # the pull-down's tile handlers (0x475ad8): dialog_quit(dialog, 0xd); the modal navigator_to of the dialog then returns that result
@@ -485,7 +480,6 @@ FUNCTIONS.update({
     'judge_outputdevice':      ('int', 'int, int', 0x4d79a4),
     'mclGetSavePlayStatus':    ('int', 'void', 0x5d6348),
 })
-TIDALKB_SEARCH = 0x4c4a2c
 # Regional CJK forms (patch/fontregion.c, docs/modules/fonts.md "Regional forms"): the font manager, the live "default" font
 # (one stb font object for every size: match compares the name only), its glyph cache, and the locale's change event
 FUNCTIONS.update({
@@ -566,6 +560,7 @@ TAGC = {   # macro stem: (symbol, offset, first words)
     'GET': ('taglib_property_get', 0xb4dc, (0x3c1c0002, 0x279c7304, 0x0399e021, 0x27bdff90, 0xafbc0010, 0xafb00048)),
     'FREE': ('taglib_property_free', 0xb700, (0x3c1c0002, 0x279c70e0, 0x0399e021, 0x10800018, 0x00000000, 0x27bdffd8)),
 }
+TAGC_AUDIO = (0xb268, {'length': 0xc, 'bitrate': 0x14, 'samplerate': 0x18, 'channels': 0x1c, 'bitspersample': 0x20})   # taglib_audioproperties_*, 16 bytes each (lw v0, (a0); lw t9, WORD(v0); jr t9): the vtable words patch/songinfo.c gi_seen calls
 
 # The Add to Playlist picker (patch/picker.c, docs/modules/picker.md): batch_add_file(class, 0xf00b, list, selection, playlist id) as the stock picker's row handler 0x53ef00 calls it
 FUNCTIONS['batch_add_file'] = ('int', 'int, int, void *, void *, int', 0x4db048)
@@ -573,9 +568,11 @@ FUNCTIONS['batch_add_file'] = ('int', 'int, int, void *, void *, int', 0x4db048)
 # against .dynsym; the two unnamed ones carry the code that proves them.
 DATA = {
     'ROTATEMODE':         (0xa0a1bc, None),   # int, config.ini ROTATEMODE (0/1); 1 swaps the volume keys 0xdc <-> 0xdd (VOLKEYS_PINS)
-    # the stock Tidal search page's result structs { total, limit, offset, deque_t * } (patch/tidalkb.c tk_reset_results; TIDALKB_PINS) and the scroll offset its timer restores
-    'TIDAL_TRACKS':       (0xa149d4, None), 'TIDAL_ARTISTS': (0xa149c4, None), 'TIDAL_ALBUMS': (0xa149b4, None), 'TIDAL_SCROLL': (0xa08860, None),
-    'DEQ_TIDAL_GENRE':    (0xa08034, 'deqTidalGenre'),   # deque_t * of the Tidal Genres records { name, path, image } (patch/tidalgen.c; GENRES_PINS)
+    # Stock TIDAL OAuth2 credentials in demo rodata (TIDAL_CRED_PINS) and quality global ([SYSSET] QUALITY, 0..3)
+    'TIDAL_CLIENT_ID':    (0x7541d4, None),
+    'TIDAL_CLIENT_SECRET': (0x7542fc, None),
+    'TIDAL_QUALITY_VAL':  (0x981298, None),
+    'DEQ_TIDAL_GENRE':    (0xa08034, 'deqTidalGenre'),   # deque_t * of the stock Tidal Genres records { name, path, image } (patch/tidalgen.c; GENRES_PINS)
     'BACKLIGHT_STATUS':   (0x981170, 'backlight_status'), # byte: 0 off, 1 lit (awake_screen)
     'PDEQ_SHOWLIST':      (0xa08cf8, 'pdeq_showlist'),   # deque_t * of the loaded list
     'DELETE_FLAG':        (0xa0a17a, 'delete_flag'),     # byte: batch_delete_file sets it to 1 after every delete (@0x4e1ce0), the stock list pages read it; Clean Up Playlist sets it as that would
@@ -873,8 +870,8 @@ DATA.update({
 
 # Internet Radio (patch/radio.c, docs/modules/radio.md)
 # The stock calls the radio makes, from the UI thread on a tap (the same sequence stock's start_player and stop_player run) and its one hook: mclStartPlayer, which every local track's start
-# runs before hciplayer opens the PCM. rd_start_player stops the radio, then runs stock. Reachable at boot (Memory Playback's start_player), where
-# the radio is never running: it does one comparison there.
+# runs before hciplayer opens the PCM. rd_start_player stops the radio, syncs spoken-audio speed (pc_speed_sync), then runs stock. Reachable at boot (Memory Playback's start_player), where
+# the radio is never running: music does only flag/prefix checks; a resumed podcast or audiobook reads the small speed table and calls mclSetPlaySpeed (skipped on kill switch).
 START_PLAYER, START_PLAYER_PROLOGUE = 0x5d791c, (0x3c1c0043, 0x279c0c34, 0x0399e021)
 # Hook 18: save_stop_player / save_start_player, the pair every output change runs around set_outputchannel (check_otg_status, set_hs_po_output, set_hs_bal_output, switchBluetooth, the BT
 # link handlers, the DSD mode, into_standby): the stop is mclSetMute(1), 150 ms, mclStop (only when mclGetPlayStatus is not 1; it saves that status), the start calls mclStartPlayer when the saved
@@ -890,6 +887,7 @@ FUNCTIONS.update({
     # Playing through hciplayer: mcl_tidalStartPlayer(url) is mclStartPlayer minus the queue lookup (it sends {set-songurl\\URL|...}); mclStop sends {mcl-stop} and waits for hciplayer's "exit"
     # (returns -1 at once when the running byte is 0); mclGetHciplayerStatus is the byte mclSyncPlayerStatus's thread refreshes every 200 ms from {player-status\request} (1 = "playing")
     'mclAutoChange':        ('int', 'void', 0x5d8944),   # the idle pass's end-of-track step (rd_auto_change, AUTOCHANGE_SITE)
+    'mclNextSong':          ('int', 'int', 0x5d7e40),    # (1: as at a song's end, 0: the Next key) moves the queue's position as the play mode says and calls mclStartPlayer (patch/tdapi.c)
     'mcl_tidalStartPlayer': ('int', 'const char *', 0x5d714c), 'mclStop': ('int', 'void', 0x5d4dac), 'mclGetHciplayerStatus': ('int', 'void', 0x5d6140),
     'mclSetPause': ('int', 'void', 0x5d4fc8), 'mclSetResume': ('int', 'void', 0x5d502c),   # the mini bar's pause / resume of a station (patch/minibar.c): {mcl-pause} / {mcl-resume} to hciplayer, then the status 3 / 2
     'mclSetPcmMode':        ('int', 'void', 0x5d87a8), 'mclSetMute': ('int', 'int', 0x5d6cb4), 'mclGetOutputWay': ('int', 'void', 0x5d6378), 'mclSetDacPwr': ('int', 'int', 0x5d8268),
@@ -1102,6 +1100,9 @@ def check_libtag_c_bytes(data):
         check(syms.get(name) == at, f'libtag_c: {name} moved')
         check(load['p_vaddr'] == load['p_offset'] == 0 and load['p_filesz'] > at + 4 * len(words), 'libtag_c: the first segment is not the text at its file offsets')
         check(struct.unpack_from(f'<{len(words)}I', data, at) == words, f'libtag_c: {name} words differ from the pin')
+    for i, (name, word) in enumerate(TAGC_AUDIO[1].items()):
+        at = TAGC_AUDIO[0] + 16 * i
+        check(syms.get(f'taglib_audioproperties_{name}') == at and struct.unpack_from('<3I', data, at) == (0x8c820000, 0x8c590000 | word, 0x03200008), f'libtag_c: the audio property {name} differs from the pin')
 
 def check_libtag_c(demo_path):
     """The sort tags' library: demo needs libtag_c.so.2, which is the pinned file."""
@@ -1154,8 +1155,7 @@ def gen_stock_h(out, demo_path):
     h.append(f'#define bigcover_show_cover ((int (*)(void *))0x{BIGCOVER_SHOW_COVER:x}u)')   # bigcover_page img_playcover refresh (patch/bigcover.c; BIGCOVER_PINS)
     h.append(f'#define mcl_gapless_preload ((void (*)(void))0x{MCL_GAPLESS_PRELOAD:x}u)')   # Crossfade early preload (patch/xfadeset.c; XFADE_PINS)
     h.append(f'#define stock_playlist_export ((int (*)(void *, void *))0x{PLAYLIST_EXPORT:x}u)')   # the stock Playlists page's Export row
-    h.append(f'#define stock_tidal_search ((int (*)(void *, void *))0x{TIDALKB_SEARCH:x}u)')   # the stock Tidal search page's search routine (patch/tidalkb.c; TIDALKB_PINS)
-    h.append(f'#define tf_update_click ((int (*)(void *, void *))0x{TF_UPDATE:x}u)')   # the stock TF card update's click handler (patch/update.c; TFUPDATE_PINS)
+    h.append(f'#define tf_update_click ((int (*)(void *, void *))0x{TF_UPDATE:x}u)')   # the stock TF card update's click handler (patch/lvextra_pages.c; TFUPDATE_PINS)
     # the engine's dictionary members (patch/search.c pinyin initials; not exported, pinned by PINYIN_PINS): DictList::get_lemma_id(this, char16 *, len), get_splids_for_hanzi(this, hanzi, half_splid, splids, max), SpellingTrie::get_spelling_str(this, id)
     h.append('#define py_lemma_id ((unsigned (*)(void *, const unsigned short *, unsigned))0x5c1c54u)')
     h.append('#define py_splids ((unsigned short (*)(void *, unsigned short, unsigned short, unsigned short *, unsigned short))0x5c1a84u)')
@@ -1194,31 +1194,16 @@ def gen_stock_h(out, demo_path):
     h.append('extern int coverflow_landscape_toggle(void);')
     h.append('extern int coverflow_volkeys(void);')
     h.append('extern int coverflow_volkeys_toggle(void);')
-    # the customisable menu (patch/menu.c): its item count, the default shown prefix and the row geometry
+    # the customisable menu (patch/menu.c): its item count and the default shown prefix
     h.append(f'#define POD_MENU_ITEMS {len(pod_pages.ITEMS)}')
     h.append(f'#define POD_MENU_DEFAULT {len(pod_pages.DEFAULT_MENU)}')   # the default menu: this many items ...
     h.append('#define POD_MENU_DEFAULT_IDS {' + ', '.join(str(i) for i in pod_pages.DEFAULT_MENU) + '}')   # ... these item ids, in order
     h.append(f'#define POD_MENU_FILE_MAX {pod_pages.MENU_FILE_MAX}')
-    h.append(f'#define POD_MENU_ROWS {len(pod_pages.MENU.rows)}')
     h.append(f'#define POD_SETTINGS_ID {pod_pages.SETTINGS_ID}')
-    h.append(f'#define POD_EXTRAS_ROWS {len(pod_pages.EXTRAS_PAGE.rows)}')
     h.append('#define POD_EXTRAS_ORDER {' + ', '.join(str(i) for i in pod_pages.EXTRAS_ORDER) + '}')   # the Extras page's rows (item ids) top to bottom
     h.append(f'#define POD_EXTRAS_GROUPS {len(pod_pages.EXTRAS_GROUPS)}')   # the Extras page's titled groups (section headers pod_hdr0 ..) ...
     h.append('#define POD_EXTRAS_GROUP {' + ', '.join(str(g) for g in pod_pages.EXTRAS_GROUP_OF) + '}')   # ... the group of each item id ...
     h.append('#define POD_EXTRAS_TITLES {' + ', '.join(f'"{t}"' for t in pod_pages.EXTRAS_TITLES) + '}')
-    h.append(f'#define POD_EXTRAS_HDR_H {pod_pages.HDR_H}')   # ... and a header's height
-    h.append(f'#define POD_ROW_H {pod_ui.ROW_H}')
-    import pod_settings as PST   # the Equalizer page's column (patch/peq_ui.c): its height with n presets (POD_PEQ_BASE + n rows) and with none (the hint under Graphic EQ)
-    h.append(f'#define POD_PEQ_BASE {PST.layout(pod_pages.peq_items(1))[1] - PST.ROW_H}')
-    h.append(f'#define POD_PEQ_NONE {PST.layout(pod_pages.peq_items(0))[1]}')
-    h.append(f'#define POD_LIB_BASE {PST.layout([pod_pages.PEQLIB_DOWNLOAD])[1]}')   # the Presets page's column with no file: the top and end spacers and the download row (patch/peqlib.c)
-    h.append(f'#define POD_LIB_HDR {PST.HDR_H}')
-    h.append(f'#define POD_LIB_ROW {PST.LIB_ROW_H}')
-    # the Songs rail's alignment, from the tree's own font (tools/pod_ui.py rail_metrics)
-    font_path = os.path.join(os.path.dirname(os.path.dirname(demo_path)), 'assets/default/raw/fonts/default.ttf')
-    ink2, dx = pod_ui.rail_metrics(font_path)
-    h.append(f'#define SG_RAIL_INK2 {ink2}')
-    h.append('#define SG_RAIL_DX {' + ', '.join(str(d) for d in dx) + '}   /* "#", A..Z */')
     h.append('extern int shuffle_play(int);')
     (out / 'stock.h').write_text('\n'.join(h) + '\n')
     # The page and row tables, included by patch/m1plus.c alone.
@@ -1239,24 +1224,16 @@ def gen_stock_h(out, demo_path):
     for name, value, window in pod_pages.STOCK_PAGES:
         h.append(f'    {{"{name}", {chr(34) + window + chr(34) if window else 0}, {pod_pages.STOCK_VALUES.index(value) + 1 if value else 0}}},')
     h.append('};')
-    import pod_settings as ST   # the value labels' fit (patch/m1plus.c value_fit): the right edge of a value's box and the room a value may take, the label's left edge and the gap between them
-    h.append(f'#define POD_VALUE_RIGHT {ST.value_box()[0] + ST.VALUE_W}')
-    h.append(f'#define POD_VALUE_MAX {ST.VALUE_MAX}')
-    h.append(f'#define POD_VALUE_GAP {ST.VALUE_LABEL_GAP}')
-    h.append(f'#define POD_LABEL_X {ST.TEXT_X}')
-    h.append(f'#define POD_INFO_RIGHT {ST.RIGHT}')   # the About rows' value: its right edge, the most it takes, and the label's left edge
-    h.append(f'#define POD_INFO_MAX {ST.INFO_MAX}')
-    h.append(f'#define POD_INFO_LABEL_X {ST.CM + ST.PAD}')
     h.append('static const struct pod_page POD_PAGES[] = {')
     for pi, page in enumerate(pages):
         rows = f'pod_rows_{pi}' if page.rows else '0'
-        h.append(f'    {{"{page.key}", {rows}, {len(page.rows)}, {page.wrap_notes()}u}},')
+        h.append(f'    {{"{page.key}", {rows}, {len(page.rows)}}},')
     h.append('};')
     h.append(f'#define POD_PAGE_COUNT {len(pages)}')
     h.append(f'#define POD_ENTRY_ID {pod_pages.HOME_ENTRY}')
     h.append('#define POD_ENTRY_PAGE 0')
     h.append('#define POD_MENU_PAGE 0')
-    for macro in ('SETTINGS', 'EXTRAS', 'MENUCFG', 'EXTRASCFG', 'SECTIONS', 'DEVELOPER', 'CACHE', 'DISPLAY', 'RGB_THEME', 'KEYSPOWER', 'LIBRARY', 'LB', 'LF', 'SCROBBLING', 'ASPLIT', 'GSPLIT', 'PLAYSET', 'PSXFADE', 'PSMAXVOL', 'PSBOOTVOL', 'PSBAL', 'VOLUME', 'PSVOLUME', 'PSGAIN', 'FILES', 'PULLDOWN', 'PEQ', 'LOCK', 'PEQP', 'PEQLIB', 'TENBAND', 'TENCURVE', 'TENPREAMP', 'PEQBAND', 'DATETIME', 'DTDATE', 'DTTIME', 'DTYEAR', 'BATTERY', 'BATTHIST', 'LISTENS', 'LSRANK', 'SLEEPTIMER', 'NETSERVICE', 'WIFITRANSFER', 'LIBUPDATE', 'BTCODEC', 'CARDRUN', 'PLCOVER', 'KEYBOARDS'):   # the pages patch/m1plus.c opens by number: POD_<macro>_PAGE is pod_pages.<macro>_PAGE_INDEX, a place in pod_pages.PAGE_ORDER
+    for macro in ('SETTINGS', 'EXTRAS', 'MENUCFG', 'EXTRASCFG', 'SECTIONS', 'DEVELOPER', 'CACHE', 'DISPLAY', 'RGB_THEME', 'KEYSPOWER', 'LIBRARY', 'LB', 'LF', 'SCROBBLING', 'ASPLIT', 'GSPLIT', 'PLAYSET', 'PSXFADE', 'PSMAXVOL', 'PSBOOTVOL', 'PSBAL', 'VOLUME', 'PSVOLUME', 'PSGAIN', 'FILES', 'PULLDOWN', 'PEQ', 'LOCK', 'PEQP', 'PEQLIB', 'TENBAND', 'TENCURVE', 'TENPREAMP', 'PEQBAND', 'DATETIME', 'DTDATE', 'DTTIME', 'DTYEAR', 'BATTERY', 'BATTHIST', 'STORAGE', 'LISTENS', 'LSRANK', 'SLEEPTIMER', 'NETSERVICE', 'WIFITRANSFER', 'LIBUPDATE', 'BTCODEC', 'CARDRUN', 'PLCOVER', 'KEYBOARDS'):   # the pages patch/m1plus.c opens by number: POD_<macro>_PAGE is pod_pages.<macro>_PAGE_INDEX, a place in pod_pages.PAGE_ORDER
         h.append(f'#define POD_{macro}_PAGE {getattr(pod_pages, macro + "_PAGE_INDEX")}')
     (out / 'pages.h').write_text('\n'.join(h) + '\n')
     # Declarative LVGL Settings / Cards layout tables (included by patch/lvset.c).
@@ -1267,26 +1244,24 @@ def gen_stock_h(out, demo_path):
         if not s: return ('0', 0)
         prop, val = pod_i18n.text_prop(s)
         return (_cstr(val), 0 if prop == 'tr_text' else 8)   # LVPF_LITERAL = 1<<3
-    lv_skip = {'m1plus_listens', 'm1plus_lsrank', 'm1plus_batthist', 'm1plus_plcover'}
     lv_large = {'m1plus_settings', 'm1plus_library', 'm1plus_playset', 'm1plus_appearance', 'm1plus_display',
                 'm1plus_keyspower', 'm1plus_battery', 'm1plus_general', 'm1plus_homeset', 'm1plus_npset',
                 'm1plus_volume', 'm1plus_netservice', 'm1plus_developer'}
     lh = ['/* Generated by tools/pod.py from tools/pod_pages.py for patch/lvset.c; do not edit. */', '#pragma once',
           f'#ifndef POD_PAGE_COUNT\n#define POD_PAGE_COUNT {len(pages)}\n#endif']
-    for macro in ('SETTINGS', 'EXTRAS', 'MENUCFG', 'EXTRASCFG', 'SECTIONS', 'DEVELOPER', 'CACHE', 'DISPLAY', 'RGB_THEME', 'KEYSPOWER', 'LIBRARY', 'LB', 'LF', 'SCROBBLING', 'ASPLIT', 'GSPLIT', 'PLAYSET', 'PSXFADE', 'PSMAXVOL', 'PSBOOTVOL', 'PSBAL', 'VOLUME', 'PSVOLUME', 'PSGAIN', 'FILES', 'PULLDOWN', 'PEQ', 'LOCK', 'PEQP', 'PEQLIB', 'TENBAND', 'TENCURVE', 'TENPREAMP', 'PEQBAND', 'DATETIME', 'DTDATE', 'DTTIME', 'DTYEAR', 'BATTERY', 'BATTHIST', 'LISTENS', 'LSRANK', 'SLEEPTIMER', 'NETSERVICE', 'WIFITRANSFER', 'LIBUPDATE', 'BTCODEC', 'CARDRUN', 'PLCOVER', 'KEYBOARDS', 'HOMESET'):
+    for macro in ('SETTINGS', 'EXTRAS', 'MENUCFG', 'EXTRASCFG', 'SECTIONS', 'DEVELOPER', 'CACHE', 'DISPLAY', 'RGB_THEME', 'KEYSPOWER', 'LIBRARY', 'LB', 'LF', 'SCROBBLING', 'ASPLIT', 'GSPLIT', 'PLAYSET', 'PSXFADE', 'PSMAXVOL', 'PSBOOTVOL', 'PSBAL', 'VOLUME', 'PSVOLUME', 'PSGAIN', 'FILES', 'PULLDOWN', 'PEQ', 'LOCK', 'PEQP', 'PEQLIB', 'TENBAND', 'TENCURVE', 'TENPREAMP', 'PEQBAND', 'DATETIME', 'DTDATE', 'DTTIME', 'DTYEAR', 'BATTERY', 'BATTHIST', 'STORAGE', 'LISTENS', 'LSRANK', 'SLEEPTIMER', 'NETSERVICE', 'WIFITRANSFER', 'LIBUPDATE', 'BTCODEC', 'CARDRUN', 'PLCOVER', 'KEYBOARDS', 'HOMESET'):
         if hasattr(pod_pages, macro + '_PAGE_INDEX'):
             lh.append(f'#ifndef POD_{macro}_PAGE\n#define POD_{macro}_PAGE {getattr(pod_pages, macro + "_PAGE_INDEX")}\n#endif')
-    lh += ['enum { LVP_ROW = 0, LVP_HDR, LVP_NOTE, LVP_GAP, LVP_BRIGHT, LVP_VOLCARD, LVP_VOLUME, LVP_XFADE, LVP_HERO, LVP_BIGCARD, LVP_QRPILL, LVP_HISTSUM, LVP_HISTLVL, LVP_HISTACT, LVP_PLCOVER };',
+    lh += ['enum { LVP_ROW = 0, LVP_HDR, LVP_NOTE, LVP_GAP, LVP_BRIGHT, LVP_VOLCARD, LVP_VOLUME, LVP_XFADE, LVP_HERO, LVP_BIGCARD, LVP_QRPILL };',
            'enum { LVPF_CENTER = 1, LVPF_RED = 2, LVPF_SWATCH = 4, LVPF_LITERAL = 8, LVPF_NOTAP = 16, LVPF_ACTION = 32 };',
            'typedef struct { unsigned char kind, flags; short row_idx; const char *text; const char *sub; const char *glyph; short action, arg; } lvset_desc_item;',
            'typedef struct { const char *title; unsigned char title_lit, large_title, supported; unsigned short count; const lvset_desc_item *items; } lvset_desc_page;']
     lv_page_entries = []
     no_glyph_acts = (pod_pages.ACT_CCLIST, pod_pages.ACT_SFOLD, pod_pages.ACT_REGION, pod_pages.ACT_PCDIR,
                      pod_pages.ACT_RGBROW, pod_pages.ACT_LEDFOLLOW, *pod_pages.ASSEP_ACTIONS,
-                     *pod_pages.GSSEP_ACTIONS, *pod_pages.NOGLYPH_ACTIONS, pod_pages.ACT_PEQ_PRESETS,
-                     pod_pages.ACT_PEQ_TENBAND)
+                     *pod_pages.GSSEP_ACTIONS, *pod_pages.NOGLYPH_ACTIONS)
     for pi, page in enumerate(pages):
-        supported = (page.kind == 'cards' and page.key not in lv_skip) or page.key == 'm1plus_shuffle'
+        supported = page.kind == 'cards' or page.key == 'm1plus_shuffle'
         t_c, t_lit = _tr_or_lit(page.title)
         if not supported:
             lv_page_entries.append(f'    {{{t_c}, {1 if t_lit else 0}, 0, 0, 0, 0}},')
@@ -1303,12 +1278,12 @@ def gen_stock_h(out, demo_path):
             if isinstance(it, pod_pages.Row):
                 rk = pod_pages.row_kind(it)
                 swatch = it.action == pod_pages.ACT_ACCENTSET
-                has_icon = (not swatch) and (rk not in ('check', 'info', 'preset', 'preamp', 'band', 'lib', 'delete', 'plain', 'wvalue')) and (it.action not in no_glyph_acts) and (it.label in mod_icons.CARD_GLYPHS)
+                has_icon = (not swatch) and (rk not in ('check', 'info')) and (it.action not in no_glyph_acts) and (it.label in mod_icons.CARD_GLYPHS)
                 gl = _cstr(mod_icons.card_name(mod_icons.CARD_GLYPHS[it.label])) if has_icon else '0'
                 tx, lit = _tr_or_lit(it.label)
-                fl = lit | (4 if swatch else 0) | (2 if rk == 'delete' or it.action in (pod_pages.ACT_SFDELALL, pod_pages.ACT_RESETALL) else 0)
+                fl = lit | (4 if swatch else 0) | (2 if it.action in (pod_pages.ACT_SFDELALL, pod_pages.ACT_RESETALL) else 0)
                 if rk == 'info' and it.action != pod_pages.ACT_SFDEL: fl |= 16
-                if rk in ('action', 'plain'): fl |= 32
+                if rk == 'action': fl |= 32
                 items_c.append(f'    {{LVP_ROW, {fl}, {ri}, {tx}, 0, {gl}, {it.action}, {it.arg}}},')
                 ri += 1
             elif isinstance(it, pod_pages.Hdr):
@@ -1341,13 +1316,6 @@ def gen_stock_h(out, demo_path):
             elif isinstance(it, pod_pages.QrPill):
                 tx, lit = _tr_or_lit(it.text)
                 items_c.append(f'    {{LVP_QRPILL, {lit}, -1, {tx}, 0, 0, 0, 0}},')
-            elif isinstance(it, pod_pages.HistSummary):
-                items_c.append('    {LVP_HISTSUM, 0, -1, 0, 0, 0, 0, 0},')
-            elif isinstance(it, pod_pages.HistChart):
-                k = 'LVP_HISTLVL' if it.kind == 'level' else 'LVP_HISTACT'
-                items_c.append(f'    {{{k}, 0, -1, 0, 0, 0, 0, 0}},')
-            elif isinstance(it, pod_pages.CoverCard):
-                items_c.append('    {LVP_PLCOVER, 0, -1, 0, 0, 0, 0, 0},')
         lh.append(f'static const lvset_desc_item lvset_items_{pi}[] = {{')
         lh.extend(items_c)
         lh.append('};')
@@ -1520,10 +1488,8 @@ def compile_payload(out, demo_path, tag=TAG):
             '--undefined=m1plus_playmore_init', '--undefined=stock_playmore_init_trampoline', '--undefined=lvconfirm_init', '--undefined=stock_confirminfo_init_trampoline', '--undefined=m1plus_pulldown_init', '--undefined=pd_open_settings', '--undefined=pd_open_dialog', '--undefined=m1plus_tsdown', '--undefined=pd_usb_poll', '--undefined=stock_tsdown_trampoline', '--undefined=stock_pulldown_init_trampoline', '--undefined=rd_start_player', '--undefined=rd_step', '--undefined=stock_start_player_trampoline', '--undefined=ne_start_playqueue', '--undefined=stock_start_playqueue_trampoline', '--undefined=rd_save_stop', '--undefined=rd_save_start', '--undefined=rd_auto_change', '--undefined=rd_notice', '--undefined=stock_save_stop_trampoline', '--undefined=stock_save_start_trampoline', '--undefined=rn_backtoplayer', '--undefined=stock_backtoplayer_trampoline', '--undefined=pc_id3_path', '--undefined=pc_library_query', '--undefined=pc_sorted_query', '--undefined=stock_dbquery_trampoline', '--undefined=stock_sorted_query_trampoline',
             '--undefined=sba_parse_tracks', '--undefined=sba_parse_albums', '--undefined=sba_parse_artists', '--undefined=sba_parse_playlists', '--undefined=sba_parse_ping',   # (sbparse.c until sbapi.c calls them)
             '--undefined=m1plus_style_color', '--undefined=m1plus_style_gradient', '--undefined=m1plus_image_add', '--undefined=stock_style_color_trampoline', '--undefined=stock_image_add_trampoline', '--undefined=pal_map', '--undefined=pal_active', '--undefined=pal_background', '--undefined=pal_tinted', '--undefined=pal_tint_saved', '--undefined=pal_tint_toggle', '--undefined=pal_accent', '--undefined=pal_accent_saved', '--undefined=pal_accent_set', '--undefined=pal_accent_color', '--undefined=pal_fill',
-            '--undefined=bc_timed_open', '--undefined=m1_scan_dir', '--undefined=sh_set_mode', '--undefined=sbs_play_record', '--undefined=sh_load_playlist', '--undefined=sh_display_mode', '--undefined=sh_clear_queue', '--undefined=pod_na_site', '--undefined=pod_plid_site', '--undefined=pl_new_id', '--undefined=na_next_key', '--undefined=na_set_cur', '--undefined=na_cur', '--undefined=na_active', '--undefined=stock_setmode_trampoline', '--undefined=stock_loadplaylist_trampoline', '--undefined=ft_created', '--undefined=btsync_devicevolume', '--undefined=btsync_dispatch', '--undefined=stock_devicevolume_trampoline', '--undefined=btavrcp_play_info', '--undefined=btavrcp_play_status', '--undefined=stock_btplayinfo_trampoline', '--undefined=stock_btplaystatus_trampoline', '--undefined=qsave_restore', '--undefined=qsave_poweroff', '--undefined=qsave_reboot', '--undefined=stock_memory_trampoline', '--undefined=stock_savemem_trampoline', '--undefined=stock_reboot_trampoline', '--undefined=stock_file_created_trampoline', '--undefined=ll_load', '--undefined=ll_assign', '--undefined=stock_loadclass_trampoline', '--undefined=tz_select', '--undefined=tz_row', '--undefined=tz_label', '--undefined=stock_timezone_trampoline', '--undefined=bp_capacity', '--undefined=bp_light_on', '--undefined=bp_light_off', '--undefined=lo_set_text', '--undefined=lo_link_show', '--undefined=wifi_hub_open', '--undefined=bt_hub_open', '--undefined=lu_scan_finish', '--undefined=lu_commit', '--undefined=lu_commit_folders', '--undefined=st_scan_info', '--undefined=st_tag_close', '--undefined=lu_batch_exec', '--undefined=lu_scan_path', '--undefined=vol_tap_open', '--undefined=vol_key_open', '--undefined=ly_lrc_open', '--undefined=ly_lrc_access', '--undefined=pwr_shutdown_image', '--undefined=tidal_genres_parse', '--undefined=pc_mem_type','--undefined=tidal_kb_focus', '--undefined=pod_eq_site', '--undefined=pod_keys_site', '--undefined=kp_tp_power', '--undefined=kp_ts_dispatch', '--undefined=pod_usb_site', '--undefined=pod_lock_site', '--undefined=pf_items', '--undefined=pf_seen', '--undefined=so_play_src', '--undefined=lib_navidrome', '--undefined=sba_songs_window', '--undefined=sbs_playing', '--undefined=sbs_track']   # (pf_items, pf_seen: accessors of the parser the tests read; so_play_src, albums_open_src: the library seam, no caller yet)
-    keep += ['--undefined=' + n for n in ND_KEEP]   # (the Navidrome data layer has no caller until the pages land: patch/sbapi.h; the tests call these)
-    keep += ['--undefined=' + n for n in BS_KEEP]   # (the Bluetooth control layer has no caller until the page lands: patch/btset.h; test/pod/btset.py calls these)
-    keep += ['--undefined=' + n for n in BN_KEEP]   # (the LibriVox catalog has no caller until the pages land: patch/bknet.h; test/pod/bknet.py calls these)
+            '--undefined=bc_timed_open', '--undefined=m1_scan_dir', '--undefined=sh_set_mode', '--undefined=sbs_play_record', '--undefined=sh_load_playlist', '--undefined=sh_display_mode', '--undefined=sh_clear_queue', '--undefined=pod_na_site', '--undefined=pod_plid_site', '--undefined=pl_new_id', '--undefined=na_next_key', '--undefined=na_set_cur', '--undefined=na_cur', '--undefined=na_active', '--undefined=stock_setmode_trampoline', '--undefined=stock_loadplaylist_trampoline', '--undefined=ft_created', '--undefined=btsync_devicevolume', '--undefined=btsync_dispatch', '--undefined=stock_devicevolume_trampoline', '--undefined=btavrcp_play_info', '--undefined=btavrcp_play_status', '--undefined=stock_btplayinfo_trampoline', '--undefined=stock_btplaystatus_trampoline', '--undefined=qsave_restore', '--undefined=qsave_poweroff', '--undefined=qsave_reboot', '--undefined=stock_memory_trampoline', '--undefined=stock_savemem_trampoline', '--undefined=stock_reboot_trampoline', '--undefined=stock_file_created_trampoline', '--undefined=ll_load', '--undefined=ll_assign', '--undefined=stock_loadclass_trampoline', '--undefined=tz_select', '--undefined=tz_row', '--undefined=tz_label', '--undefined=stock_timezone_trampoline', '--undefined=bp_capacity', '--undefined=bp_light_on', '--undefined=bp_light_off', '--undefined=lo_set_text', '--undefined=lo_link_show', '--undefined=wifi_hub_open', '--undefined=bt_hub_open', '--undefined=lu_scan_finish', '--undefined=lu_commit', '--undefined=lu_commit_folders', '--undefined=st_scan_info', '--undefined=st_tag_close', '--undefined=cc_play_embedded', '--undefined=cc_play_folder', '--undefined=lu_batch_exec', '--undefined=lu_scan_path', '--undefined=vol_tap_open', '--undefined=vol_key_open', '--undefined=ly_lrc_open', '--undefined=ly_lrc_access', '--undefined=pwr_shutdown_image', '--undefined=tidal_genres_parse', '--undefined=pc_mem_type', '--undefined=pod_eq_site', '--undefined=pod_keys_site', '--undefined=kp_tp_power', '--undefined=kp_ts_dispatch', '--undefined=pod_usb_site', '--undefined=pod_lock_site', '--undefined=pf_items', '--undefined=pf_seen', '--undefined=so_play_src', '--undefined=lib_navidrome', '--undefined=sba_songs_window', '--undefined=sbs_playing', '--undefined=sbs_track', '--undefined=tdp_base64_decode', '--undefined=tdp_cover_url', '--undefined=tdp_device_auth', '--undefined=tdp_token', '--undefined=tdp_session', '--undefined=tdp_playback_url', '--undefined=tdp_genres', '--undefined=tdp_fav_ids', '--undefined=tdp_search', '--undefined=tdn_conf_load', '--undefined=tdn_conf_save', '--undefined=tdn_conf_clear', '--undefined=tdn_quality_load', '--undefined=tdn_quality_save', '--undefined=tdn_device_auth', '--undefined=tdn_poll_token', '--undefined=tdn_refresh_token', '--undefined=tdn_api', '--undefined=tdn_playback_url', '--undefined=lvtd_root_open', '--undefined=lvtd_auth_open', '--undefined=lvtd_account_open']   # (pf_items, pf_seen: accessors of the parser the tests read; so_play_src, albums_open_src: the library seam, no caller yet)
+    keep += ['--undefined=' + n for n in TEST_KEEP]
     keep += ['--undefined=' + n for n in NE_KEEP]
     keep += ['--undefined=bk_mp4_index_kb', '--undefined=bk_parse_meminfo', '--undefined=bk_natcmp']   # (helpers of the Audiobooks model, patch/bkmodel.c, that test/pod/bkmodel.py calls on their own: the page reaches them through bk_load_parts and bk_mp4_fits)
     keep.append('--undefined=tl_play_status')
@@ -1693,7 +1659,7 @@ def patch_demo(raw, payload, ps, demo_path):
     patch_radio(patched, ps, len(payload))
     check(BASE <= ps['ne_start_playqueue'] < BASE + len(payload), 'ne_start_playqueue outside payload')
     hook(patched, pod_pins.START_PLAYQUEUE, pod_pins.START_PLAYQUEUE_PROLOGUE, ps['ne_start_playqueue'], 'start_playqueue')
-    check_pins(patched, LOCKROW_PINS + KEYSPOWER_PINS + PLAYSET_PINS + PLAYLIST_PINS + PLID_PINS + SONGS_PINS + IPOD_PINS + PODCAST_PINS + SETTINGS_PINS + TIDALKB_PINS + PINYIN_PINS + JPEG_PINS + COVER_PINS + TAPE_PINS + LYRICS_PINS + SCAN_PINS + QUERY_PINS + FONT_PINS + TEXTGAMMA_PINS + BATTERY_PINS + BACKLIGHT_PINS + PLAYREC_PINS + LINEOUT_PINS + SYNCLINK_PINS + SHUFFLE_PINS + NEXTALBUM_PINS + FILETIME_PINS + LCL_PINS + PICKER_PINS + FOLDER_PINS + UPDATE_PINS + TFUPDATE_PINS + LIGHT_PINS + EQ_PINS + DATETIME_PINS + SLEEPTIMER_PINS + NETSERVICE_PINS + LIBUPDATE_PINS + SORTTAGS_PINS + STOCKROWS_PINS + BLUETOOTH_PINS + VOLUME_PINS + VOLKEY_PINS + LRCOPEN_PINS + LRCACCESS_PINS + MEMTYPE_PINS + KEYS_PINS + XFADE_PINS + TAPWAKE_PINS + HOLDSEEK_PINS + HOMESWIPE_PINS + BTSYNC_PINS + BTAVRCP_PINS + SHUTDOWN_PINS + GENRES_PINS + QSAVE_PINS)   # stock code the Playlists and Songs pages call: checked, not written
+    check_pins(patched, LOCKROW_PINS + KEYSPOWER_PINS + PLAYSET_PINS + PLAYLIST_PINS + PLID_PINS + SONGS_PINS + IPOD_PINS + PODCAST_PINS + SETTINGS_PINS + TIDAL_CRED_PINS + PINYIN_PINS + JPEG_PINS + COVER_PINS + PLAYCOVER_PINS + TAPE_PINS + LYRICS_PINS + SCAN_PINS + QUERY_PINS + FONT_PINS + TEXTGAMMA_PINS + BATTERY_PINS + BACKLIGHT_PINS + PLAYREC_PINS + LINEOUT_PINS + SYNCLINK_PINS + SHUFFLE_PINS + NEXTALBUM_PINS + FILETIME_PINS + LCL_PINS + PICKER_PINS + FOLDER_PINS + UPDATE_PINS + TFUPDATE_PINS + LIGHT_PINS + EQ_PINS + DATETIME_PINS + SLEEPTIMER_PINS + NETSERVICE_PINS + LIBUPDATE_PINS + SORTTAGS_PINS + STOCKROWS_PINS + BLUETOOTH_PINS + VOLUME_PINS + VOLKEY_PINS + LRCOPEN_PINS + LRCACCESS_PINS + MEMTYPE_PINS + KEYS_PINS + XFADE_PINS + TAPWAKE_PINS + HOLDSEEK_PINS + HOMESWIPE_PINS + BTSYNC_PINS + BTAVRCP_PINS + SHUTDOWN_PINS + GENRES_PINS + QSAVE_PINS)   # stock code the Playlists and Songs pages call: checked, not written
     for at, text in ((0x7500c8, ALBUM_SQL.replace('songtable', '%s')), (0x75003c, 'songtable')):   # the strings getAllAlbum fills: the payload's STOCK_ALBUM_SQL is their sprintf
         want = text.encode() + b'\0'
         check(bytes(patched[fileoff(patched, at):fileoff(patched, at) + len(want)]) == want, f'{at:#x}: not the string "{text}" the album cover map reproduces')
@@ -1717,6 +1683,9 @@ def patch_demo(raw, payload, ps, demo_path):
     for site, fn in ((SORTTAGS_SITE, 'st_scan_info'), (SORTTAGS_CLOSE_SITE, 'st_tag_close')):   # (SORTTAGS_PINS checked both sites, their delay slots and the record's layout)
         check(BASE <= ps[fn] < BASE + len(payload), 'sort tag hook symbol outside payload')
         struct.pack_into('<I', patched, fileoff(patched, site), jal(ps[fn], site))
+    for site, fn in ((PLAY_EMB_SITE, 'cc_play_embedded'), (PLAY_EXT_SITE, 'cc_play_folder')):   # (PLAYCOVER_PINS checked both sites, their delay slots and parse_cover_mutex around them)
+        check(BASE <= ps[fn] < BASE + len(payload), 'play cover hook symbol outside payload')
+        struct.pack_into('<I', patched, fileoff(patched, site), jal(ps[fn], site))
     struct.pack_into('<I', patched, fileoff(patched, LIBUPDATE_BATCH_SITE), jal(ps['lu_batch_exec'], LIBUPDATE_BATCH_SITE))   # (the insert path's batch COMMIT: a0-a3 and the stack argument stay as stock set them; the GOT load and the nop pinned)
     check(BASE <= ps['lu_scan_path'] < BASE + len(payload), 'scan path hook symbol outside payload')
     struct.pack_into('<I', patched, fileoff(patched, LIBUPDATE_PATH_SITE), jal(ps['lu_scan_path'], LIBUPDATE_PATH_SITE))   # (the refresh's widget_set_text_utf8 on label_scanfolder: a0 in the delay slot, a1 before it, both pinned)
@@ -1736,8 +1705,6 @@ def patch_demo(raw, payload, ps, demo_path):
     struct.pack_into('<I', patched, fileoff(patched, VOLKEY_SITE), jal(ps['vol_key_open'], VOLKEY_SITE))   # (VOLKEY_PINS checked the site's word, the three loads of a0 and the branches round them; a0 stays the key event: the loads become nops)
     for a in VOLKEY_NOPS: struct.pack_into('<I', patched, fileoff(patched, a), 0)
     struct.pack_into('<I', patched, fileoff(patched, VOLUME_SITE), jal(ps['vol_tap_open'], VOLUME_SITE))   # (VOLUME_PINS checked the site's word, its delay slot and on_wm_tsup_fun around it)
-    check(BASE <= ps['tidal_kb_focus'] < BASE + len(payload), 'Tidal keyboard hook symbol outside payload')
-    struct.pack_into('<I', patched, fileoff(patched, TIDALKB_SITE), jal(ps['tidal_kb_focus'], TIDALKB_SITE))   # (TIDALKB_PINS checked the site's word, its delay slot and the bind callback around it)
     check(BASE <= ps['sbs_play_record'] < BASE + len(payload), 'play history hook symbol outside payload')
     struct.pack_into('<I', patched, fileoff(patched, PLAYREC_SITE), jal(ps['sbs_play_record'], PLAYREC_SITE))   # (PLAYREC_PINS checked the site's word, its delay slot and its neighbours)
     check(BASE <= ps['lo_set_text'] < BASE + len(payload), 'Line Out hook symbol outside payload')
@@ -1804,7 +1771,7 @@ def patch_demo(raw, payload, ps, demo_path):
     check(dynsym(demo_path).get('playsong_id3info') == 0xa11ffc, 'playsong_id3info moved')
     edits = patch_rows(patched, ps)
     # no row edit may touch a PIC prologue (the hooks are the only ones) or a hook site
-    check(all(not any(h <= int(a, 16) < h + 12 for h in (HOME_CLICK, HOME_INIT, PLAYING_INIT, BIGCOVER_INIT, LOCKSCREEN_INIT, CHECK_CPUMEM, PLAYMORE_INIT, CONFIRMINFO_INIT, PULLDOWN_INIT, TSDOWN, START_PLAYER, START_PLAYQUEUE, SAVE_STOP, SAVE_START, BACKTOPLAYER, QUERY_DB, QUERY_SORT, STYLE_COLOR, IMAGE_ADD, SETMODE, LOADPL, FILETIME, LCL, DEVVOL, QSAVE_MEM, QSAVE_SAVE, QSAVE_REBOOT, BTPLAYINFO, BTPLAYSTATUS, timezones.SELECT)) and int(a, 16) not in (LCL_ASSIGN_SITE, SORTTAGS_SITE, SORTTAGS_CLOSE_SITE) and not STYLE_GRADIENT <= int(a, 16) < STYLE_GRADIENT + 8 and not any(int(a, 16) == s for s, _ in MODE_SITES) and int(a, 16) != CLEAR_SITE and not ID3_SITE <= int(a, 16) < ID3_SITE + 4 and not SCAN_SITE <= int(a, 16) < SCAN_SITE + 4 and not BATTERY_SITE <= int(a, 16) < BATTERY_SITE + 4 and not LIGHT_ON_SITE <= int(a, 16) < LIGHT_ON_SITE + 4 and not LIGHT_OFF_SITE <= int(a, 16) < LIGHT_OFF_SITE + 4 and not any(int(a, 16) == s for s, _ in LINEOUT_SITES) and int(a, 16) not in SYNCLINK_SITES and int(a, 16) != WIFIHUB_SITE and int(a, 16) != BTHUB_SITE and int(a, 16) != VOLUME_SITE and int(a, 16) != VOLKEY_SITE and int(a, 16) not in VOLKEY_NOPS and int(a, 16) != LRCOPEN_SITE and int(a, 16) != LRCACCESS_SITE and int(a, 16) != SHUTDOWN_SITE and int(a, 16) != GENRES_SITE and int(a, 16) != MEMTYPE_SITE and int(a, 16) != AUTOCHANGE_SITE and int(a, 16) != USBPOLL_SITE and int(a, 16) not in NOTICE_SITES and int(a, 16) != IDLE_SITE and int(a, 16) != TIDALKB_SITE and int(a, 16) not in PULLDOWN_OPEN_SITES and int(a, 16) != PULLDOWN_DIALOG_SITE and not EQ_ROW <= int(a, 16) < EQ_ROW + 8 and not NEXTALBUM_SITE <= int(a, 16) < NEXTALBUM_SITE + 8 and not KEYS_SITE <= int(a, 16) < KEYS_SITE + 8 and int(a, 16) not in (TP_OFF_SITE, TP_ON_SITE, TS_DISPATCH_SITE) and not USBTAKE_SITE <= int(a, 16) < USBTAKE_SITE + 8 and not PLID_SITE <= int(a, 16) < PLID_SITE + 8
+    check(all(not any(h <= int(a, 16) < h + 12 for h in (HOME_CLICK, HOME_INIT, PLAYING_INIT, BIGCOVER_INIT, LOCKSCREEN_INIT, CHECK_CPUMEM, PLAYMORE_INIT, CONFIRMINFO_INIT, PULLDOWN_INIT, TSDOWN, START_PLAYER, START_PLAYQUEUE, SAVE_STOP, SAVE_START, BACKTOPLAYER, QUERY_DB, QUERY_SORT, STYLE_COLOR, IMAGE_ADD, SETMODE, LOADPL, FILETIME, LCL, DEVVOL, QSAVE_MEM, QSAVE_SAVE, QSAVE_REBOOT, BTPLAYINFO, BTPLAYSTATUS, timezones.SELECT)) and int(a, 16) not in (LCL_ASSIGN_SITE, SORTTAGS_SITE, SORTTAGS_CLOSE_SITE, PLAY_EMB_SITE, PLAY_EXT_SITE) and not STYLE_GRADIENT <= int(a, 16) < STYLE_GRADIENT + 8 and not any(int(a, 16) == s for s, _ in MODE_SITES) and int(a, 16) != CLEAR_SITE and not ID3_SITE <= int(a, 16) < ID3_SITE + 4 and not SCAN_SITE <= int(a, 16) < SCAN_SITE + 4 and not BATTERY_SITE <= int(a, 16) < BATTERY_SITE + 4 and not LIGHT_ON_SITE <= int(a, 16) < LIGHT_ON_SITE + 4 and not LIGHT_OFF_SITE <= int(a, 16) < LIGHT_OFF_SITE + 4 and not any(int(a, 16) == s for s, _ in LINEOUT_SITES) and int(a, 16) not in SYNCLINK_SITES and int(a, 16) != WIFIHUB_SITE and int(a, 16) != BTHUB_SITE and int(a, 16) != VOLUME_SITE and int(a, 16) != VOLKEY_SITE and int(a, 16) not in VOLKEY_NOPS and int(a, 16) != LRCOPEN_SITE and int(a, 16) != LRCACCESS_SITE and int(a, 16) != SHUTDOWN_SITE and int(a, 16) != GENRES_SITE and int(a, 16) != MEMTYPE_SITE and int(a, 16) != AUTOCHANGE_SITE and int(a, 16) != USBPOLL_SITE and int(a, 16) not in NOTICE_SITES and int(a, 16) != IDLE_SITE and int(a, 16) not in PULLDOWN_OPEN_SITES and int(a, 16) != PULLDOWN_DIALOG_SITE and not EQ_ROW <= int(a, 16) < EQ_ROW + 8 and not NEXTALBUM_SITE <= int(a, 16) < NEXTALBUM_SITE + 8 and not KEYS_SITE <= int(a, 16) < KEYS_SITE + 8 and int(a, 16) not in (TP_OFF_SITE, TP_ON_SITE, TS_DISPATCH_SITE) and not USBTAKE_SITE <= int(a, 16) < USBTAKE_SITE + 8 and not PLID_SITE <= int(a, 16) < PLID_SITE + 8
               for a, *_ in edits), 'row edit on a hook')
     check(all(not (SCROLL_SLOT <= int(a, 16) < SCROLL_SLOT + 4 or a in {hex(p[0]) for p in SCROLL_PINS}) for a, *_ in edits),
           'row edit on a list gesture word')
@@ -1831,7 +1798,6 @@ def main():
     assets = pod_ui.write_assets(rootfs, pod_pages.PAGES)
     pod_ui.add_shot_indicator(rootfs)     # the hidden camera in ui/system_bar.bin (patch/shot.c)
     pod_ui.add_battery_label(rootfs)      # the hidden percentage in ui/system_bar.bin and both pull-downs (patch/battery.c)
-    pod_ui.add_tidal_keyboard(rootfs)     # the keyboard's field and pad in ui/tidal/tidal_serach_page.bin (patch/tidalkb.c)
     manifest = {
         'base': BASE, 'gp': GP, 'payload_len': len(payload),
         'payload_sha256': sha(payload), 'scratch_bytes': scratch, 'entry_symbol': ps['m1plus_home_click'],
@@ -1863,13 +1829,13 @@ def main():
         'hook_bthub': {'addr': BTHUB_SITE, 'target': ps['bt_hub_open']},
         'hook_libupdate': {'addr': LIBUPDATE_SITE, 'target': ps['lu_scan_finish']}, 'hook_libupdate_commit': {'addr': LIBUPDATE_COMMIT_SITES[0], 'target': ps['lu_commit']}, 'hook_libupdate_commit_spec': {'addr': LIBUPDATE_COMMIT_SITES[1], 'target': ps['lu_commit_folders']}, 'hook_libupdate_batch': {'addr': LIBUPDATE_BATCH_SITE, 'target': ps['lu_batch_exec']}, 'hook_libupdate_path': {'addr': LIBUPDATE_PATH_SITE, 'target': ps['lu_scan_path']},
         'hook_sorttags': {'addr': SORTTAGS_SITE, 'target': ps['st_scan_info']}, 'hook_sorttags_close': {'addr': SORTTAGS_CLOSE_SITE, 'target': ps['st_tag_close']},
+        'hook_play_embedded': {'addr': PLAY_EMB_SITE, 'target': ps['cc_play_embedded']}, 'hook_play_folder': {'addr': PLAY_EXT_SITE, 'target': ps['cc_play_folder']},
         'hook_volume': {'addr': VOLUME_SITE, 'target': ps['vol_tap_open']}, 'hook_volume_key': {'addr': VOLKEY_SITE, 'target': ps['vol_key_open']},
         'hook_lrc_open': {'addr': LRCOPEN_SITE, 'target': ps['ly_lrc_open']}, 'hook_shutdown_logo': {'addr': SHUTDOWN_SITE, 'target': ps['pwr_shutdown_image']}, 'hook_tidal_genres': {'addr': GENRES_SITE, 'target': ps['tidal_genres_parse']},
         'hook_lrc_access': {'addr': LRCACCESS_SITE, 'target': ps['ly_lrc_access']},
         'hook_memtype': {'addr': MEMTYPE_SITE, 'target': ps['pc_mem_type']},
         'hook_synclink': {'sites': [hex(a) for a in SYNCLINK_SITES], 'target': ps['lo_link_show']},
         'hook_idle': {'addr': IDLE_SITE, 'target': ps['bc_timed_open']},
-        'hook_tidalkb': {'addr': TIDALKB_SITE, 'target': ps['tidal_kb_focus']},
         'hook_playrecord': {'addr': PLAYREC_SITE, 'target': ps['sbs_play_record']},
         'hook_lineout': {'sites': [hex(a) for a, _ in LINEOUT_SITES], 'target': ps['lo_set_text']},
         'hook_timezone': {'addr': timezones.SELECT, 'target': ps['tz_select']}, 'timezone_row': {'addr': timezones.ROW_CALL, 'target': ps['tz_row']}, 'timezone_label': {'addr': timezones.LABEL_CALL, 'target': ps['tz_label']},

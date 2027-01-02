@@ -1,4 +1,4 @@
-"""The virtual iPod Classic (patch/ipod.c, tools/pod_ui.py build_ipod_page, tools/mod_icons.py ipod_wheel, docs/modules/ipod.md): the menu item, the asset (a fullscreen
+"""The virtual iPod Classic (patch/ipod.c, tools/mod_icons.py ipod_wheel, docs/modules/ipod.md): the menu item, the asset (a fullscreen
 320 x 480 window, the screen view and the wheel's touch view, the hit test with demo's own widget_find_target, the wheel picture), the wheel's angle math against math.atan2,
 the page's open / destroy / background / foreground, the paint of the main menu, the lists, the title bar and Now Playing, the wheel (one row per 20 degrees, reversal hysteresis, the chord dead zone, tiers on long lists, the hard stop at the ends, the centre
 button, the four ring sectors, the taps that are not taps, the touch outside the circle), the navigation (Albums -> an album's tracks -> play, Artists, Songs,
@@ -37,7 +37,7 @@ STYLES = ('label_ip_row', 'label_ip_sel', 'label_ip_title', 'label_ip_small', 'l
 MAIN_KEYS = ['Music', 'Cover Flow', 'Podcasts', 'cdrippersettings', 'Shuffle Songs', 'Now Playing']
 MUSIC_KEYS = ['Cover Flow', 'Playlists', 'Artists', 'Albums', 'Songs', 'Genres', 'Composers']
 TRAPS = ('coverflow_open',)
-SET_KEYS = ['Shuffle', 'Repeat', 'Appearance']
+SET_KEYS = ['Shuffle', 'Repeat', 'Theme']
 PANE = (O['IP_PANE_X'], 0, O['IP_PANE_W'], O['IP_SCREEN_H'])
 
 
@@ -61,6 +61,7 @@ class IM(Machine):
         self.window = self.top_main = self.windows['m1plus_lvgl_fs'] = WIN
         self.load_image = 0
         self.fail_projection = False
+        self.fail_read = False   # bitmap_lock_buffer_for_read gives nothing
         self.canvas = PSYMS['ip_cv']
         self.styles, self.origins, self.clip_frames = {}, [], []
         self.img_ox = []   # the canvas origin of each ip_render_image, parallel to blits
@@ -161,9 +162,9 @@ class IM(Machine):
 
     _IP_HOOKS = frozenset((
         'ip_render_measure', 'clock_gettime', 'ly_font', 'timer_modify', 'widget_invalidate_force',
-        'bitmap_create_ex', 'rd_running', 'sba_rec_track', 'sba_rec_cover', 'mclGetPlayStatus',
+        'bitmap_create_ex', 'bitmap_lock_buffer_for_read', 'rd_running', 'sba_rec_track', 'sba_rec_cover', 'mclGetPlayStatus',
         'VOLP_ADD', 'VOLP_DEC', 'VOLP_STOP', 'playpause_quick_click', 'next_quick_click', 'prev_quick_click',
-        'seek_time', 'mclSetSeek', 'get_playtimeandlength', 'loadAlbumdetailList', 'widget_get_prop_str', 'opendir',
+        'seek_time', 'mclSetSeek', 'get_playtimeandlength', 'loadAlbumdetailList', 'widget_get_prop_str', 'opendir', 'image_manager', 'image_manager_unload_all',
     ))
 
     def _hook(self, u, address, size, _):
@@ -179,6 +180,7 @@ class IM(Machine):
         if name == 'clock_gettime':
             self.u.mem_write(a1, struct.pack('<ii', self.clock // 1000, (self.clock % 1000) * 1000000)); ret = 0
         elif name == 'ly_font': ret = getattr(self, 'font', 0)
+        elif name in ('image_manager', 'image_manager_unload_all'): ret = int(name == 'image_manager')   # pal_apply, on a Background change
         elif name == 'timer_modify':
             self.calls.append(('lvh_retime', a1)); ret = 9 if self.timer_modify_fail else 0
             if not ret and self.timers: self.timers[-1] = (self.timers[-1][0], a1)
@@ -186,6 +188,7 @@ class IM(Machine):
             ret = 0
         elif name == 'bitmap_create_ex' and self.fail_projection and (a0, a1) == (O['IP_NP_ART_W'], O['IP_NP_ART_W'] + O['IP_NP_REFLECT']):
             self.calls.append(('bitmap_create_ex', 0)); ret = 0
+        elif name == 'bitmap_lock_buffer_for_read' and self.fail_read: ret = 0
         elif name in TRAPS: self.calls.append((name,)); self.opened.append(name); ret = 0
         elif name == 'rd_running': ret = self.radio
         elif name == 'sba_rec_track':
@@ -472,7 +475,7 @@ def open_tests(ctx):
     expect(('widget_load_image', 'ipod_placeholder') in [c_[:2] for c_ in m.calls] and not any(c_[:2] == ('widget_load_image', 'p_default') for c_ in m.calls), 'the placeholder is the Pod\'s own image, not the stock disc')
     # background / foreground / destroy
     m.calls = []; m.fire(EVT_BG, WIN)
-    expect(('lvh_retime', 1000) in m.calls, 'to the background: host slows and page pauses')
+    expect(('lvh_retime', 250) in m.calls, 'to the background: host slows to its covered poll and page pauses')
     m.calls = []; m.fire(EVT_FG, WIN)
     m.first()
     expect(('timer_modify', 0x777, O['IP_PAN_MS']) in m.calls, 'to the foreground: pace is armed again')
@@ -1067,8 +1070,11 @@ def row_art_tests(ctx):
         m.present.add(f); m.files[f] = 4096
         m.images['file://' + f] = (48, 48, bytes((10 * i, 100, 150, 255)) * (48 * 48))
     m.open(); m.timers = []; music(m); m.turn(0, STEP_DEG * 3 + 5); m.tap(CX, CY)
-    for _ in range(20): tick(m)
     loads = lambda cs: [c[1] for c in cs if c[0] == 'widget_load_image' and str(c[1]).startswith('file://')]
+    tick(m, 300)   # ends slide and creates row_ph
+    c_burst = tick(m)   # bursts all 4 visible album covers in one tick
+    expect(len(loads(c_burst)) == O['IP_TALL_ROWS'], f'visible row covers burst in one tick ({len(loads(c_burst))} of {O["IP_TALL_ROWS"]})')
+    for _ in range(20): tick(m)
     seen = []
     for _ in range(4): m.turn(0, STEP_DEG + 5)
     for _ in range(30): tick(m)
@@ -1087,6 +1093,17 @@ def row_art_tests(ctx):
     for _ in range(3): m.turn(0, -STEP_DEG - 5)  # back up: every row is cached
     for _ in range(20): seen += loads(tick(m))
     expect(not seen, f'scrolling back over decoded rows reuses their slots ({len(seen)} loads)')
+    # P2 regression: while scrolling rapidly (top changing on every tick), decode at most 1 cover per tick
+    m2 = machine(albums=albums)
+    for i in range(14):
+        f = art_file(album_key('Artist', f'Album {i}'))
+        m2.present.add(f); m2.files[f] = 4096
+        m2.images['file://' + f] = (48, 48, bytes((10 * i, 100, 150, 255)) * (48 * 48))
+    m2.open(); m2.timers = []; music(m2); m2.turn(0, STEP_DEG * 3 + 5); m2.tap(CX, CY)
+    tick(m2, 300)   # ends slide and creates row_ph
+    m2.turn(0, STEP_DEG * 6 + 5)   # scroll down so top shifts into uncached rows
+    c_move = tick(m2)
+    expect(len(loads(c_move)) == 1, f'scrolling list decodes at most one row cover per tick ({len(loads(c_move))})')
 
 
 def playlist_rows_tests(ctx):
@@ -1140,7 +1157,7 @@ def now_material_tests(ctx):
     m.mode = 2; m.calls = []
     m.tick()
     expect('widget_invalidate_force' in m.names(), 'a mode change invalidates Now Playing on the existing timer')
-    # the mode marks: the built white glyph images, decoded once into page bitmaps (coverage mixed from white to the mark's colour), drawn at the top right
+    # the mode marks: the built white glyph images, decoded once into page bitmaps (the mark's colour, the coverage as its alpha), drawn at the top right
     MARK = (O['IP_MODE_X'], O['IP_MODE_Y'], O['IP_MODE_PX'], O['IP_MODE_PX'])
     expect(MARK[0] + MARK[2] == 313 and MARK[1] == 26, 'the mark is right aligned at x 313, top y 26')
     def mark(mode):
@@ -1149,8 +1166,8 @@ def now_material_tests(ctx):
         return (m.u.mem_read(m.bitmaps[found[0][0]][0], 4), len(found)) if found else (None, 0)
     for mode, name in ((2, 'ipod_mode_shuffle'), (3, 'ipod_mode_repeat'), (1, 'ipod_mode_repeat1')):
         px, n = mark(mode)
-        want = bytes([255 - cover[name]] * 3 + [255])
-        expect(n == 1 and bytes(px) == want, f'play mode {mode}: its mark is drawn once, 16 px, from {name} (coverage {cover[name]} on white: {px})')
+        want = bytes([0, 0, 0, cover[name]])
+        expect(n == 1 and bytes(px) == want, f'play mode {mode}: its mark is drawn once, 16 px, from {name} (black, alpha {cover[name]}: {px})')
     expect(mark(0) == (None, 0), 'no mark in list play')
     before = len([c for c in m.calls if c[0] == 'bitmap_create_ex'])
     mark(2); mark(2)
@@ -1225,11 +1242,11 @@ def i18n_tests(ctx):
         for k in ('Albums', 'Artists', 'Songs', 'Playlists', 'Now Playing', 'Cover Flow'):
             if w(pod_i18n.tr(loc, k), 16) > O['IP_W'] - 8 - 27 - 8 - 12 - 6 - O['IP_TEXT_X']: over.append((loc, 'title ' + k))
         if w(pod_i18n.tr(loc, 'Not Playing'), 16) > 300: over.append((loc, 'Not Playing'))
-        for k, v in (('Shuffle', ('Off', 'Songs')), ('Repeat', ('Off', 'One', 'All')), ('Appearance', ('Light', 'Dark'))):
+        for k, v in (('Shuffle', ('Off', 'Songs')), ('Repeat', ('Off', 'One', 'All')), ('Theme', ('Light', 'Dark', 'System'))):
             vw = max(w(pod_i18n.tr(loc, x), 16, False) for x in v)
             if w(pod_i18n.tr(loc, k), 18) > O['IP_SPLIT_X'] - 2 * O['IP_TEXT_X'] - min(72, vw) - 12 or vw > 72: over.append((loc, 'row ' + k, w(pod_i18n.tr(loc, k), 18), vw))
     over = sorted(set(over))
-    expect(over == [('ge_DE', 'row Repeat', 92, 46), ('po_PL', 'row Repeat', 74, 68), ('ru_RU', 'Shuffle Songs', 146), ('ru_RU', 'row Appearance', 98, 57), ('ru_RU', 'row Shuffle', 97, 42), ('sp_ES', 'Shuffle Songs', 153), ('sp_ES', 'row Repeat', 52, 81), ('sp_ES', 'row Shuffle', 66, 81)], f'at 18 px (Inter Medium) these labels ellipsize (the 130 px menu box, or the room a Settings value leaves; the rest of the 13 languages fit): {over}')
+    expect(over == [('ge_DE', 'row Repeat', 92, 46), ('po_PL', 'row Repeat', 74, 68), ('ru_RU', 'Shuffle Songs', 146), ('ru_RU', 'row Shuffle', 97, 42), ('sp_ES', 'Shuffle Songs', 153), ('sp_ES', 'row Repeat', 52, 81), ('sp_ES', 'row Shuffle', 66, 81)], f'at 18 px (Inter Medium) these labels ellipsize (the 130 px menu box, or the room a Settings value leaves; the rest of the 13 languages fit): {over}')
     spanish = pod_i18n.tr('sp_ES', 'Shuffle Songs')
     while StbText(font, 18).layout(spanish)[1] > O['IP_SPLIT_X'] - O['IP_TEXT_X'] - 22:
         spanish = spanish[:-2] + '…' if spanish.endswith('…') else spanish[:-1] + '…'
@@ -1395,6 +1412,118 @@ def feel_tests(ctx):
     ys2 = [f[2] for f in m.paint()[1] if f[4] == 1 and f[3] == O['IP_SPLIT_X'] and BARH <= f[2] < 240]
     expect(menu_row(m) == 5 and min(ys2) == row_y(5), f'turning on past the end: the last row stays selected ({min(ys2)})')
     expect('timer_remove' not in m.names() and 'timer_add' not in m.names(), 'a stop at the end touches no timer')
+
+
+def letter_tests(ctx):
+    """The fast turn's letter on the library's A-Z lists (docs/modules/ipod.md "The wheel"): up with the first step of more than one row, the selected row's section letter, gone
+    IP_LETTER_MS after the last such step and with a level change; a row out of place keeps the letter around it; the box in both themes."""
+    expect = ctx.expect
+    BOX, LMS = O['IP_LETTER_BOX'], O['IP_LETTER_MS']
+    BX, BY = (320 - BOX) // 2, (O['IP_SCREEN_H'] - BOX) // 2
+    AZ = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+    names = [f'A{i:02d}' for i in range(60)] + ['Zed'] + [f'A{i:02d}' for i in range(60, 80)] + [f'{c}{i:02d}' for c in AZ[1:] for i in range(12)] + ['张学友']
+
+    def look(m):
+        """(the selected row's text, the letters up) of a paint."""
+        texts, fills, _ = m.paint()
+        y = min(f[2] for f in fills if f[4] == 1 and f[3] == 320 and f[2] >= BARH and f[0] & 0xffffff == 0xf8dd9a)
+        return [t for t, r in sorted(texts, key=lambda tr: tr[1][1]) if r[0] == O['IP_TEXT_X'] and r[1] in TEXT_YS][row_of(y, m.rows_n)], [t for t, r in texts if r[1] == BY and r[3] == BOX]
+
+    def level(row, dark=False, **kw):
+        m = machine(**kw); m.rows_n = SONGS_N if 'songs' in kw else ROWS
+        if dark: m.fs['/mnt/data/m1plus/pod-appearance'] = b'1\n'
+        m.open(); m.timers = []
+        music(m); m.turn(0, STEP_DEG * row + 5); m.tap(CX, CY); settle(m)
+        return m
+
+    def fast(m, moves=200, until=None):
+        """A drag at 375 deg/s; the looks after each move, to the first one `until` holds for."""
+        d, seen = Drag(m, 0), []
+        for _ in range(moves):
+            d.go(6, 16); seen.append(look(m))
+            if until and until(seen[-1]): break
+        return d, seen
+
+    def mix(v, c, a):
+        w = a + (a >> 7)
+        return tuple((x * (256 - w) + y * w) >> 8 for x, y in zip(v, c))
+
+    # a slow turn: one row a step, no letter
+    m = level(2, artists=names); d = Drag(m, 0); slow = []
+    for _ in range(40): d.go(6, 100); slow.append(look(m))
+    expect(slow[-1][0] >= 'A10' and not any(up for _, up in slow), f'Artists, a slow turn: no letter ({slow[-1]})')
+    # a fast one: no letter while it is one row a step, then the selected row's
+    m = level(2, artists=names); d, seen = fast(m, until=lambda s: s[1])
+    idx = [names.index(t) for t, _ in seen]
+    expect(seen[-1][1] == ['A'] and idx[-1] - idx[-2] == 2 and all(b - a in (0, 1) for a, b in zip(idx[:-2], idx[1:-1])),
+           f'a fast turn: the letter comes up with the first step of two rows ({seen[-1]}, rows {idx[-3:]})')
+    px = m.frame()
+    expect(px.getpixel((BX + 3, BY + BOX // 2))[:3] == mix((255, 255, 255), (0, 0, 0), 150) and px.getpixel((BX, BY))[:3] == (255, 255, 255) == px.getpixel((BX + BOX - 1, BY + BOX - 1))[:3],
+           f'Light: a translucent black box in the middle of the screen, its corners round ({px.getpixel((BX + 3, BY + BOX // 2))}, {px.getpixel((BX, BY))})')
+    # it follows the cursor while it is up, one row a step too; a row out of place keeps the letter around it
+    trail = []
+    while names.index(look(m)[0]) < 62: d.go(10, 100); trail.append(look(m))
+    expect(('Zed', ['A']) in trail and all(up == ['A'] for _, up in trail), f'slowed to one row a step it stays and follows; Zed among the As is under A ({[t for t in trail if t[0] == "Zed"]})')
+    # its end: IP_LETTER_MS after the last step of more than one row
+    m = level(2, artists=names); d, seen = fast(m, until=lambda s: s[1])
+    m.tick(LMS - 1); a = look(m)[1]; m.tick(1); b = look(m)[1]
+    expect((a, b) == (['A'], []), f'it goes {LMS} ms after the last such step ({a}, {b})')
+    d.go(6, 16); d.up()
+    expect(look(m)[1] == [], 'and a step of one row does not bring it back')
+    # across the sections, to the end: each row's own letter, a CJK name by its pinyin initial
+    m = level(2, artists=names); d, seen = fast(m, moves=400, until=lambda s: s[0] == names[-1])
+    ok = [(t, up) for t, up in seen if up and up != ['A' if t == 'Zed' else 'Z' if t == names[-1] else t[0]]]
+    expect(seen[-1] == (names[-1], ['Z']) and not ok and {up[0] for _, up in seen if up} >= set('AMZ'), f'through the list: every letter is its row\'s, 张学友 under Z ({seen[-1]}, wrong: {ok[:3]})')
+    # a level change takes it down
+    m = level(2, artists=names); d, seen = fast(m, until=lambda s: s[1]); d.up()
+    m.tap(*m.polar(0, 85)); m.tap(CX, CY)
+    expect(look(m) == ('A00', []), f'MENU and into the list again: no letter ({look(m)})')
+    # Dark: a grey box (black would not show on the black screen)
+    m = level(2, dark=True, artists=names); fast(m, until=lambda s: s[1])
+    expect(m.frame().getpixel((BX + 3, BY + BOX // 2))[:3] == mix((0, 0, 0), (0x5a, 0x5a, 0x5a), 217), f'Dark: a grey box ({m.frame().getpixel((BX + 3, BY + BOX // 2))})')
+    # Songs: the Title order's rank, lower case folded
+    m = level(4, songs=[f'{c.lower()} song {i}' for c in AZ for i in range(12)]); d, seen = fast(m, moves=120)
+    ups = [(t, up) for t, up in seen if up]
+    expect(ups and all(up == [t[0].upper()] for t, up in ups) and len({up[0] for _, up in ups}) > 2, f'Songs: the letters of the titles ({ups[-1:]})')
+    # ... only in the stock Title order: the other sorts are not A-Z
+    m = level(4, songs=[f'{c} song {i}' for c in AZ[::-1] for i in range(12)]); m.setword(pod.DATA['SORT_FLAG'][0], 1); d, seen = fast(m, moves=120)
+    expect(seen[-1][0] < 'W' and not any(up for _, up in seen), f'Songs sorted by file name: no letter ({seen[-1]})')
+    # a fast turn held against an end moves nothing: no letter
+    m = level(2, artists=names); d = Drag(m, 0); back = []
+    for _ in range(80): d.go(-6, 16); back.append(look(m))
+    expect(back[-1] == ('A00', []) and not any(up for _, up in back), f'a fast turn back on the first row: no letter ({back[-1]})')
+    # the list read again (another page queried): the letter of the old rows goes
+    m = level(2, artists=names); d, seen = fast(m, until=lambda s: s[1])
+    m.class_lists[O['CLASS_ARTISTS']] = m.class_lists[O['CLASS_ARTISTS']][::-1]; m.setword(SHOWLIST, m.new_deque())
+    m.tick(1); a = look(m)
+    expect(a[0][0] in 'YZ张' and a[1] == [], f'the list read again: no letter of the rows that went ({seen[-1]} -> {a})')
+    # the rows' covers keep their pace under the letter; its end is watched at the slower one once they are in
+    albums = [(f'{c}{i:02d}', 'Artist') for c in AZ for i in range(6)]
+    m = machine(albums=albums)
+    for a, ar in albums:
+        f = art_file(album_key(ar, a)); m.present.add(f); m.files[f] = 4096
+        m.images['file://' + f] = (48, 48, bytes((50, 100, 150, 255)) * (48 * 48))
+    m.open(); m.timers = []; music(m); m.turn(0, STEP_DEG * 3 + 5); m.tap(CX, CY); settle(m)
+    for _ in range(20): tick(m)
+    up = lambda: [t for t, r in m.paint()[0] if r[1] == BY and r[3] == BOX]
+    d, pace = Drag(m, 90), []   # not from MENU: a touch that began there keeps the timer at the long press's pace
+    for _ in range(200):
+        d.go(6, 16); pace += [c[2] for c in m.calls if c[0] == 'timer_modify']
+        if up(): break
+    expect(up() and pace[-1:] == [O['IPCF_FRAME_MS']], f'Albums, the letter up over rows whose covers are due: the timer goes to the covers\' pace ({up()}, {pace})')
+    loads = [c for _ in range(14) for c in tick(m, O['IPCF_FRAME_MS']) if c[0] in ('widget_load_image', 'timer_modify')]
+    expect(sum(c[0] == 'widget_load_image' for c in loads) >= 2 and loads[-1][:3] == ('timer_modify', 0x777, O['IP_DRIFT_MS']) and up(),
+           f'the covers in, the letter still up: the timer watches for its end ({[c[:3] for c in loads]})')
+    # not on a list of IP_LONG rows or fewer, nor on one that is not A-Z (Playlists)
+    m = level(2, artists=names[:16]); d, seen = fast(m, moves=60)
+    expect(not any(up for _, up in seen), 'a list of 16 rows: no letter')
+    m = level(1, playlists=[f'{c}{i:02d}' for c in AZ for i in range(4)])
+    d = Drag(m, 0); ups = []
+    for _ in range(120): d.go(6, 16); ups += [t for t, r in m.paint()[0] if r[1] == BY and r[3] == BOX]
+    expect(not ups, f'Playlists (not an A-Z list): no letter ({ups[:3]})')
+    # one section: nothing to tell
+    m = level(2, artists=[f'A{i:03d}' for i in range(100)]); d, seen = fast(m, moves=80)
+    expect(seen[-1][0] > 'A020' and not any(up for _, up in seen), 'a list under one letter: no letter')
 
 
 def with_covers(n_albums=10, n_art=8, ramp=False, worker=False):
@@ -1615,13 +1744,13 @@ def pane_tests(ctx):
     expect(('loadLocalClassList', O['CLASS_ALBUMS']) in settle(m), 'and a new random cover is chosen (the album query runs again)')
     m.top_main = 0
     c = tick(m)
-    expect(('lvh_retime', 1000) in c and not [x for x in c if x[0] in ('widget_load_image', 'loadLocalClassList')], 'another window in front: slow, and nothing is decoded or queried')
+    expect(('lvh_retime', 250) in c and not [x for x in c if x[0] in ('widget_load_image', 'loadLocalClassList')], 'another window in front: slow, and nothing is decoded or queried')
     m.top_main = WIN
     tick(m)
     m.first(); c = list(m.calls)
     expect(('timer_modify', 0x777, FAST) in c, 'in front again: fast')
     m.calls = []; m.fire(EVT_BG, WIN)
-    expect(('lvh_retime', 1000) in m.calls, 'to the background: host slows (nothing runs behind another page)')
+    expect(('lvh_retime', 250) in m.calls, 'to the background: host slows (nothing runs behind another page)')
     m.calls = []; m.fire(EVT_FG, WIN)
     m.first(); c = list(m.calls)
     expect(('timer_modify', 0x777, FAST) in c, 'and comes back with the page at the fast interval')
@@ -1648,6 +1777,13 @@ def pane_tests(ctx):
     m.first()
     c = tick(m) + tick(m) + tick(m)
     expect(len(pane_frame(m)[0]) == 1 and pane_loads(c, m).count('disc') == 1, f'a cache file that does not decode: the stock disc, once ({pane_loads(c, m)})')
+    # a track with a cached album already playing on open: skips the random rotation's full-library query
+    m = with_covers()
+    m.play([m.song('Playing', artist='Artist 2', album='Album 2')], 0)
+    m.first()
+    c = tick(m, FAST)
+    expect(('loadLocalClassList', O['CLASS_ALBUMS']) not in c and pane_loads(c, m) == [2],
+           f'playing album already cached: skips full-library rotation query ({pane_loads(c, m)})')
     # destroy frees the bitmaps
     m = with_covers()
     m.first()
@@ -1751,26 +1887,71 @@ def settings_tests(ctx):
 
 def appearance_tests(ctx):
     expect = ctx.expect
-    path = '/mnt/data/m1plus/pod-appearance'
+    path, bgf = '/mnt/data/m1plus/pod-appearance', '/mnt/data/m1plus/appearance-background'
+    dark = lambda m: m.call(PSYMS['ip_theme_dark'])
+    fg = lambda m: m.word(PSYMS['ip'] + 8 + 4)
+    case = lambda m: m.frame().getpixel((10, 470))[:3]
     m = machine(); m.open(); m.timers = []
-    expect(m.call(PSYMS['ip_theme_dark']) == 0, 'missing Appearance setting defaults to Light')
-    for data in (b'', b'2', b'1junk', b'11', b'1\nextra'):
+    expect(dark(m) == 0, 'missing Theme setting defaults to Light')
+    for data in (b'', b'3', b'1junk', b'11', b'1\nextra'):
         m.fs[path] = data; m.call(PSYMS['ip_theme_load'])
-        expect(m.call(PSYMS['ip_theme_dark']) == 0, f'invalid setting {data!r} defaults to Light')
+        expect(dark(m) == 0, f'invalid setting {data!r} defaults to Light')
+    _, light, _ = m.paint()
+    expect(light[0][0] == 0xffffffff and any(f[0] == 0xfffdfdfd for f in light), 'Light: a white screen, the light header')
     m.turn(0, 3 * STEP_DEG + 5); m.tap(CX, CY)
     m.turn(0, 2 * STEP_DEG + 5); m.tap(CX, CY)
-    expect(m.fs.get(path) == b'1\n' and m.call(PSYMS['ip_theme_dark']) == 1, 'Appearance saves Dark atomically')
-    expect('ipod_wheel_dark' in m.loads, 'the wheel picture switches to Dark')
-    expect(m.word(PSYMS['ip'] + 8 + 4) == 0x000000, 'dark keeps the screen\'s black text: the screen stays white, as the black iPod\'s')
-    expect(m.frame().getpixel((10, 470)) == (0x11, 0x11, 0x11, 255), 'only the case behind the wheel turns dark')
-    _, fills, _ = m.paint()
-    expect(fills[0][0] == 0xffffffff and any(f[0] == 0xfffdfdfd for f in fills), 'the dark screen and the header are the light ones')
+    expect(m.fs.get(path) == b'1\n' and dark(m) == 1, 'Theme saves Dark atomically')
+    expect('ipod_wheel_dark' in m.loads and case(m) == (0x11, 0x11, 0x11), 'the case and the wheel picture switch to Dark')
+    texts, fills, _ = m.paint()
+    expect(fg(m) == 0xffffff and fills[0][0] == 0xff000000 and any(f[0] == 0xff525252 for f in fills) and not any(f[0] == 0xfffdfdfd for f in fills),
+           'the screen too: black, white text, the dark header')
+    expect(m.tr('Dark') in [t for t, _ in texts], 'the row reads Dark')
     m.fire(EVT_DESTROY, WIN); m.open()
-    expect(m.call(PSYMS['ip_theme_dark']) == 1, 'Dark persists across page destruction and reopen')
+    expect(dark(m) == 1, 'Dark persists across page destruction and reopen')
     m.fail.add(('rename', path))
-    expect(m.call(PSYMS['ip_theme_toggle']) == 0xffffffff and m.call(PSYMS['ip_theme_dark']) == 1, 'a failed save preserves the live theme')
-    m.fail.clear(); m.call(PSYMS['ip_theme_toggle'])
-    expect(m.fs[path] == b'0\n', 'Light can be restored')
+    expect(m.call(PSYMS['ip_theme_next']) == 0xffffffff and dark(m) == 1, 'a failed save preserves the live theme')
+    m.fail.clear()
+    expect(m.call(PSYMS['ip_theme_next']) == 0 and m.fs[path] == b'2\n' and dark(m) == 1, 'after Dark comes System: on the Black Background the look stays')
+    expect(m.call(PSYMS['ip_theme_next']) == 1 and m.fs[path] == b'0\n' and dark(m) == 0, 'and Light again after System')
+
+    # System follows the Background while the Pod is open: the whole look changes, Now Playing keeps its track and gets its cover and marks in the new colours
+    m = machine(songs=['Song']); m.fs[path] = b'2\n'; m.fm = 0x24000000
+    m.images['ipod_mode_shuffle'] = (32, 32, bytes((255, 255, 255, 255)) * 1024)
+    m.open(); m.timers = []; m.mode = 2
+    m.play([m.class_lists[O['CLASS_ALL_SONGS']][0]], 0); m.turn(0, STEP_DEG * 5 + 5); m.tap(CX, CY); settle(m); m.tick()
+    MARK = (O['IP_MODE_X'], O['IP_MODE_Y'], O['IP_MODE_PX'], O['IP_MODE_PX'])
+    COVER = (O['IP_NP_ART_X'], O['IP_NP_ART_Y'], O['IP_NP_ART_W'], O['IP_NP_ART_W'] + O['IP_NP_REFLECT'])
+    def look():
+        _, fills, blits = m.paint()
+        first = lambda box: next((m.word(m.bitmaps[b[0]][0]) for b in blits if b[2] == box), None)
+        last = next((m.word(m.bitmaps[b[0]][0] + 4 * (COVER[2] * COVER[3] - 1)) for b in blits if b[2] == COVER), None)
+        return fills[0][0], first(MARK), last
+    expect(dark(m) == 1 and case(m) == (0x11, 0x11, 0x11) and look() == (0xff000000, 0xffffffff, 0xff000000), f'System on Black opens Dark: a white mark, the cover on black ({look()})')
+    m.calls = []
+    m.call(PSYMS['pal_bg_set'], a0=2, count=2000000); m.tick()
+    expect(dark(m) == 0 and case(m) == (0xc6, 0xc9, 0xce) and look() == (0xffffffff, 0xff000000, 0xffffffff), f'the Background turned Light: the open page follows ({look()})')
+    expect(m.fs[path] == b'2\n', 'the saved choice stays System')
+    m.call(PSYMS['pal_bg_set'], a0=0, count=2000000); m.tick()
+    expect(dark(m) == 1 and look() == (0xff000000, 0xffffffff, 0xff000000), f'and back ({look()})')
+    n = len([c for c in m.calls if c[0] == 'bitmap_create_ex']); m.tick(); m.tick()
+    expect(len([c for c in m.calls if c[0] == 'bitmap_create_ex']) == n, 'with no change nothing is made again')
+    boxes = lambda: [b[2] for b in m.paint()[2]]
+    m.fail_read = True; m.call(PSYMS['pal_bg_set'], a0=2, count=2000000); m.tick()
+    b = boxes()
+    expect(dark(m) == 0 and COVER not in b and (*COVER[:3], COVER[2]) in b, f'the cover cannot be read: it is drawn flat, never on the old colour ({b})')
+    m.fail_read = False; m.call(PSYMS['pal_bg_set'], a0=0, count=2000000); m.tick()
+    expect(look() == (0xff000000, 0xffffffff, 0xff000000), f'the next change turns it again ({look()})')
+    m.fire(EVT_DESTROY, WIN)
+    expect(not m.bitmaps, 'destroy frees every picture made for either theme')
+
+    # Dark's light-on-black text takes the usual gamma, over a Light system too
+    m = machine(); m.fm = 0x24000000; m.fs[path] = b'1\n'
+    shrinks = lambda: sum(1 for c in m.calls if c[0] == 'font_manager_shrink_cache')
+    m.open(); a = shrinks(); m.calls = []; m.fire(EVT_DESTROY, WIN); b = shrinks()
+    expect((a, b) == (0, 0), f'Dark on a Black system keeps the usual gamma: nothing is emptied ({(a, b)})')
+    m = machine(); m.fm = 0x24000000; m.fs[path] = b'1\n'; m.fs[bgf] = b'2\n'
+    m.open(); a = shrinks(); m.calls = []; m.fire(EVT_DESTROY, WIN); b = shrinks()
+    expect((a, b) == (1, 1), f'Dark on a Light system leaves the soft gamma and gives it back ({(a, b)})')
 
 
 def transition_tests(ctx):
@@ -1913,7 +2094,7 @@ def pane_sharp_tests(ctx):
     m.first()
     for _ in range(4): tick(m)
     m.setword(COVER_SRC, 1)   # demo makes the new cover
-    m.play([m.song('T', artist='Artist 3', album='Album 3')], 0)
+    m.play([m.song('T', artist='Artist 3', album='Album 3', path='/mnt/mmc/m/Album 3.mp3')], 0)
     seen = []
     for _ in range(14): seen += [x[1] for x in tick(m) if x[0] == 'widget_load_image']
     expect(any(u in m.urls for u in seen) and 'file:///tmp/coverpic.jpg' not in seen, f'a new track while demo is still making the picture: the 168 px file ({seen})')
@@ -1932,12 +2113,61 @@ def pane_sharp_tests(ctx):
     m.setword(COVER_SRC, 2)
     m.first()
     for _ in range(4): tick(m)
-    m.play([m.song('T', artist='Artist 3', album='Album 3')], 0)
+    m.play([m.song('T', artist='Artist 3', album='Album 3', path='/mnt/mmc/m/Album 3.mp3')], 0)
     seen = []
     for _ in range(14): seen += [x[1] for x in tick(m) if x[0] == 'widget_load_image']
     expect('file:///tmp/coverpic.jpg' not in seen, 'no busy state seen after the track change: the file may be the last track\'s, it is not used yet')
     for _ in range(50): seen += [x[1] for x in tick(m) if x[0] == 'widget_load_image']
     expect(seen.count('file:///tmp/coverpic.jpg') == 1, f'after IP_PANE_SHARP_MS it is ({O["IP_PANE_SHARP_MS"]} ms)')
+    # COVER_PARSED matching the playing track path upgrades immediately without waiting IP_PANE_SHARP_MS
+    COVER_PARSED = pod.DATA['COVER_PARSED'][0]
+    m = with_covers(); m.clock = 100000
+    m.images['file:///tmp/coverpic.jpg'] = solid((10, 10, 220)); m.present.add('/tmp/coverpic.jpg'); m.files['/tmp/coverpic.jpg'] = 5000
+    m.setword(COVER_SRC, 2)
+    m.first()
+    for _ in range(4): tick(m)
+    trk_path = '/mnt/mmc/m/Album 3.mp3'
+    m.u.mem_write(COVER_PARSED, trk_path.encode() + b'\0')
+    m.play([m.song('T', artist='Artist 3', album='Album 3', path=trk_path)], 0)
+    seen = []
+    for _ in range(6): seen += [x[1] for x in tick(m) if x[0] == 'widget_load_image']
+    expect('file:///tmp/coverpic.jpg' in seen, f'COVER_PARSED match upgrades the cover pane immediately without 4 s wait ({seen})')
+
+    # a FLAC file's embedded picture: demo's file is the first one in it, maybe a back cover. The 168 px file, then our own extraction; demo's never
+    for made in (True, False):
+        m = with_covers(worker=True); m.clock = 100000; m.album_cover, m.art_px = 1, ART if made else 200
+        m.images['file:///tmp/coverpic.jpg'] = solid((10, 10, 220)); m.present.add('/tmp/coverpic.jpg'); m.files['/tmp/coverpic.jpg'] = 5000
+        m.images['file://' + TMP] = solid((200, 10, 10))
+        m.setword(COVER_SRC, 2)
+        m.first()
+        for _ in range(4): tick(m)
+        flac = '/mnt/mmc/m/Album 3.flac'; m.present.add(flac); m.u.mem_write(COVER_PARSED, flac.encode() + b'\0')
+        m.play([m.song('T', artist='Artist 3', album='Album 3', path=flac)], 0)
+        seen, started = [], 0
+        for _ in range(60):
+            c = tick(m); seen += [x[1] for x in c if x[0] == 'widget_load_image']
+            if ('pthread_create',) in c: started += 1; m.call(PSYMS['cc_worker'], count=5000000)
+        s = slots(m)
+        expect(started == 1 and 'file:///tmp/coverpic.jpg' not in seen and seen.count('file://' + TMP) == int(made) and any(u in m.urls for u in seen),
+               f'the playing FLAC album: its own picture from the worker, once, never demo\'s ({started}, {seen})')
+        expect((0x0a0ac8 in [center(m, x) for x in s]) == made and m.call(PSYMS['cc_build_busy']) == 0 and not [p for p in m.present if p.startswith(TMP)], f'{"and it fades in" if made else "a small one: the 168 px file stays"}')
+
+    # when hook 59 already extracted the playing FLAC cover (play_cov), Pod uses /tmp/coverpic.jpg directly with no worker
+    m = with_covers(worker=True); m.clock = 100000
+    m.images['file:///tmp/coverpic.jpg'] = solid((10, 10, 220)); m.present.add('/tmp/coverpic.jpg'); m.files['/tmp/coverpic.jpg'] = 5000
+    m.setword(COVER_SRC, 2)
+    m.first()
+    for _ in range(4): tick(m)
+    flac = '/mnt/mmc/m/Album 3.flac'; m.present.add(flac); m.u.mem_write(COVER_PARSED, flac.encode() + b'\0')
+    b = PSYMS['play_cov']
+    m.setword(b, 2); m.setword(b + 4, 1); m.setword(b + 8, 1); m.u.mem_write(b + 12, flac.encode() + b'\0')
+    m.play([m.song('T', artist='Artist 3', album='Album 3', path=flac)], 0)
+    seen, started = [], 0
+    for _ in range(20):
+        c = tick(m); seen += [x[1] for x in c if x[0] == 'widget_load_image']
+        if ('pthread_create',) in c: started += 1
+    expect(started == 0 and 'file:///tmp/coverpic.jpg' in seen,
+           f'hook 59 FLAC cover (cc_play_ours): Pod uses /tmp/coverpic.jpg directly without worker ({started}, {seen})')
 
 
 def row_px(m, blits, row=0, x=10, y=10):
@@ -2369,9 +2599,9 @@ class PCIM(IM):
             self.dh.pop(a0, None); ret = 0
         elif name == '__xstat':
             path = self.read_cstr(a1)
-            if not (path in self.fs or path in self.dirs_): ret = 0xffffffff
+            if not (path in self.fs or path in self.dirs_ or path in self.files): ret = 0xffffffff
             else:
-                self.u.mem_write(a2, bytes(144)); self.setword(a2 + 0x40, self.mtime.get(path, 0)); self.setword(a2 + 0x30, len(self.fs.get(path, b''))); ret = 0
+                self.u.mem_write(a2, bytes(144)); self.setword(a2 + 0x40, self.mtime.get(path, 0)); self.setword(a2 + 0x30, self.files.get(path, len(self.fs.get(path, b'')))); ret = 0
         elif name == 'memmove':
             self.u.mem_write(a0, bytes(self.u.mem_read(a1, a2))); ret = a0
         elif name == 'fopen' and self.read_cstr(a0) in self.fs and 'w' not in self.read_cstr(a1):
@@ -2748,7 +2978,10 @@ def np_lyrics_tests(ctx):
     lrc = ('\ufeff[ar:Someone]\r\n[ti:Alpha]\r\n[00:01.00]First line\r\n[00:02.50][00:40.00] Second line\r\n[00:03.00]\r\n\r\n[00:04.00]Third line\r\n'
            '[00:05.00]' + ' '.join(['<00:%02d.50>word%02d' % (i, i) for i in range(16)]) + '\r\n').encode()   # (the last with word tags)
     m = now(lrc)
-    texts = m.paint()[0]
+    texts, _, ly_blits = m.paint()
+    ly_art_b = [b for b in ly_blits if b[2][:2] == (O['IP_LY_ART_X'], O['IP_LY_ART_Y'])]
+    expect(len(ly_art_b) == 1 and ly_art_b[0][1] == (0, 0, O['IP_LY_ART'], O['IP_LY_ART']) and ly_art_b[0][2][2:] == (O['IP_LY_ART'], O['IP_LY_ART']),
+           f'lyrics cover is blitted 1:1 from its pre-downscaled {O["IP_LY_ART"]} px bitmap ({ly_art_b})')
     rows = [(t, r) for t, r in texts if r[0] == LX]
     names = [t for t, _ in texts]
     expect([t for t, _ in rows][:3] == ['First line', 'Second line', 'Third line'], f'the lines without their time tags, the tag lines dropped ({names})')
@@ -2789,4 +3022,4 @@ def np_lyrics_tests(ctx):
     expect('1:40' in names, f'a .lrc with no text: the centre goes from the shuffle slider back to the progress bar ({names})')
 
 
-SECTIONS = [angle_tests, asset_tests, menu_tests, open_tests, paint_tests, wheel_tests, feel_tests, tap_tests, nav_tests, stale_tests, playing_indicator_tests, music_menu_tests, genre_composer_tests, root_shortcut_tests, now_row_tests, menu_padding_tests, rich_rows_tests, row_art_tests, playlist_rows_tests, now_material_tests, classic_material_tests, split_menu_tests, pane_tests, server_cover_tests, shuffle_tests, settings_tests, i18n_tests, appearance_tests, transition_tests, fresh_art_tests, pane_sharp_tests, reference_nav_tests, shadow_slide_tests, now_steady_tests, np_pending_tests, scan_tests, np_wheel_tests, np_lyrics_tests, podcasts_tests, podcasts_pane_tests, unknown_album_tests]
+SECTIONS = [angle_tests, asset_tests, menu_tests, open_tests, paint_tests, wheel_tests, feel_tests, letter_tests, tap_tests, nav_tests, stale_tests, playing_indicator_tests, music_menu_tests, genre_composer_tests, root_shortcut_tests, now_row_tests, menu_padding_tests, rich_rows_tests, row_art_tests, playlist_rows_tests, now_material_tests, classic_material_tests, split_menu_tests, pane_tests, server_cover_tests, shuffle_tests, settings_tests, i18n_tests, appearance_tests, transition_tests, fresh_art_tests, pane_sharp_tests, reference_nav_tests, shadow_slide_tests, now_steady_tests, np_pending_tests, scan_tests, np_wheel_tests, np_lyrics_tests, podcasts_tests, podcasts_pane_tests, unknown_album_tests]

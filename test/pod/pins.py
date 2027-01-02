@@ -149,14 +149,9 @@ def constants_and_asset_tests(ctx):
     expect([O[k] for k in names] == [310, 3, 12, 8, 90, 8, 6, 6, 20, 15, 10, 126, 8, 6, 2], f'the tiles: 3 columns of 90 px covers (x 12, 8 apart), 8 px corners, 6 px on top, name line 20 px 6 px under, rows 126 apart ({[O[k] for k in names]})')
     expect(O['PIN_COVER'] == (O['PIN_W'] - 2 * O['PIN_MARGIN'] - (O['PIN_COLS'] - 1) * O['PIN_GAP']) // O['PIN_COLS'] and O['PIN_PITCH'] == O['PIN_COVER'] + O['PIN_TGAP'] + O['PIN_TH'] + O['PIN_ROW_GAP']
            and O['PIN_MAX'] == O['PIN_COLS'] * O['PIN_ROWS'] and O['PIN_W'] == O['SH_W'], 'the cover is what the 310 px list leaves for three columns; the pitch is cover + 6 + 20 + 10; six pins fill two rows')
-    heights = [pod_ui.PIN_H(n) for n in (1, 2)]
-    expect(heights == [130, 256] and pod_ui.PIN_HMAX == 256 and O['PIN_BOTTOM'] == 8, f'a section is 6 + rows of tiles (the last without its 10 px of row gap) + 8 px of air: 130 and 256 ({heights})')
     expect((O['PIN_STR'], O['PIN_PATH'], O['PIN_FILE_MAX']) == (H.STR, H.PATH, H.FILE_MAX) and O['PIN_MAX'] == H.MAX, 'the file model and the payload agree on the cap and the sizes')
     expect(O['PIN_FIRST_MS'] > 0 and O['PIN_TICK_MS'] > 0 and O['PIN_CHECK_MS'] == O['RC_RESOLVE_MS'], 'a one-shot before the first decode, a tick per cover, the library check after the same 5 s as Recently Played\'s resolve')
     expect(O['PIN_MARGIN'] + O['PIN_COLS'] * O['PIN_COVER'] + (O['PIN_COLS'] - 1) * O['PIN_GAP'] + O['PIN_MARGIN'] == 310, 'the margins are equal on both sides')
-
-    others = [p.key for p in pod_ui._emit_pages(pod_pages.PAGES) if any(w.name in pod_ui.PIN_NAMES for w in awtk_ui.parse(open(os.path.join(raw, 'ui', p.key + '.bin'), 'rb').read()).walk())]
-    expect(not others, f'no emitted AWTK page carries the old pins section ({others})')
 
     expect(mod_icons.RM_PIN_ICONS == (('rm_ic_pplay', 'play'), ('rm_ic_pshuffle', 'shuffle'), ('rm_ic_unpin', 'pin-off'))
            , 'the sheet\'s glyphs are Lucide play, shuffle and pin-off')
@@ -395,9 +390,6 @@ def section_tests(ctx):
         got_n, got_names, _ = home_model(m)
         expect(got_n == n and got_names == [e[3] for e in ENTRIES[:n]] and [home_kind(m, i) for i in range(n)] == [e[0] for e in ENTRIES[:n]],
                f'{n} pins: pins_home reports {n} pins with names and kinds ({got_n}, {got_names})')
-    # tile x in Python layout model: 1 or 2 pins centred, 3 or more left-aligned
-    for n, xs in ((1, [110]), (2, [61, 159]), (3, [12, 110, 208]), (4, [12, 110, 208, 12]), (5, [12, 110, 208, 12, 110]), (6, [12, 110, 208, 12, 110, 208])):
-        expect([pod_ui.pin_x(i, n) for i in range(n)] == xs, f'{n} pins: tile x {xs}')
     # a pin of stock's first playlist (id 0) is a pin like any other
     m = PH(entries=[playlist(0, 'First', (11,))]); m.begin()
     expect(home_model(m)[:2] == (1, ['First']) and home_kind(m, 0) == 'p', 'a file whose playlist pin has id 0 shows its pin')
@@ -428,6 +420,91 @@ def section_tests(ctx):
     m.call(PSYMS['pn_on_foreground'], a0=m.root, a1=0, count=8000000)
     expect(first_names == ['Jazz', 'Homogenic'] and home_model(m)[1] == ['Evening', 'Homogenic'] and home_pic(m, 0) == pic0,
            f'a renamed playlist\'s pin shows its new name at the next to-foreground and keeps its tile ({first_names}, {home_model(m)[1]})')
+
+
+def refresh_tests(ctx):
+    """Cover files that the build makes while Home stays in front (pins_refresh): each kind of tile takes them without a to-foreground."""
+    expect = ctx.expect
+    red, green, blue, grey = (200, 40, 40), (40, 200, 90), (40, 90, 220), (90, 90, 90)
+    near = lambda p, rgb: all(abs((p >> (8 * k) & 255) - c) <= 3 for k, c in enumerate(rgb))
+    ka, kb = album_key('A1', 'One'), album_key('A2', 'Two')
+    spots = ((20, 20), (70, 20), (20, 70), (70, 70))
+    m = PH(entries=[album('One', 'A1'), playlist(3, 'Mix', (ka, kb)), folder('/mnt/mmc/Music/Jazz', (ka, kb)), folder('/mnt/mmc/Music/Solo', (kb,)), show('Show')])
+    m.images['p_folder'] = (16, 16, bytes((70, 60, 50, 255)) * 256)
+    m.begin(); tiles_decode(m)
+    at = lambda i, x=45, y=45: pic_px(m, home_pic(m, i), x, y)
+    quads = lambda i: [at(i, x, y) for x, y in spots]
+    def refresh():
+        m.calls = []
+        m.call(PSYMS['pins_refresh'], count=8000000)
+        return [t for t in m.timers if t[0] == PSYMS['pn_tick']]
+    expect(near(at(0), grey) and near(at(1), grey) and near(at(2), (70, 60, 50)) and near(at(3), (70, 60, 50)), 'no cover file yet: the placeholders')
+    m.timers = []
+    expect(not refresh(), 'no new file: no timer, nothing decoded')
+
+    m.cover('A1', 'One', red)
+    before = len(m.cover_looks)
+    expect(refresh() and near(at(2), (70, 60, 50)), 'a file is there: the tick is armed, the old tile shows until it runs')
+    tiles_decode(m)
+    expect(near(at(0), red), f'the album has its cover ({at(0):#x})')
+    for i, kind in ((1, 'playlist'), (2, 'folder')):
+        q = quads(i)
+        expect(near(q[0], red) and near(q[3], red) and not near(q[1], green) and at(i, 0, 0) >> 24 == 0, f'the {kind}\'s mosaic has the one cover ({[hex(v) for v in q]})')
+    expect(near(at(3), (70, 60, 50)) and len(m.cover_looks) == before, 'a folder whose album is not made waits; the show is not looked up')
+
+    m.timers = []; m.cover('A2', 'Two', green)
+    shown = quads(1)
+    expect(refresh() and quads(1) == shown, 'the second file: the half mosaic shows until the tick')
+    for _ in range(3):   # one tick a tile: a mosaic is never left between two looks
+        m.call(PSYMS['pn_tick'], a0=0, count=40000000)
+    for i in (1, 2):
+        q = quads(i)
+        expect(near(q[0], red) and near(q[1], green) and near(q[2], green) and near(q[3], red), f'tile {i}: the whole mosaic, in one tick ({[hex(v) for v in q]})')
+    expect(near(at(3), green), 'the folder of one album has its cover')
+    m.timers = []
+    expect(not refresh(), 'every tile is whole: nothing more')
+
+    # behind another page nothing is touched; the to-foreground takes the files, a mosaic's too
+    m = PH(entries=[playlist(3, 'Mix', (ka, kb))]); m.begin(); tiles_decode(m)
+    m.call(PSYMS['pins_home_over'], a0=1, count=4000000)
+    m.cover('A1', 'One', red); m.cover('A2', 'Two', blue); m.timers = []
+    expect(not refresh(), 'Home behind another page: no timer')
+    m.call(PSYMS['pins_home_over'], a0=0, count=8000000); tiles_decode(m)
+    q = quads(0)
+    expect(near(q[0], red) and near(q[1], blue), f'the to-foreground makes the mosaic again ({[hex(v) for v in q]})')
+
+    # folder mosaic whose new cover file fails to decode keeps p_folder instead of falling back to p_default
+    m = PH(entries=[folder('/mnt/mmc/Music/Jazz', (ka, kb))])
+    m.images['p_folder'] = (16, 16, bytes((70, 60, 50, 255)) * 256)
+    m.begin(); tiles_decode(m)
+    bad = art_file(ka); m.present.add(bad); m.files[bad] = 4096
+    m.timers = []
+    expect(refresh(), 'an unreadable cover file still triggers a retry')
+    tiles_decode(m)
+    expect(near(at(0), (70, 60, 50)), f'folder mosaic with no decodable quarter keeps p_folder ({at(0):#x})')
+
+    # mosaic mid-decode (qi > 0, art == 0): a cover file written for an earlier quarter is picked up instead of sticking half-grey
+    m = PH(entries=[playlist(3, 'Mix', (ka, kb))])
+    m.cover('A2', 'Two', green)
+    m.begin()
+    m.call(PSYMS['pn_first'], count=40000000)   # decodes quarter 0 (ka missing -> grey), leaves qi == 1, art == 0
+    m.cover('A1', 'One', red)
+    m.call(PSYMS['pins_refresh'], count=8000000)
+    n = 0
+    while m.call(PSYMS['pn_tick'], a0=0, count=40000000) == O['RET_REPEAT'] and n < 12: n += 1
+    q = quads(0)
+    expect(near(q[0], red) and near(q[1], green) and near(q[2], green) and near(q[3], red),
+           f'mosaic mid-decode picks up a cover written for quarter 0 ({[hex(v) for v in q]})')
+
+    # artist pin refreshes via pins_refresh while Home stays in front
+    A = sibling('artists')
+    m = PH(entries=[artist('Nina Simone')]); m.begin(); tiles_decode(m)
+    expect(at(0, 45, 8) == 0xff333333, 'artist pin without photo starts as circle placeholder')
+    A.seed_photos(m, ('Nina Simone',), color=green)
+    m.timers = []
+    expect(refresh(), 'artist photo arrived: tick armed')
+    tiles_decode(m)
+    expect(near(at(0), green) and at(0, 0, 0) >> 24 == 0, f'artist pin takes its photo via pins_refresh ({at(0):#x})')
 
 
 def sheet_tests(ctx):
@@ -1250,4 +1327,4 @@ def show_tests(ctx):
     expect(H.parse(m.fs[PINS]) == [s2, ENTRIES[0]], 'Unpin Show removes the line')
 
 
-SECTIONS = [constants_and_asset_tests, file_and_api_tests, section_tests, sheet_tests, reorder_tests, recent_sheet_tests, artist_tests, read_error_tests, artist_scope_tests, cue_and_album_tests, pin_write_tests, folder_tests, show_tests]   # tools/check.py runs each as its own task
+SECTIONS = [constants_and_asset_tests, file_and_api_tests, section_tests, refresh_tests, sheet_tests, reorder_tests, recent_sheet_tests, artist_tests, read_error_tests, artist_scope_tests, cue_and_album_tests, pin_write_tests, folder_tests, show_tests]   # tools/check.py runs each as its own task

@@ -26,7 +26,8 @@ embedded lyrics. `patch/lyrics.c` has the wrapping, spring, opacity and clock ma
 - With no lines the side shows "No lyrics". For music with Wi-Fi up and a track `onlineart_can()` accepts, it also
   shows the **Find Lyrics** link, which opens [Cover & Lyrics](onlineart.md) on its Lyrics tab.
 - Podcasts and audiobooks show [episode notes](lvgl-player.md#episode-notes-page) instead.
-- Subsonic: downloaded files have lyrics, streams show "No lyrics".
+- Subsonic: a stream shows the server's lyrics ([subsonic](subsonic.md)), else its cached file's tags; a download has a
+  file of its own.
 
 ## Word timing
 
@@ -89,8 +90,10 @@ Stock never reads lyrics from tags: the reader tries `<track>.lrc`, then `<track
   - ID3v2.2-2.4 at the file start (`USLT` / `ULT`); compressed and encrypted frames skipped. Latin-1-marked text
     may really be UTF-8 or GBK (`lt_enc0`).
   - FLAC Vorbis comment `LYRICS` or `UNSYNCEDLYRICS`; MP4 `moov.udta.meta.ilst.©lyr`.
-- The Pod lyrics view uses the same text ([iPod](ipod.md)); GBK bytes do not show there.
-- Not read: Ogg / Opus, DSF, APE, WMA, ID3 `SYLT`, ID3 at the end of a file, online and streamed tracks.
+- The Pod lyrics view uses the same text ([iPod](ipod.md)); GBK bytes do not show there. [Get Info](songinfo.md#lyrics)
+  reads it too and converts them.
+- Not read: Ogg / Opus, DSF, APE, WMA, ID3 `SYLT`, ID3 at the end of a file, online and streamed tracks
+  (TIDAL's come from [its server](tidal.md#playback)).
 
 ## Pins and safety
 

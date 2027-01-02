@@ -12,6 +12,7 @@
 #define CURLOPT_POSTFIELDS \
     10015 /* the body of a POST (not copied: it must live until the request is over); makes the request a POST */
 #define CURLOPT_POSTFIELDSIZE 60 /* its length, a long */
+#define CURLOPT_CUSTOMREQUEST 10036 /* custom HTTP method (e.g. "DELETE", "POST") */
 #define CURLOPT_ERRORBUFFER 10010
 #define CURLOPT_WRITEFUNCTION 20011
 #define CURLOPT_HEADERFUNCTION 20079
@@ -40,7 +41,7 @@
 #define CURLOPT_SSL_VERIFYPEER 64
 #define CURLOPT_SSL_VERIFYHOST 81
 #define CURLOPT_NOBODY 44 /* long 1: a header-only request (HEAD) */
-#define CURLOPT_HTTPGET 80 /* long 1: switch a reused handle back to GET */
+#define CURLOPT_HTTPGET 80 /* long 1: restore HTTP GET mode (clears POST / HEAD on a reused handle) */
 #define CURLPROTO_HTTP 1
 #define CURLPROTO_HTTPS 2
 #define CURLOPT_PROTOCOLS 181

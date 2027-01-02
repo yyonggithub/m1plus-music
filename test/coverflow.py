@@ -6,17 +6,15 @@ The same patch/coverflow.c and patch/covercache.c that go into the payload are c
 compositing, the texture sampling, the grid's box-filter tile reduction and the cache key are tested without
 a device.
 
-  uv run python -I test/coverflow.py [--captures DIR] [--preview PNG]
+  uv run python -I test/coverflow.py [--captures DIR]
 
---captures writes the raw CF_VIEW_W x CF_VIEW_H frames at rest and part-way through a turn;
---preview composes the 320x480 page around one of them (approximate: PIL, not AWTK).
+--captures writes the raw CF_VIEW_W x CF_VIEW_H frames at rest and part-way through a turn.
 """
 import argparse, collections, ctypes, os, struct, subprocess, sys, tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'tools'))
 import cdefs  # noqa: E402
-import pod_ui  # noqa: E402  (the page layout: COVER_Y, ALBUM_Y, ARTIST_Y)
 SRC = [os.path.join(ROOT, 'patch', f) for f in ('coverflow.c', 'covercache.c')]
 INC = os.path.join(ROOT, 'patch', 'offsets.inc')
 
@@ -41,6 +39,8 @@ def build(tmp):
     lib.coverflow_flip.restype = None
     lib.coverflow_flip.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint), ctypes.c_int, ctypes.c_int,
                                    ctypes.POINTER(ctypes.c_void_p)] + [ctypes.c_int] * 8 + [ctypes.c_void_p]   # face: NULL sketches the card
+    lib.coverflow_mip.restype = None
+    lib.coverflow_mip.argtypes = [ctypes.POINTER(ctypes.c_uint), ctypes.c_int]
     lib.portrait = ctypes.addressof(ctypes.c_int.in_dll(lib, 'cf_portrait'))   # the shelves' geometry (cfg_t)
     lib.land = ctypes.addressof(ctypes.c_int.in_dll(lib, 'cf_land'))
     lib.cc_fnv.restype = ctypes.c_uint
@@ -53,10 +53,13 @@ def build(tmp):
     lib.cc_stock_fit.argtypes = [ctypes.c_uint] * 3 + [ctypes.POINTER(ctypes.c_uint)] * 2
     lib.cc_stock_dims.restype = None
     lib.cc_stock_dims.argtypes = [ctypes.c_uint] * 3 + [ctypes.POINTER(ctypes.c_uint)] * 2
-    for f in (lib.cc_sample, lib.cc_box):
+    for f in (lib.cc_sample, lib.cc_box, lib.cc_smooth):
         f.restype = None
         f.argtypes = [ctypes.c_char_p, ctypes.c_uint, ctypes.c_uint, ctypes.c_uint,
                       ctypes.c_char_p, ctypes.c_uint, ctypes.POINTER(ctypes.c_uint)]
+    lib.cc_smooth_rect.restype = None
+    lib.cc_smooth_rect.argtypes = [ctypes.c_char_p, ctypes.c_uint, ctypes.c_uint, ctypes.c_uint,
+                                   ctypes.c_char_p, ctypes.c_uint, ctypes.c_uint, ctypes.POINTER(ctypes.c_uint)]
     return lib
 
 
@@ -85,7 +88,7 @@ def render(lib, frac, texs, cfg=None, pw=W, ph=H):
 
 class CFG(ctypes.Structure):
     """patch/coverflow.c cfg_t."""
-    _fields_ = [(n, ctypes.c_int) for n in ('w', 'h', 'cx', 'top', 'art', 'eye', 'x1', 'xs', 'z1', 'zs', 'reflect', 'rot', 'turn', 'tail', 'bg', 'fold', 'spread', 'deck', 'dir')]
+    _fields_ = [(n, ctypes.c_int) for n in ('w', 'h', 'cx', 'top', 'art', 'eye', 'x1', 'xs', 'z1', 'zs', 'reflect', 'rot', 'turn', 'tail', 'bg', 'fold', 'spread', 'deck', 'dir', 'tex', 'smooth')]
 
 
 def land_cfg(lib, rot=1):
@@ -119,49 +122,9 @@ def landscape(lib, frac, texs):
     return img.transpose(Image.ROTATE_90)
 
 
-def layout():
-    """(frame y, album y, album h, artist y, artist h) of the page this shelf is on."""
-    return pod_ui.cover_layout()
-
-
-def preview(frame, path, album='Kind of Blue', artist='Miles Davis', title='Cover Flow'):
-    """The whole 320x480 page around a rendered frame: status bar gap, navbar, captions, laid out
-    as tools/pod_ui.py builds ui/m1plus_cover.bin (the window starts under the 30 px status bar,
-    drawn here as black). Approximate."""
-    from PIL import Image, ImageDraw, ImageFont
-    page = Image.new('RGB', (320, 480), (0, 0, 0))
-    covers = Image.new('RGB', (W, H))
-    covers.putdata([(frame[i] & 255, frame[i] >> 8 & 255, frame[i] >> 16 & 255) for i in range(W * H)])
-    top = 480 - pod_ui.CLIENT_H      # the window under the status bar
-    fy, ay, _, ry, _ = layout()
-    page.paste(covers, (0, top + fy))
-    d = ImageDraw.Draw(page)
-
-    def font(size):
-        for p in ('/System/Library/Fonts/Helvetica.ttc', '/Library/Fonts/Arial.ttf'):
-            if os.path.exists(p):
-                try: return ImageFont.truetype(p, size)
-                except OSError: pass
-        return ImageFont.load_default()
-
-    def centred(text, y, size, colour):
-        f = font(size)
-        w = d.textbbox((0, 0), text, font=f)[2]
-        d.text(((320 - w) // 2, y), text, font=f, fill=colour)
-
-    d.rectangle([0, top, 319, top + 49], fill=(0, 0, 0))
-    d.line([(0, top + 49), (319, top + 49)], fill=(30, 30, 30))
-    d.polygon([(28, top + 25), (40, top + 17), (40, top + 33)], fill=(220, 220, 220))   # Back chevron
-    d.ellipse([272, top + 13, 296, top + 37], outline=(220, 220, 220))                  # Now Playing
-    centred(title, top + 14, 20, (255, 255, 255))
-    centred(album, top + ay + 5, 22, (255, 255, 255))
-    centred(artist, top + ry + 4, 18, (170, 170, 170))
-    page.save(path)
-
-
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--captures'); ap.add_argument('--preview')
+    ap.add_argument('--captures')
     a = ap.parse_args()
     ok = fail = 0
 
@@ -237,15 +200,12 @@ def main():
         expect(alone[(y0 + 5) * W + x0 + 5] == texs[REACH][5 * ART + 5], 'a one-album library draws')
 
         # 8b. Every shelf: the side covers still show either side of the centre cover, and nothing
-        #     is drawn below the reflections, where the captions lie (the page's layout).
+        #     is drawn below the reflections, where the captions lie.
         side = [x for x in range(0, CX - ART // 2) if any(rest[y * W + x] & 0xffffff for y in range(0, H, 2))]
         expect(len(side) >= 40, f'the left side covers show beside the centre cover ({len(side)} columns)')
-        fy, ay, _, ry, rh = layout()
         below = range(TOP + ART + REFLECT, H)
         expect(all(rest[y * W + x] & 0xffffff == 0 for y in below for x in range(0, W, 3)),
                'nothing is drawn under the reflections')
-        expect(fy + TOP + ART + REFLECT <= ay and ry + rh <= pod_ui.CLIENT_H,
-               f'the captions sit under the reflections, inside the 450 px window ({ay}, {ry + rh})')
 
         # 8c. Landscape: the same renderer into a window-sized bitmap turned a quarter (the logical x
         #     along the 450 px side, logical (x, y) at physical (CFL_H - 1 - y, x)).
@@ -508,14 +468,19 @@ def main():
             return rows_
 
         area_ok = True
-        for (ow_, oh_, tw_, th_) in ((24, 24, 24, 24), (24, 20, 8, 6), (37, 29, 23, 11), (10, 10, 30, 25), (168, 168, 144, 144), (101, 50, 50, 50),
-                                     (5, 5, 1, 1), (64, 48, 168, 3), (200, 3, 7, 3), (168, 168, 168, 168), (9, 9, 4, 8)):
+        for (ow_, oh_, tw_, th_) in ((1, 1, 1, 1), (2, 2, 1, 1), (16, 16, 8, 8), (24, 24, 24, 24), (24, 20, 8, 6), (37, 29, 23, 11),
+                                     (10, 10, 30, 25), (168, 168, 144, 144), (320, 320, 106, 106), (101, 50, 50, 50),
+                                     (5, 5, 1, 1), (64, 48, 168, 3), (200, 3, 7, 3), (168, 168, 168, 168), (9, 9, 4, 8), (4095, 1, 16, 1)):
             img_ = [[tuple(rnd.randrange(256) for _ in range(3)) for _ in range(ow_)] for _ in range(oh_)]
             if area_run(img_, ow_, oh_, tw_, th_) != area_model(img_, ow_, oh_, tw_, th_):
                 area_ok = False; print(f'  mismatch: ar {ow_}x{oh_} -> {tw_}x{th_}')
         expect(area_ok, 'ar_push is the exact area average (edge pixels by their covered fraction, one rounding) for 1:1, integral, fractional, anisotropic and enlarging ratios')
-        flat3 = [[(7, 130, 251)] * 33 for _ in range(33)]
-        expect(all(p == (7, 130, 251) for r in area_run(flat3, 33, 33, 20, 17) for p in r), 'a flat picture stays exactly flat, whatever the ratio')
+        flat_ok = all(
+            all(p == col for r in area_run([[col] * s for _ in range(s)], s, s, t, t) for p in r)
+            for col in ((0, 0, 0), (255, 255, 255), (7, 130, 251))
+            for s, t in ((1, 1), (2, 1), (3, 2), (33, 20), (168, 144))
+        )
+        expect(flat_ok, 'flat black, white and mid-tone pictures stay bit-exact across 1x1, power-of-2 and large non-power-of-2 ratios')
         top = [[(255, 255, 255)] * 24 for _ in range(12)] + [[(0, 0, 0)] * 24 for _ in range(12)]
         got = area_run(top, 24, 24, 24, 16)   # 24 -> 16 rows: target row 8 covers source rows 12 .. 13.5: all black, row 7 covers 10.5 .. 12: all white; no row leaks across the edge
         expect(got[7][0] == (255, 255, 255) and got[8][0] == (0, 0, 0), 'a hard edge on a pixel boundary does not bleed into the next target row (weights are exact)')
@@ -600,6 +565,112 @@ def main():
         sides_vis = (fl_b[mid_y * 320 + 12] & 0xffffff) != 0xffffff and (fl_b[mid_y * 320 + 308] & 0xffffff) != 0xffffff
         expect(has_blue and sides_vis, 'the flipped floating card shows the blue selection strip over visible side covers')
 
+        # 16. Pod Cover Flow smooth mode (tex=128, smooth=2 with 1/2 and 1/4 horizontal mipmaps):
+        #     1:1 centre cover, and mipmapped bilinear side covers eliminate high-frequency checkerboard aliasing.
+        ip_sz = C['IPCF_ART']
+        ip_stride = ip_sz * ip_sz * 7 // 4
+        chk = (ctypes.c_uint * ip_stride)()
+        grad = (ctypes.c_uint * ip_stride)()
+        for y in range(ip_sz):
+            for x in range(ip_sz):
+                chk[y * ip_sz + x] = 0xffffffff if (x + y) % 2 else 0xff000000
+                grad[y * ip_sz + x] = 0xff000000 | (x * 2) | ((y * 2) << 8) | (128 << 16)
+        lib.coverflow_mip(chk, ip_sz)
+        lib.coverflow_mip(grad, ip_sz)
+        sm_cfg = CFG(320, C['IPCF_FRAME_H'], 160, C['IPCF_TOP'], ip_sz, C['IPCF_EYE'], C['IPCF_X1'],
+                     C['IPCF_XS'], C['IPCF_Z1'], C['IPCF_ZS'], C['IPCF_REFLECT'], 0, C['IPCF_TURN'],
+                     C['IPCF_TAIL'], C['IPCF_BG'], 0, C['IPCF_SPREAD'], C['IPCF_DECK_Z'], 0, ip_sz, 2)
+        nn_cfg = CFG(320, C['IPCF_FRAME_H'], 160, C['IPCF_TOP'], ip_sz, C['IPCF_EYE'], C['IPCF_X1'],
+                     C['IPCF_XS'], C['IPCF_Z1'], C['IPCF_ZS'], C['IPCF_REFLECT'], 0, C['IPCF_TURN'],
+                     C['IPCF_TAIL'], C['IPCF_BG'], 0, C['IPCF_SPREAD'], C['IPCF_DECK_Z'], 0, ip_sz, 0)
+        sm_rest = render(lib, 0, [chk] * REACH + [grad] + [chk] * REACH, sm_cfg, 320, C['IPCF_FRAME_H'])
+        nn_rest = render(lib, 0, [chk] * REACH + [grad] + [chk] * REACH, nn_cfg, 320, C['IPCF_FRAME_H'])
+        cx0, cy0 = 160 - ip_sz // 2, C['IPCF_TOP']
+        expect(all(sm_rest[(cy0 + y) * 320 + cx0 + x] == grad[y * ip_sz + x] for y in range(ip_sz) for x in range(0, ip_sz, 7)),
+               'Pod Cover Flow smooth mode keeps the 128 x 128 centre cover pixel-exact at rest')
+        side_cols = range(cx0 + ip_sz + 8, cx0 + ip_sz + 32)
+        sm_side = [sm_rest[mid_y * 320 + x] & 255 for x in side_cols]
+        nn_side = [nn_rest[mid_y * 320 + x] & 255 for x in side_cols]
+        expect(max(sm_side) - min(sm_side) < 25 and max(nn_side) - min(nn_side) > 150,
+               f'75-degree side cover mipmap + bilinear suppresses checkerboard aliasing (smooth spread {max(sm_side) - min(sm_side)}, nearest spread {max(nn_side) - min(nn_side)})')
+
+        # 17. cc_smooth: exact area average when shrinking / 1:1, Catmull-Rom bicubic when enlarging (168 -> 264)
+        #     without box-filter stair-step plateaus.
+        up_src = bytearray()
+        for y in range(168):
+            for x in range(168):
+                v = x * 255 // 167
+                up_src += bytes((v, 255 - v, 128, 255))
+        up_box = (ctypes.c_uint * (264 * 264))()
+        up_sm = (ctypes.c_uint * (264 * 264))()
+        lib.cc_box(bytes(up_src), 168, 168, 168 * 4, rgba, 264, up_box)
+        lib.cc_smooth(bytes(up_src), 168, 168, 168 * 4, rgba, 264, up_sm)
+        box_row = [up_box[132 * 264 + x] & 255 for x in range(10, 254)]
+        sm_row = [up_sm[132 * 264 + x] & 255 for x in range(10, 254)]
+        box_jumps = [abs(b - a) for a, b in zip(box_row, box_row[1:])]
+        sm_jumps = [abs(b - a) for a, b in zip(sm_row, sm_row[1:])]
+        expect(max(sm_jumps) <= 2 and sm_row == sorted(sm_row) and box_jumps.count(0) > sm_jumps.count(0),
+               f'cc_smooth upscales 168 -> 264 smoothly with fewer flat plateaus than box ({sm_jumps.count(0)} vs {box_jumps.count(0)}, max step {max(sm_jumps)})')
+        sm_flat = (ctypes.c_uint * (264 * 264))()
+        lib.cc_smooth(flat_img, ART, ART, ART * 4, rgba, 264, sm_flat)
+        expect(all(sm_flat[i] == (0xff000000 | 10 | 200 << 8 | 90 << 16) for i in range(0, 264 * 264, 17)),
+               'cc_smooth preserves flat colours exactly when upscaling')
+        ref_down = (ctypes.c_uint * (tile * tile))()
+        sm_down = (ctypes.c_uint * (tile * tile))()
+        lib.cc_box(bytes(src), src_w, src_h, src_w * 4, rgba, tile, ref_down)
+        lib.cc_smooth(bytes(src), src_w, src_h, src_w * 4, rgba, tile, sm_down)
+        expect(list(sm_down) == list(ref_down), 'cc_smooth matches cc_box when downscaling')
+
+        # 18. Full-screen Cover Flow smooth=2 (168 px portrait & landscape with 1/2 and 1/4 horizontal mipmaps):
+        #     suppresses high-frequency checkerboard aliasing on tilted side covers while keeping the 168 x 168
+        #     centre cover pixel-exact at rest.
+        cf_stride = ART * ART * 7 // 4
+        cf_chk = (ctypes.c_uint * cf_stride)()
+        cf_grad = (ctypes.c_uint * cf_stride)()
+        for y in range(ART):
+            for x in range(ART):
+                cf_chk[y * ART + x] = 0xffffffff if (x + y) % 2 else 0xff000000
+                cf_grad[y * ART + x] = 0xff000000 | (x * 255 // (ART - 1)) | ((y * 255 // (ART - 1)) << 8) | (96 << 16)
+        lib.coverflow_mip(cf_chk, ART)
+        lib.coverflow_mip(cf_grad, ART)
+        p_sm = with_bg(lib.portrait, 0); p_sm.smooth = 2
+        p_nn = with_bg(lib.portrait, 0); p_nn.smooth = 0
+        fp_sm = render(lib, 0, [cf_chk] * REACH + [cf_grad] + [cf_chk] * REACH, p_sm)
+        fp_nn = render(lib, 0, [cf_chk] * REACH + [cf_grad] + [cf_chk] * REACH, p_nn)
+        cx_p = CX - ART // 2
+        expect(all(fp_sm[(TOP + y) * W + cx_p + x] == cf_grad[y * ART + x] for y in range(0, ART, 5) for x in range(0, ART, 5)),
+               'full-screen portrait smooth=2 keeps 168 x 168 centre cover pixel-exact at rest')
+        p_mid = (TOP + ART // 2) * W
+        p_sm_s = [fp_sm[p_mid + x] & 255 for x in range(cx_p + ART + 10, cx_p + ART + 30)]
+        p_nn_s = [fp_nn[p_mid + x] & 255 for x in range(cx_p + ART + 10, cx_p + ART + 30)]
+        expect(max(p_sm_s) - min(p_sm_s) < 25 and max(p_nn_s) - min(p_nn_s) > 150,
+               f'full-screen portrait smooth=2 suppresses side-cover checkerboard aliasing (smooth {max(p_sm_s) - min(p_sm_s)}, nearest {max(p_nn_s) - min(p_nn_s)})')
+        l_sm = land_cfg(lib, rot=0); l_sm.smooth = 2
+        l_nn = land_cfg(lib, rot=0); l_nn.smooth = 0
+        fl_sm = render(lib, 0, [cf_chk] * REACH + [cf_grad] + [cf_chk] * REACH, l_sm, LW, LH)
+        fl_nn = render(lib, 0, [cf_chk] * REACH + [cf_grad] + [cf_chk] * REACH, l_nn, LW, LH)
+        l_mid = (C['CFL_TOP'] + ART // 2) * LW
+        l_sm_s = [fl_sm[l_mid + x] & 255 for x in range(LCX + ART // 2 + 12, LCX + ART // 2 + 44)]
+        l_nn_s = [fl_nn[l_mid + x] & 255 for x in range(LCX + ART // 2 + 12, LCX + ART // 2 + 44)]
+        expect(max(l_sm_s) - min(l_sm_s) < 25 and max(l_nn_s) - min(l_nn_s) > 150,
+               f'full-screen landscape smooth=2 suppresses side-cover checkerboard aliasing (smooth {max(l_sm_s) - min(l_sm_s)}, nearest {max(l_nn_s) - min(l_nn_s)})')
+
+        # 19. cc_smooth_rect: non-square Catmull-Rom bicubic upscale (300 x 200 -> 320 x 213) preserves flat colours
+        #     and upscales ramps monotonically without large step jumps.
+        rect_flat = bytes((40, 120, 210, 255)) * (300 * 200)
+        rect_out = (ctypes.c_uint * (320 * 213))()
+        lib.cc_smooth_rect(rect_flat, 300, 200, 300 * 4, rgba, 320, 213, rect_out)
+        expect(all(rect_out[i] == (0xff000000 | 40 | 120 << 8 | 210 << 16) for i in range(0, 320 * 213, 19)),
+               'cc_smooth_rect preserves flat colours across non-square upscaling')
+        rect_ramp = bytearray()
+        for y in range(200):
+            for x in range(300):
+                rect_ramp += bytes((x * 255 // 299, y * 255 // 199, 64, 255))
+        lib.cc_smooth_rect(bytes(rect_ramp), 300, 200, 300 * 4, rgba, 320, 213, rect_out)
+        r_row = [rect_out[106 * 320 + x] & 255 for x in range(10, 310)]
+        expect(r_row == sorted(r_row) and max(b - a for a, b in zip(r_row, r_row[1:])) <= 2,
+               'cc_smooth_rect upscales non-square gradients smoothly')
+
         if a.captures:
             os.makedirs(a.captures, exist_ok=True)
             for name, frac in (('rest', 0), ('quarter', ONE // 4), ('half', ONE // 2),
@@ -607,9 +678,6 @@ def main():
                 save(render(lib, frac, texs), os.path.join(a.captures, f'coverflow-{name}.png'))
             landscape(lib, ONE // 5, texs).save(os.path.join(a.captures, 'coverflow-landscape.png'))
             print(f'captures in {a.captures}')
-        if a.preview:
-            preview(render(lib, ONE // 6, texs), a.preview)
-            print(f'preview {a.preview}')
 
     print(f'{ok} passed, {fail} failed')
     sys.exit(1 if fail else 0)

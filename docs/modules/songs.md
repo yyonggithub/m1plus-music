@@ -12,13 +12,17 @@ disabled. When LVGL cannot open a local list, Shanling's stock page opens; a ser
 
 ## What the user sees
 
-- **Navbar**: Back, Now Playing, and "..." on the library, Recently Added and a playlist; other lists have a
+- **Navbar**: Back, Now Playing, and "..." on the library, a playlist and the lists with [two views](#albums-and-songs); other lists have a
   **Select** button instead. An artist's or composer's songs also have a Cover Flow button. A server's list has a
   Search button where it can search.
-- **Search**: the field at the top of a list that can search (not a playlist's, genre's or artist's songs), and
-  on Songs also a card row. It opens [search](search.md), or stock `search_page` if that fails.
+- **Search**: pulling down from the top of a non-empty playlist (or of TIDAL's and Subsonic's Songs/Tracks and downloaded songs) opens in-list search with the embedded
+  keyboard (`search_filter_*`, [search](search.md)), filtering live by title, artist, album and Pinyin initials.
+  Other lists that can search (not a genre's or artist's songs), and Songs' "..." card, open [search](search.md)
+  (or stock `search_page` if that fails).
 - **Content**: large title (a playlist has [its header](#a-playlists-header)), Play and Shuffle pills, songs,
-  song count (no duration: the song table has none). A favourite has a star ([favset](favset.md)), except in
+  and a footer: song count, plus total duration on playlists once every track's length is known
+  ([album length](album-page.md#album-length) for local playlists, `src->seconds` for a server's; hidden while
+  measuring or when a track is missing or unreadable). A favourite has a star ([favset](favset.md)), except in
   Favorites.
 - A row's "..." and a long press open the [row menu](rowmenu.md). Rows of local lists also swipe. A tap or a
   pill opens Now Playing over the list.
@@ -32,17 +36,52 @@ disabled. When LVGL cannot open a local list, Shanling's stock page opens; a ser
 | List | Rows |
 |---|---|
 | Songs (library) | Search, Select, Title, File Name, Format, Recently Added |
-| Recently Added | Select, Albums, Songs ([recent-albums](recent-albums.md)) |
-| a stock playlist | Edit, Clean Up \| Pin / Unpin Playlist, Add to Playlist \| Play Next, Play After ([playlists](playlists.md); the last three only when non-empty) |
+| a genre, Hi-Res: songs view | Albums, Songs \| Title, Artist, Album \| Select |
+| a genre, Hi-Res: albums view | Albums, Songs \| Grid, List \| Title, Artist, Recently Added, Year |
+| Recently Added | the same without the order rows |
+| a stock playlist | Edit, Clean Up \| Sort \| Pin / Unpin Playlist, Add to Playlist \| Play Next, Play After ([playlists](playlists.md); Sort and the last three only when non-empty) |
 
-**Sort** (library only) sets `sort_flag` 0..3 as the stock sort dialog does. A tap on the ticked row reverses
+**Sort** (library) sets `sort_flag` 0..3 as the stock sort dialog does. A tap on the ticked row reverses
 it: Recently Added flips `sort_flag` 3 and 4; the others flip A-Z / Z-A, saved first in `songs-sort-rev`
 (`a` Z-A, else A-Z; ignored while `sort_flag` is 3 or 4; a failed save changes nothing). `sort_flag` stays 0..4,
 so stock and `config.ini` stay consistent.
 
 **Z-A is the stock list reversed in place** (`songs_reverse`), so rows, Select, Delete, Add and the row menu use
 the order shown. The play queue comes from `loadSongList` in stock order, so `so_play_dir` reverses it the same
-way. After a restart the memory-playback record resumes in stock order.
+way. With [Use Sort Tags](sorttags.md) on, Title order sorts the stock list in place (`songs_sort`, using our name order
+from [artists](artists.md), ignoring a leading "The"), plays as shown (`songs_list_t.own`), and takes its section
+letters from `songs_title_rank`. After a restart the memory-playback record resumes in stock order.
+
+### Albums and Songs
+
+A genre, Hi-Res and Recently Added (`lsg_view_file`) show their songs or their albums. The rows under the view in
+the card belong to that view alone. Recently Added's own rules: [recent-albums](recent-albums.md). TIDAL's and
+Subsonic's Downloads have both views too: their albums are the source's, not the library's, and their songs have two
+orders more, Release Date and Recently Added (their default). Their orders are behind the card's **Sort**: the card has
+no room for them.
+
+- **Songs view** (default): `songs_sort` orders a genre and Hi-Res in place in the stock list, so Select, Delete
+  and Add to Playlist use the order shown.
+  - Title is the name order of the lists ([artists](artists.md) "Order and the album Artist rule"). Artist is
+    artist, then album, so an album by several artists is split. Album keeps it whole. Within an album both follow
+    disc and track, and Z-A turns only the artists or the albums round. A song without the name comes last.
+  - The sorted list is the play queue itself (`songs_list_t.own`, `so_play_own`; class All Songs).
+  - Without memory the stock order shows: a genre's songs unsorted, Hi-Res by title.
+- **Albums view**: the albums that hold at least one song of the list, with no pills and no count. They are rows
+  of the library's album list (`as_album_rows`), so an album's page has all its songs. A song with no album is in
+  the songs view only.
+  - Layout, orders, headings and rail are the [Albums](albums.md#views-and-state) page's. The order shown is also a
+    genre's and Hi-Res's Continue Playing order ([nextalbum](nextalbum.md)).
+  - In front again it is read again when the database was written (`playlists_sig`): a song can leave the list
+    while its album stays in the library. A failed read of the library keeps the old albums. An empty view is read
+    again each time, as it may have been short of memory.
+  - Only the view shown is in memory.
+- **Remembered** in `genre-view` (one for every genre), `hi-res-view`, `recently-added-view`,
+  `tidal-downloads-view` and `subsonic-downloads-view` (`lsg_view_read`)
+  as five characters: `0` Songs or `1` Albums; `g` grid or `l` list; the columns `2`..`4`; the albums' order as in
+  `albums-sort`; the songs' order `0` Title, `1` Artist, `2` Album, in Downloads also `3` Release
+  Date and `4` Recently Added, reversed from `a`. A missing or unknown
+  character is its default. A failed save changes no order.
 
 ### Select
 
@@ -87,10 +126,15 @@ Stock shows every song list in `allmusic_page`, with the class as context. Ours 
 - **The browsing record** (`CLASSINFO`, 0x390 bytes) is put back (`songs_classinfo`) before every query and
   `loadSongList`, because another page's query may have changed it.
 - **Order** is the query's own (Recently Played newest first, Most Played by plays, a playlist in insertion
-  order), with no sections or rail.
+  order by default), except a genre's and Hi-Res's ([Albums and Songs](#albums-and-songs)). A playlist's **Sort**
+  sub-card offers Playlist Order (tap again to reverse), Title, Artist, Album and Release Date (`songs_sort`,
+  `songs_sort_playlist`, `SONGS_BY_YEAR`; local playlists read real disc numbers from `songtable` since
+  `playlist.cd_num` holds the playlist id; in-memory view order, played as shown, without altering the header
+  mosaic; Edit temporarily restores Playlist Order for drag-to-reorder). No sections or rail.
 - **Most Played**: the grey line is `N plays · Artist` (N = `REC_TRACK` + 1), count first so a long artist is
   what is cut.
-- **Read again when back in front**: Recently Played, Most Played and Favorites always; others only after Search
+- **Read again when back in front**: Recently Played, Most Played, Favorites and playlists check `lib_db_sig`
+  (plus `fs_epoch` for Favorites) and skip re-querying and re-sorting when unchanged; others only after Search
   or the picker, a rename, a sort change, or when another query replaced the stock list.
 - **Empty**: "No songs"; the library says "Update Library first".
 
@@ -181,8 +225,10 @@ Stock's multi-select **Add to Playlist** and **Delete** run on a selection made 
 
 `songs_open_src` / `songs_open_src_in` (`patch/libsrc.h`) open this page on a server's songs, favorites,
 downloads, or a playlist's or artist's tracks ([server lists](lvgl-lists.md#a-servers-lists)). The class is
-`0xf001` with the source set, so the sort card, `*pdeq_showlist`, delete and add do not apply, and there is no
-Select. A source playlist's "..." card has **Download Playlist** once loaded. Sections and the rail show only
-when `src->complete` is NULL or 1; a growing paged list has no song count either. Downloaded's rows still to
-download form a "Downloading" section with a Clear button ([subsonic](subsonic.md) "Downloads"). A source artist's
-All Songs has the album as the grey line.
+`0xf001` with the source set, so the stock sort card, `*pdeq_showlist`, delete and add do not apply, and there is no
+Select. Both TIDAL's Tracks and Subsonic's Songs offer **Search** and persisted order (**Recently Added**, **Title**,
+**Artist**, **Album**; `tidal-tracks-sort` / `subsonic-songs-sort`) in their "..." card and pull-down filtering.
+A source playlist's "..." card has **Download** once loaded. Sections and the rail show only
+when `src->complete` is NULL or 1 (and in Title order for Songs/Tracks); a growing paged list has no song count either. Subsonic Downloads' rows still to
+download form a "Downloading" section with a Clear button ([subsonic-downloads](subsonic-downloads.md)). A source artist's
+All Songs has the album as the grey line. Server `LVL_TITLE` lists open with the title folded into the navbar.

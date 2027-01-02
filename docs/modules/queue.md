@@ -46,7 +46,7 @@ Any other local music queue has History in that block instead (`qp_hshow_row`: n
 or server tracks): songs played before, newest next to the header, from the [play log](qhist.md), without the
 playing song.
 
-- **Sheet:** Play Next, Play After, Favorite, Add to Playlist, Look up Album, Look up Artist. No Remove. It owns a
+- **Sheet:** the song's rows of [a list](rowmenu.md) (`lvk_sheet`). No Remove. It owns a
   copy of the entry, so a History reload cannot retarget it.
 - **Clear** (History's own) empties the log with a 4 s Undo that restores the snapshot plus newer plays in one
   atomic write.
@@ -65,8 +65,10 @@ One cover is decoded per tick, for rows in view only, into an `LVK_TILES` LRU; a
   replaces the list under Now Playing.
 - The map hashes album names (NOCASE as SQLite), drops a hash shared by two keys (placeholder, never a wrong
   cover) and keeps at most `CC_CMAP_MAX`. A failure is not retried.
-- In folder playback a record without an album tag asks the library by path (`fo_album_of`), from the loader, never
-  in paint.
+- A record without tags (folder playback, Browse Files, or a queued folder's tracks) asks the library by path
+  (`fo_album_of`), from the loader, never in paint.
+- When the cache has no file for the playing local track, the header falls back to stock's parsed `/tmp` cover for
+  that path (`lvk_playing_art`), waiting while stock parses.
 - Server rows use the source's cover ([subsonic](subsonic.md)), episodes the show's, audiobook parts the book's
   ([audiobooks](audiobooks.md)). The page never starts the cover worker.
 
@@ -136,8 +138,9 @@ Check the returned status, not the queue. `rowmenu_upnext_toast` owns the texts:
 
 - On editable rows (`qp_can_edit`): hold the handle (`HANDLE_MS`) to drag and reorder, with auto-scroll; a fast
   flick on the handle scrolls instead. Swipe left removes (with Undo), swipe right is Play Next.
-- Long press: Play Next, Play After, Favorite, Add to Playlist, Look up Album, Look up Artist (local music), Remove
-  from Queue. A DLNA refusal toasts.
+- Long press: Go to Album, Go to Artist, Add to Playlist, Favorite | Play Next, Play After | Remove from Queue. A
+  server's song leads to the server's pages, playlists and star; spoken audio and streams have the last three only. A
+  DLNA refusal toasts.
 - **Row identity:** drag, swipe and sheet remember the row's `REC_PATH` pointer and the play position
   (`lvk_held`), so a stale gesture never edits another track.
 
@@ -146,6 +149,5 @@ Check the returned status, not the queue. `rowmenu_upnext_toast` owns the texts:
 - Earlier tracks have no edit actions; History rows have only the sheet.
 - History holds local songs only; a song played from it moves to the front once it has played 3 s.
 - A huge folder makes a very tall list (untested beyond 3,000 rows).
-- The playing track's `/tmp` cover is not used when the cache has no file.
 
 Stock pins: `SONGS_PINS` and `SHUFFLE_PINS` in `tools/pod.py`.

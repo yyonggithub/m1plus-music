@@ -9,6 +9,8 @@
 #include "sbapi.h"
 #include "libsrc.h"
 #include "sbsrc.h"
+#include "tdapi.h"
+#include "tdsrc.h"
 #include "albums.h"
 #include "coverflow.h"
 #include "entries.h"
@@ -45,11 +47,11 @@ static void pm_flag_hold(void *below, unsigned char prev) {
         *(unsigned char *)SONGER_FLAG = prev;
 }
 
-static int pm_src_open(void *d, int artist, void *below) {
+static int pm_src_open(const lib_src_t *src, void *d, int artist, void *below) {
     unsigned char prev = *(unsigned char *)SONGER_FLAG;
     int r;
     *(unsigned char *)SONGER_FLAG = pm_flag_set(prev);
-    r = artist ? albums_open_src(&lib_nd, deque_at(d, 0)) : album_open_src(&lib_nd, 0, deque_at(d, 0));
+    r = artist ? albums_open_src(src, deque_at(d, 0)) : album_open_src(src, 0, deque_at(d, 0));
     if (r != 0)
         *(unsigned char *)SONGER_FLAG = prev;
     else
@@ -57,15 +59,16 @@ static int pm_src_open(void *d, int artist, void *below) {
     return r;
 }
 
-static int pm_lookup_src(void *dlg, int artist) {
-    void *d = artist ? sbs_playing_artist() : sbs_playing_album();
+static int pm_lookup_src(void *dlg, void *track, int artist, const lib_src_t *src) {
+    void *d = src == &lib_td ? (artist ? tds_track_artist(track) : tds_track_album(track))
+                             : (artist ? sbs_queue_artist(track) : sbs_queue_album(track));
     if (!d) {
         pod_toast(TR("Not found"));
         return RET_STOP;
     }
     if (dlg) window_close(dlg);
     pm_close_albums();
-    pm_src_open(d, artist, window_manager_get_top_window(window_manager()));
+    pm_src_open(src, d, artist, window_manager_get_top_window(window_manager()));
     deque_destroy(d);
     return RET_STOP;
 }
@@ -93,7 +96,10 @@ static int pm_go_album(void *ctx) {
     int row;
     if (!track) return RET_OK;
     if (ne_rec_ours(track)) return pm_ne_open(track, 0);
-    if (sbs_playing_ours()) return pm_lookup_src(ctx, 0);
+    {
+        const lib_src_t *src = ls_rec_source(track);
+        if (src) return pm_lookup_src(ctx, track, 0, src);
+    }
     name = cc_str(track, REC_ALBUM);
     row = cc_find_album(name);
     if (row < 0) return RET_OK;
@@ -123,7 +129,10 @@ static int pm_go_artist(void *ctx) {
     int ret;
     if (!track) return RET_OK;
     if (ne_rec_ours(track)) return pm_ne_open(track, 1);
-    if (sbs_playing_ours()) return pm_lookup_src(ctx, 1);
+    {
+        const lib_src_t *src = ls_rec_source(track);
+        if (src) return pm_lookup_src(ctx, track, 1, src);
+    }
     name = cc_str(track, REC_ARTIST);
     if (!*name) return RET_OK;
     one = artists_find(name);
@@ -161,20 +170,22 @@ int pm_goto_names(const char *album, const char *artist_name, int go_artist) {
     }
 }
 
+/* Look up Album/Artist for any record: NetEase lookup, Subsonic/TIDAL source pages, else the local library. */
+int pm_goto_rec(void *rec, int artist) {
+    const lib_src_t *src;
+    if (!rec) return 0;
+    pm_no_np = !navigator_window_is_exist("playing_page");
+    if (ne_rec_ours(rec)) return pm_ne_open(rec, artist) == RET_STOP;
+    src = ls_rec_source(rec);
+    if (!src) return pm_goto_names(cc_str(rec, REC_ALBUM), cc_str(rec, REC_ARTIST), artist);
+    pm_lookup_src((void *)0, rec, artist, src);
+    return 1;
+}
+
 /* Go to Artist (1) / Go to Album (0) for the playing track (LVGL Now Playing & Control Center). */
 int pm_goto(int artist) {
     pm_no_np = !navigator_window_is_exist("playing_page");
     return (artist ? pm_go_artist((void *)0) : pm_go_album((void *)0)) == RET_STOP;
-}
-
-/* Look up Album/Artist for any record (Queue rows): NetEase lookup, Subsonic source pages, else the local library. */
-int pm_goto_rec(void *rec, int artist) {
-    if (!rec) return 0;
-    pm_no_np = !navigator_window_is_exist("playing_page");
-    if (ne_rec_ours(rec)) return pm_ne_open(rec, artist) == RET_STOP;
-    if (sbs_playing_ours() || sba_rec_track(*(int *)((char *)rec + REC_ID))[0])
-        return pm_lookup_src((void *)0, artist) == RET_STOP;
-    return pm_goto_names(cc_str(rec, REC_ALBUM), cc_str(rec, REC_ARTIST), artist);
 }
 
 /* The hook (tools/pod.py PLAYMORE_INIT): AirPlay/DLNA and fallback use stock More dialog untouched. */

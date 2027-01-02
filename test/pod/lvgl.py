@@ -137,7 +137,7 @@ def page_tests(ctx):
     expect(m.open() == 0 and ('window_open', 'm1plus_lvgl') in m.calls and ('timer_add', PSYMS['lvh_tick'], 8) in m.calls, 'opening the page starts its one timer')
     m.settle()
     m.screen(False); m.point('move', 10, 10); m.point('down', 150, 200); m.point('move', 150, 100); m.tick()
-    expect(not m.areas and m.timers[-1][1] == 1000, 'screen off: nothing is drawn, the timer is slow')
+    expect(not m.areas and m.timers[-1][1] == 4000, 'screen off: nothing is drawn, the timer is slow')
     m.screen(True); m.top_main = 0x20001000; m.tick()
     expect(not m.areas, 'nor with another window on top')
     m.top_main = WIN; m.tick()
@@ -185,7 +185,7 @@ class LVA(LVM):
     def menu(self, row):
         """The "..." card's row, from the top: Search, Grid, List, Title, Artist, Recently Added, Year."""
         self.tap_at(237, 25); self.settle()
-        calls = self.tap_at(200, 56 + 44 * row + 22); self.settle()
+        calls = self.tap_at(200, card_y(self, row)); self.settle()
         return calls
 
 def album_page(albums=26, **kw):
@@ -452,13 +452,24 @@ def albums_shape_tests(ctx):
     m = LVA(26); m.open()
     n = [len(m.loads)]
     for _ in range(6): m.tick(); n.append(len(m.loads))
-    expect(max(b - a for a, b in zip(n, n[1:])) <= 1, f'at most one cover a tick in the grid ({n})')
+    deltas = [b - a for a, b in zip(n, n[1:])]
+    expect(n[0] >= 2 and max(deltas) <= 6 and deltas[-1] <= 1,
+           f'stationary grid bursts visible tiles then prefetches at most one a tick ({n})')
+    # While actively scrolling, decoding stays capped at one cover a tick
+    m.point('down', 150, 380); m.tick()
+    drag_deltas = []
+    for y in (330, 280, 230, 180):
+        b0 = len(m.loads)
+        m.point('move', 150, y); m.tick()
+        drag_deltas.append(len(m.loads) - b0)
+    m.point('up', 150, 180); m.settle()
+    expect(max(drag_deltas) <= 1, f'while scrolling, at most one cover a tick ({drag_deltas})')
     # Switching Grid -> List starts a 150 ms crossfade and preserves scrolled position; tapping navbar title scrolls to top
     m = album_page(files={VIEW: b'1\n', COLS: b'2\n'})
     m.drag(400, 120, 6); m.settle()
     expect(m.call(PSYMS['lvl_off'], count=10000) > 100, 'albums grid scrolls down')
     m.tap_at(237, 25); m.settle()
-    m.tap_at(200, 56 + 44 * 2 + 22)
+    m.tap_at(200, card_y(m, 2))
     expect(m.moving() and m.call(PSYMS['lvl_off'], count=10000) > 50,
            f'Grid -> List starts crossfade and keeps position (moving={m.moving()}, off={m.call(PSYMS["lvl_off"], count=10000)})')
     m.settle()
@@ -482,6 +493,9 @@ def albums_order_tests(ctx):
     seen = []
     for _ in range(3): m.menu(1); seen.append((m.fs[VIEW], m.fs[COLS]))
     expect(seen == [(b'1\n', b'3\n'), (b'1\n', b'4\n'), (b'1\n', b'2\n')], f'the ticked Grid row goes through 3, 4 and 2 a row ({seen})')
+    m.tap_at(237, 25); m.settle(); m.tap_at(200, 56 + 44 + 50); m.settle()
+    expect((m.fs[VIEW], m.fs[COLS]) == (b'1\n', b'3\n'), f'the foot of the ticked Grid row, with its second line, is still Grid ({m.fs[VIEW]}, {m.fs[COLS]})')
+    m.menu(1); m.menu(1)
     m.menu(2)
     expect(m.fs[VIEW] == b'0\n' and shows(m, 36, TOP + HEAD + 45, 0), 'the List row')
     m.drag(400, 100, 10, hold=8); m.settle(); a = m.span()[0]
@@ -760,7 +774,7 @@ class LVD(LVA, AP.AM):
                 self.setword(recs[-1] + O['REC_YEAR'], 1959); self.present.add(path)
                 if discs: self.setword(recs[-1] + O['REC_DISC'], discs[t])
         self.songs = self.album_tracks.get('D03', [])
-        for name in ('pod_nav_more', 'ah_pill', 'ah_pill_down', 'ah_shuffle', 'ah_shuffle_down', 'ah_play', 'ah_wave', 'rm_dots', 'sg_star'):
+        for name in ('pod_nav_more', 'ah_pill', 'ah_pill_down', 'ah_shuffle', 'ah_shuffle_down', 'ah_play', 'rm_dots', 'sg_star'):
             with Image.open(os.path.join(WORK, 'rootfs/release/assets/default/raw/images/xx', name + '.png')) as im: self.images[name] = (*im.size, im.convert('RGBA').tobytes())
         self.with_bar()
 
@@ -818,6 +832,11 @@ def menu(m):
         return [m.read_cstr(m.word(at + 304 + 20 * i)) for i in range(m.word(at + 544))]
     return [m.read_cstr(m.word(at + 20 * i)) for i in range(m.word(at + 240))]
 
+def card_y(m, row):
+    """The middle of the open "..." card's row: a row with a second line is taller."""
+    high = [52 if m.word(PSYMS['mnu'] + 20 * i + 4) else 44 for i in range(row + 1)]
+    return 56 + sum(high[:-1]) + high[-1] // 2
+
 def pick(m, word):
     """Taps that row of the open menu once it stands; the calls."""
     m.tick(20); words = menu(m); at = PSYMS['mnu']
@@ -825,8 +844,12 @@ def pick(m, word):
         top = H - 8 - m.word(at + 268) + 14 + (12 if m.word(at + 548) > 1 else 0) + (56 if m.word(at + 292) else 0)
         y = top + 44 * words.index(word) + 22
     else:
-        y = 56 + 44 * words.index(word) + 22
+        y = card_y(m, words.index(word))
     return m.tap_at(280, y)
+
+def sheet_page(m):
+    """The open sheet's second page."""
+    m.tick(20); m.swipe(270, 50, 5, y=360); m.settle(); m.tick(20)
 
 def cover_box(m, album):
     """Where that album's colour is: its box on the screen."""
@@ -839,6 +862,12 @@ def album_shown(files={VIEW: b'1\n'}, at=(230, 330), **kw):
     m = LVD(files=files, **kw); with_queue(m)
     assert m.open() == 0
     m.settle(); m.tick(60); m.start = cover_box(m, 3); m.opening = [c[0] for c in m.tap_at(*at)]; return m
+
+SHUFFLED = '/mnt/data/m1plus/playback-shuffle'
+
+def play_mode(m):
+    """(stock's mode, the Shuffle flag as saved)."""
+    return m.mode, m.fs.get(SHUFFLED)
 
 def album_way_tests(ctx):
     """The album page over LVGL Albums: the cover's way there and back (patch/lvgl/lvdet.c)."""
@@ -868,6 +897,41 @@ def album_way_tests(ctx):
     m.open(); m.settle(); m.tap_at(230, 330); m.settle(); m.destroy(); expect(m.owned == kept, 'every time')
     m = shown(); m.tick(2); half = cover(m, 3); m.point('down', 30, 25); m.tick(1); m.point('up', 30, 25); m.settle()
     expect(half != m.start and cover(m, 3) == m.start, 'Back on the way turns it round')
+    # Scrolled past the header's cover, the page closes at the pace it always does, but no cover flies to the cell
+    def closing(drags):
+        m = shown(); m.settle()
+        for _ in range(drags): m.drag(380, 120, 10, hold=8); m.settle()
+        off, seen, pace, cell = m.call(PSYMS['lvd_off'], count=1000), [], [], []
+        m.point('down', 30, 25); m.tick(3); m.point('up', 30, 25)
+        for _ in range(60):
+            m.tick(us=16667); seen += names(m)
+            pace.append(m.call(PSYMS['lvd_shown'], count=1000)); cell.append(m.px(m.start[0] + 8, m.start[1] + 8))
+        return m, off, seen, pace, cell
+    top, off0, _, pace0, _ = closing(0)
+    m, off, seen, pace, cell = closing(3)
+    expect(off0 == 0 and off >= O['AH_ART'] and pace == pace0 and len(set(pace)) > 6, f'a scrolled album closes as one at its top does ({off}, {pace[:24]}, {pace0[:24]})')
+    near = [sum(abs((c >> k & 255) - (colour(3) >> k & 255)) for k in (0, 8, 16)) for c in cell]
+    expect(near[-1] == 0 and all(a >= b for a, b in zip(near, near[1:])), f'its cell has its picture all along, coming out under the page ({near[:24]})')
+    expect(cover(m, 3) == m.start and 'navigator_back' not in seen, f'and the page below is as it was ({cover(m, 3)})')
+    expect(m.bar_styles()[-1] & 0xffffff == O['NP_BAR_STOCK'] & 0xffffff, 'with a black status bar')
+    top.destroy()
+    # A track tap queued in the same tick right after Back on a scrolled album must not start playback
+    mp = LVDP()
+    for _ in range(3): mp.play([(0, 400), (16, 320), (32, 220), (48, 120)], 64, x=160, wait=200); mp.settle()
+    off2 = mp.call(PSYMS['lvd_off'], count=1000)
+    mp.played = None
+    t0 = mp.us // 1000 + 4
+    mp.report(t0, (3, 0, 30), (3, 1, 55), (3, 24, 1))
+    mp.report(t0 + 20, (3, 24, 0))
+    mp.report(t0 + 100, (3, 0, 120), (3, 1, 380), (3, 24, 1))
+    mp.report(t0 + 160, (3, 24, 0))
+    mp.us = (t0 + 170) * 1000; mp.tick(1)
+    lvp1 = mp.call(PSYMS['lvp_on'], count=1000)
+    mp.settle(); mp.tick(20)
+    expect(off2 >= O['AH_ART'] and mp.played is None and lvp1 == 0 and mp.call(PSYMS['lvd_shown'], count=1000) == 0,
+           f'track tap queued in the same tick after Back does not play (off={off2}, played={mp.played}, lvp1={lvp1})')
+    mp.destroy()
+    m.destroy()
 
 def album_page_tests(ctx):
     """What the album page does (patch/lvalbum.c)."""
@@ -879,8 +943,10 @@ def album_page_tests(ctx):
     expect(big[2] - big[0] > 170, f'pulled down, it grows ({big})'); m.point('up', 150, 260); m.settle(); expect(cover(m, 3)[2] - cover(m, 3)[0] < 160, 'and comes back')
     row = O['AH_HDR_H'] + 20
     for what, (x, y), at in (('Play', (180, 314), 0), ('a track', (120, row + O['AB_ROW_H']), 1)):
-        m = shown(); m.settle(); m.tick(20); m.tap_at(x, y); m.settle(); m.tick(2)
+        m = shown(files={VIEW: b'1\n', SHUFFLED: b'1\n'}); m.mode = O['MODE_REPEAT_ONE']; m.settle(); m.tick(20); m.tap_at(x, y); m.settle(); m.tick(2)
         expect(m.played and m.played[1] == at, f'{what} plays track {at} ({m.played})')
+        want = (O['MODE_REPEAT_ONE'], b'1\n') if at else (O['MODE_ORDER'], b'0\n')
+        expect(play_mode(m) == want, f'{what}: Shuffle and Repeat one {"stay on" if at else "go off"} ({play_mode(m)})')
     m = shown(); m.settle(); m.tick(20); m.tap_at(63, 314); m.settle(); m.tick(2); expect(m.played, 'so does Shuffle')
     m = shown(); m.windows['playing_page'] = 0x24700000; m.settle(); m.tick(20); to = [c for c in m.tap_at(180, 314) if c[0] == 'navigator_to_with_context']
     expect(to and to[0][1] == 'playing_page' and to[0][2] == 0, f'with a stock-drawn Now Playing page underneath, that one ({to})')
@@ -907,6 +973,35 @@ def glyph_store_tests(ctx):
         note()
     cjk = {g: n for g, n in asked.items() if g[0] >= 0x4e00}
     expect(len(cjk) > 1100 and max(cjk.values()) == 1, f'each of {len(cjk)} characters is rasterized once while the list goes by (most: {max(cjk.values())})')
+    expect(list(m.owned.values()).count(256 * 1024) == 2,
+           f'both glyph stores allocate 256 KB mask buffers ({sorted(m.owned.values())})')
+    m.destroy()
+    expect(256 * 1024 not in m.owned.values() and not m.bitmaps, f'glyph stores freed on destroy ({list(m.owned.values())})')
+    # Cross-page persistence: switching between LVGL pages keeps cached glyphs and UI icons until theme/language change or full exit
+    m = LVS()
+    for extra in ('pod_chev', 'pod_nav_more', 'pod_nav_more_down'):
+        with Image.open(os.path.join(WORK, 'rootfs/release/assets/default/raw/images/xx', extra + '.png')) as im:
+            m.images[extra] = (*im.size, im.convert('RGBA').tobytes())
+    m.settle(); m.tick(10)
+    m.glyphs = []; seen = []
+    m.above()
+    for _ in range(30): m.tick(); seen += m.calls
+    m.settle()
+    m.glyphs = []; seen = []
+    m.leave()
+    for _ in range(40): m.tick(); seen += m.calls
+    m.settle()
+    woke_icons = [c[1] for c in seen if c[0] == 'widget_load_image' and not str(c[1]).startswith('file://')]
+    expect(not m.glyphs and not woke_icons,
+           f'returning to a parked LVGL page reuses cached glyphs and UI icons (glyphs={len(m.glyphs)}, icons={woke_icons})')
+    # Live relight flushes both caches so icons and glyphs re-render for the new theme
+    m.glyphs = []; seen = []
+    m.call(PSYMS['lvh_relight'], count=BIG); m.tick(); seen += m.calls
+    relight_icons = [c[1] for c in seen if c[0] == 'widget_load_image' and not str(c[1]).startswith('file://')]
+    expect(bool(m.glyphs) and bool(relight_icons),
+           f'lvh_relight invalidates persistent glyph and icon caches (glyphs={len(m.glyphs)}, icons={len(relight_icons)})')
+    m.destroy()
+    expect(not m.owned and not m.bitmaps, f'closing the last LVGL window frees persistent caches ({list(m.owned.values())})')
 
 def album_tracks_tests(ctx):
     """The album page's tracks: discs, the length, a list read again (patch/lvalbum.c)."""
@@ -964,7 +1059,7 @@ def album_menu_tests(ctx):
     m.tap_at(290, row); m.pk_calls.clear(); pick(m, 'Add to Playlist')
     expect([c[1:] for c in m.pk_calls] == [(12, b'\x02\0')] and not menu(m), f'Add to Playlist opens the picker with that track alone ({m.pk_calls})'); m.settle()
     # closed without a choice: beside it, or pulled down; then it opens again
-    sheet = lambda: (m.tap_at(290, row), m.tick(20), H - 8 - (14 + len(menu(m)) * 44 + 6))[-1]
+    sheet = lambda: (m.tap_at(290, row), m.tick(20), H - 8 - m.word(PSYMS['mnu'] + 268))[-1]
     top = sheet(); m.up_calls.clear(); m.tap_at(160, top - 60); m.settle(); expect(not menu(m) and m.frame() == still and not m.up_calls, 'a touch beside it closes it')
     for how, y1, steps, stays in (('a short slow pull comes back', 40, 20, True), ('a flick down closes it', 60, 3, False), ('so does a long pull', 220, 40, False)):
         top = sheet(); full = m.frame(); m.point('down', 160, top + 20); m.tick(2)
@@ -980,13 +1075,17 @@ def album_menu_tests(ctx):
     m.point('down', 120, row); m.tick(50); m.point('up', 120, row); m.tick(3)
     expect('Play Next' in menu(m), 'a long press opens it too, and its release takes no row')
     m = album_shown(); m.settle(); m.tick(20); m.tap_at(237, 25)
-    expect(menu(m) == ['Select', 'Pin Album', 'Add to Playlist', 'Play Next', 'Play After'], f'the navbar\'s "...": the popup ({menu(m)})')
+    expect(menu(m) == ['Select', 'Go to Artist', 'Pin Album', 'Add to Playlist', 'Play Next', 'Play After'], f'the navbar\'s "...": the popup ({menu(m)})')
     pick(m, 'Pin Album'); m.tick(20); m.tap_at(237, 25)
     expect('Unpin Album' in menu(m), 'Pin Album pins it')
     m.up_calls.clear(); pick(m, 'Play After')
     expect(len(m.up_calls) == 1 and m.up_calls[0][1] == 1 and len(m.up_calls[0][0]) == 12, 'Play After queues every track')
     m.tick(20); m.tap_at(237, 25); m.pk_calls.clear(); pick(m, 'Add to Playlist')
     expect(len(m.pk_calls) == 1 and m.pk_calls[0][1] == 12, f'Add to Playlist opens the picker with them ({m.pk_calls})')
+    m.tick(20); m.tap_at(237, 25); m.watch[PSYMS['pm_goto_names']] = 'pm_goto_names'; m.watch[PSYMS['artists_find']] = 'artists_find'
+    ga_calls = pick(m, 'Go to Artist')
+    expect(('pm_goto_names', 0) in ga_calls and any(c[0] == 'artists_find' for c in ga_calls), f'Go to Artist calls pm_goto_names -> artists_find ({ga_calls})')
+    m.watch.pop(PSYMS['pm_goto_names'], None); m.watch.pop(PSYMS['artists_find'], None)
     sv = m.widgets['songs_scrollview'] = m.alloc(0x180); m.u.mem_write(sv, bytes(0x180))
     for off, v in ((8, 310), (0xc, H)): m.setword(sv + off, v)
     m.tick(20); m.tap_at(237, 25); calls = pick(m, 'Select')
@@ -1090,7 +1189,7 @@ def album_cover_tests(ctx):
                 return None
             if name == 'cc_build_add':
                 self.built = u.reg_read(UC_MIPS_REG_A1)
-                p = f'/mnt/mmc/.m1plus/covers/r{self.built:08x}-168.jpg'; self.present.add(p); self.files[p] = 4096
+                p = f'/mnt/mmc/.m1plus/covers/s{self.built:08x}-168.jpg'; self.present.add(p); self.files[p] = 4096
                 self.images['file://' + p] = (168, 168, bytes((10, 200, 30, 255)) * (168 * 168))
                 u.reg_write(UC_MIPS_REG_V0, 1); u.reg_write(UC_MIPS_REG_PC, u.reg_read(UC_MIPS_REG_RA))
                 return None
@@ -1100,7 +1199,7 @@ def album_cover_tests(ctx):
     m.refuse_open = 0; m.tick(60); expect(m.built and m.px(160, 150) == green, f'once the worker is free, the cover retries and shows ({m.built:x})')
     # returning from another window refreshes a changed cover
     red = struct.unpack('<I', bytes((220, 30, 30, 255)))[0]
-    m.images[f'file:///mnt/mmc/.m1plus/covers/r{m.built:08x}-168.jpg'] = (168, 168, bytes((220, 30, 30, 255)) * (168 * 168))
+    m.images[f'file:///mnt/mmc/.m1plus/covers/s{m.built:08x}-168.jpg'] = (168, 168, bytes((220, 30, 30, 255)) * (168 * 168))
     m.top_main = 0x20001000; m.tick(2); m.top_main = WIN; m.tick(10)
     expect(m.px(160, 150) == red, 'in front again after another window, a replaced cover is read again')
 
@@ -1225,6 +1324,12 @@ class LVNP(LVN):
     def pull(self, y0, y1, x=160): self.touch([(12 * i, y0 + 30 + (y1 - y0) * i // 6) for i in range(7)], 84, x=x, wait=40)
 
 NP_ROW = O['AH_HDR_H'] + 20 + O['AB_ROW_H']   # the album's second track
+
+def kept(m):
+    """The sizes of the blocks still held, but for one job set: an unfinished cover job keeps it for its thread, which never runs here."""
+    left = sorted(m.owned.values())
+    if 16 in left: left.remove(16)
+    return left
 
 def playing(server=False, lines=(), **kw):
     """The page, open from the album's second track, the player on it."""
@@ -1472,12 +1577,12 @@ def np_blur_tests(ctx):
     for yy in range(n // 2 - 6, n // 2 + 6):
         for xx in range(n // 2, n):
             dark_cover[(yy * n + xx) * 4:(yy * n + xx) * 4 + 4] = bytes((240, 120, 20, 255))
-    m.reports(2, (4, 4, 6)); m.images['file://' + m.COVER] = (n, n, bytes(dark_cover)); m.tick(80); m.settle(); f = m.frame()
+    m.reports(2, (4, 4, 6)); m.images['file://' + m.COVER] = (n, n, bytes(dark_cover)); m.call(PSYMS['lvp_front'], count=BIG); m.tick(80); m.settle(); f = m.frame()
     right_glow, left_dark = at(f, 305, 340), at(f, 15, 340)
     expect(right_glow[0] >= 24 and right_glow[0] - right_glow[2] >= 12 and max(left_dark) < right_glow[0], f'dark cover radiates vivid accent while black stays dark ({right_glow}, {left_dark})')
     expect(max(max(at(f, x, y)) for x, y in grounds) <= 84, 'dark cover still obeys text legibility cap')
     # pitch-black cover: subtle studio sheen floor so it is not flat zero
-    m.reports(2, (2, 2, 2)); m.images['file://' + m.COVER] = (n, n, bytes((2, 2, 2, 255)) * n * n); m.tick(80); m.settle(); f = m.frame()
+    m.reports(2, (2, 2, 2)); m.images['file://' + m.COVER] = (n, n, bytes((2, 2, 2, 255)) * n * n); m.call(PSYMS['lvp_front'], count=BIG); m.tick(80); m.settle(); f = m.frame()
     expect(8 <= max(at(f, 160, 10)) <= 32, f'pitch-black cover gets a subtle top sheen ({at(f, 160, 10)})')
     m.calls = []; m.tap_at(160, 20); m.settle(); m.tick(10); expect(not m.up() and size not in m.owned.values(), f'its pixels go with the page ({list(m.owned.values())})')
     m = LVN(); m.calloc_fail_size = size; m.album(); m.tap_at(120, NP_ROW); m.settle(); m.reports(1); m.tick(80); f = m.frame()
@@ -1488,11 +1593,11 @@ def np_blur_tests(ctx):
     contrast = lambda c: (rel_lum(c) + 0.05) / (sub_lum + 0.05)
     m = LVN(); m.lines = list(LINES); m.fs[S + 'background'] = b'2\n'; named(m); m.album(); m.tap_at(120, NP_ROW); m.settle()
     for tag, col in (('red', (200, 30, 25)), ('black', (2, 2, 2)), ('white', (255, 255, 255))):
-        m.reports(1, col); m.images['file://' + m.COVER] = (n, n, bytes((*col, 255)) * n * n); m.tick(80); m.settle(); f = m.frame()
+        m.reports(1, col); m.images['file://' + m.COVER] = (n, n, bytes((*col, 255)) * n * n); m.call(PSYMS['lvp_front'], count=BIG); m.tick(80); m.settle(); f = m.frame()
         worst = min(contrast(at(f, x, y)) for x, y in grounds)
         expect(worst >= 4.5, f'Light Now Playing {tag} cover keeps >= 4.5:1 contrast for #424246 ({worst:.2f})')
     # Light Mode lyrics dim brightens toward white
-    m.reports(1, (200, 30, 25)); m.images['file://' + m.COVER] = (n, n, bytes((200, 30, 25, 255)) * n * n); m.tick(80); m.settle(); f = m.frame()
+    m.reports(1, (200, 30, 25)); m.images['file://' + m.COVER] = (n, n, bytes((200, 30, 25, 255)) * n * n); m.call(PSYMS['lvp_front'], count=BIG); m.tick(80); m.settle(); f = m.frame()
     m.swipe(250, 90, 6, y=200); m.settle(); g = m.frame()
     expect(all(sum(at(g, x, 10)) > sum(at(f, x, 10)) for x in (20, 300)), f'Light lyrics brightens ground toward white ({at(g, 20, 10)}, {at(f, 20, 10)})')
     # Light Mode OOM fallback stays pale (never dark-on-dark)
@@ -1741,7 +1846,7 @@ def np_bar_tests(ctx):
     """LVGL Now Playing has the whole screen unless Settings > Now Playing > Status Bar is on: the rows above the page are its own (patch/lvgl/lvnow.c lvn_over, patch/lvplay.c lvp_strip)."""
     expect = ctx.expect; row = W * 4
     near = lambda a, b: max(abs(p - q) for p, q in zip(a, b)) <= 12
-    m = playing(bare=True); m.settle(); px = over_page(m)
+    m = playing(bare=True); m.tick(20, us=200_000); m.settle(); px = over_page(m)   # (no worker here: stock's cover is shown once ours is late)
     expect(set(px[3::4]) == {255} and near(px[29 * row:], m.frame()[:row]) and len({px[y * row:][:row] for y in range(30)}) > 10, 'the ground goes on above the page, with the grabber, opaque')
     expect(max(px[(y * W + 160) * 4] for y in range(10, 22)) > px[(4 * W + 160) * 4] + 60, 'the grabber is there')
     green = [(x, y) for y in range(300) for x in range(W) if m.frame()[(y * W + x) * 4:][:3] == bytes((10, 200, 30))]
@@ -1752,12 +1857,18 @@ def np_bar_tests(ctx):
     part = over_page(m); expect(part and 20 < part[3] < 240, f'pulled down, the bar comes back through it ({part and part[3]})')
     m.point('up', 160, 440); m.settle(); m.tick(5); expect(m.up() == 0 and over_page(m) is None, 'closed: the bar is there')
     m = playing(bare=True); front = m.top_main; m.top_main = m.alloc(0x80); expect(over_page(m) is None, 'not over another window'); m.tick(3)
-    m.fs[NPBAR] = b'1\n'; m.art = O['NP_ART']; m.reports(1); m.top_main = front; m.tick(80); old = playing(); old.settle(); m.settle()
+    m.call(PSYMS['np_bar_toggle'], count=4000000); m.art = O['NP_ART']; m.reports(1); m.top_main = front; m.tick(80); old = playing(); old.settle(); m.settle()
     expect(over_page(m) is None and m.frame() == old.frame(), 'the setting turned on meanwhile: the bar, and the page under it')
-    m.destroy(); expect(list(m.owned.values()) == [65536] and not m.bitmaps, 'closed with the window: nothing stays')
+    m.destroy(); expect(kept(m) == [65536] and not m.bitmaps, f'closed with the window: nothing stays ({kept(m)})')
     m = playing(); expect(m.up() and over_page(m) is None and m.call(PSYMS['lvh_own_top'], count=2000) == 0, 'with the setting on the bar shows, and its tap is the volume\'s')
     # Center Info: Audio Quality (Hi-Res gold) and Track Position crossfade with the page dots
-    m = playing(); m.fs['/mnt/data/m1plus/nowplaying-position'] = b'2\n'; m.info = {'fmt': 'FLAC', 'rate': 96000, 'bits': 24, 'br': 2800000}; m.tick(40); m.settle()
+    m = playing(); m.call(PSYMS['np_pos_set'], a0=2, count=4000000); m.info = {'fmt': 'FLAC', 'rate': 96000, 'bits': 24, 'br': 2800000}; m.tick(40); m.settle()
+    # Steady 200 ms poll does no flash read (np_pos_setting cached) and no /tmp cover fopen once cover is settled
+    m.calls = []
+    m.tick(4, us=250_000)
+    steady_fs = [c for c in m.calls if (c[0] == 'open' and c[1] == '/mnt/data/m1plus/nowplaying-position')
+                 or (c[0] == 'fopen' and c[1] in ('/tmp/coverpic.jpg', '/tmp/externpic.jpg'))]
+    expect(not steady_fs, f'steady Now Playing poll does zero setting/cover FS reads ({steady_fs})')
     mid = lambda f: [(f[(y * W + x) * 4 + 0], f[(y * W + x) * 4 + 1], f[(y * W + x) * 4 + 2]) for y in range(O['NP_IDX_Y'], O['NP_IDX_Y'] + O['NP_IDX_H']) for x in range(100, 220)]
     qpx = mid(m.frame())
     expect(any(r > b + 20 and g > b + 10 for r, g, b in qpx), 'Audio Quality shows Hi-Res spec in gold between the times')
@@ -1849,7 +1960,7 @@ def np_entry_tests(ctx):
     m = lib(); m.songs = m.album_tracks['D03']; m.reports(1); m.kind = O['QP_STREAM_A']; m.tap_at(290, 25); m.settle()
     expect(m.up() == 1 and 'm1_open_now_playing' not in m.names(), f'a stream opens LVGL Now Playing ({m.did})')
     m = playing(); m.reports(1, at=(50, 200)); m.tick(10); m.tap_at(276, 328); m.settle(); rows = menu(m)
-    expect(rows == ['player_albuminfo', 'player_songerinfo', 'Add to Playlist', 'Display Mode', 'powerm_sleep'], f'"..." page 1 ({rows})')
+    expect(rows == ['Go to Album', 'Go to Artist', 'Add to Playlist', 'Display Mode', 'powerm_sleep'], f'"..." page 1 ({rows})')
     expect([m.read_cstr(m.word(PSYMS['mnu'] + 20 * i + 8)) for i in range(2)] == ['player_albuminfo', 'player_songerinfo'],
            'Album & Artist rows use 24 px sheet glyphs (player_albuminfo / player_songerinfo)')
     # Swipe left to Page 2 (Speed, A-B Repeat, Cover & Lyrics, Get Info, Delete); tapping top dots flips pages
@@ -1922,7 +2033,7 @@ def np_entry_tests(ctx):
     m.server = True; m.tick(5); m.tap_at(276, 328); m.settle()
     expect(m.u.mem_read(PSYMS['mnu'] + 20 * 2 + 16, 1)[0] == 0, 'downloaded Subsonic track enables Add to Playlist')
     m.server = False; m.tap_at(160, 100); m.settle()
-    m.tick(5); m.tap_at(276, 328); pick(m, 'player_albuminfo'); m.settle(); expect(m.up() == 0 and 'pm_goto' not in m.names(), 'Go to album: the one underneath')
+    m.tick(5); m.tap_at(276, 328); pick(m, 'Go to Album'); m.settle(); expect(m.up() == 0 and 'pm_goto' not in m.names(), 'Go to album: the one underneath')
     m.tap_at(290, NP_ROW); expect('Play Next' in menu(m), "the album page's own sheet has its rows again")
     # Standalone LVGL Now Playing: local stock list playback (0xf001) redirects to LVGL; Tidal & HiFi stay on stock
     m = lib()
@@ -2120,6 +2231,13 @@ def albums_life_tests(ctx):
     m = album_page(missing=range(26))
     expect('pthread_create' in m.names() or m.word(PSYMS['cb'] + 4 * 6) > 0, 'missing covers are built by the shared worker')
     m.destroy()
+    running = lambda m: m.word(PSYMS['cb'] + 4 * 4)
+    for row, name, stays in ((0, 'Play', 0), (1, 'Shuffle', 0), (4, 'Play Next', 1)):
+        m = album_page(files=LIST, missing=range(26)); m.tick(80); was = running(m)
+        m.point('down', 150, TOP + HEAD + 30); m.tick(50); m.point('up', 150, TOP + HEAD + 30); m.tick(30)
+        words = menu(m); m.tap_at(150, H - 8 - 6 - 44 * (len(words) - row) + 22)
+        expect(words[row] == name and was == 1 and running(m) == stays,
+               f'{name} in the sheet while covers are built: the worker is {"kept" if stays else "free for Now Playing"} ({words}, {was}, {running(m)})')
     m = LVA(0)
     expect(m.open() == 0, 'an empty library opens the page'); m.tick(3); m.drag(300, 100, 4); m.settle(); m.menu(2)
     expect(m.fs[VIEW] == b'0\n' and not m.moving(), 'which has a line of text and its card'); m.destroy()
@@ -2257,6 +2375,18 @@ def deep_tests(ctx):
     pop(m, wins[0], WIN); expect(m.up() == 1 and m.frame() == np, 'Back: it is there as it was')
     m.tap_at(160, 20); m.settle(); expect(m.up() == 0 and m.call(PSYMS['lvd_shown'], count=1000), 'it closes to the album under it')
     m.tap_at(30, 25); m.settle(); m.tick(30); m.destroy(); expect(not m.bitmaps and list(m.owned.values()) == [65536], f'and all of it is freed ({list(m.owned.values())})')
+    # Back while a page still slides within its window: the window goes from full screen, not from where that slide was
+    m = LVR(); m.artist('A00')
+    expect(push(m, wins[0], 'lvalbums_artist_open', m.rec('A00'), scope) == 0, 'an artist over an artist')
+    m.call(PSYMS['lvh_slide_local'], a0=0xffffffff, count=BIG); m.tick(4)
+    busy, seen = m.call(PSYMS['lvh_busy'], count=10000), []
+    m.point('down', 30, 25); m.tick(1); seen += [c[0] for c in m.calls]
+    m.point('up', 30, 25); m.tick(1); seen += [c[0] for c in m.calls]
+    ends(m, wins[0]); m.top_main = WIN
+    p = m.painted(WIN)
+    expect(busy == 1 and 'navigator_back' in seen and len(p) == 1 and p[0][2] == 0 and p[0][3] == W,
+           f'Back during a slide within the window starts from full screen (busy={busy}, {seen}, {p})')
+    m.destroy()
 
 PL_VIEW, PL_SORT, PINS = '/mnt/data/m1plus/playlists-view', '/mnt/data/m1plus/playlists-sort', '/mnt/mmc/.m1plus/home-pins'
 PL_WIN = 0x24320000
@@ -2306,7 +2436,7 @@ class LVPL(LVN):
     def card(self, row, x=237):
         """A row of the "..." card (x 237) or of the list-plus card (190); the calls."""
         self.tap_at(x, 25); self.settle()
-        calls = self.tap_at(200, 56 + 44 * row + 22); self.settle()
+        calls = self.tap_at(200, card_y(self, row)); self.settle()
         return calls
 
     def hold(self, x, y):
@@ -2617,7 +2747,7 @@ class LVR(LVS):
 
     def card(self, row):
         self.tap_at(237, 25); self.settle()
-        calls = self.tap_at(200, 56 + 44 * row + 22); self.settle(); self.tick(20)
+        calls = self.tap_at(200, card_y(self, row)); self.settle(); self.tick(20)
         return calls
 
     def hold(self, x, y):
@@ -2684,6 +2814,56 @@ def artists_list_tests(ctx):
     expect(('window_open', 'm1plus_lvgl') in calls and m.call(PSYMS['se_eng_lo'], count=1000) == 0
            and m.call(PSYMS['se_eng_hi'], count=1000) == 5 and m.call(PSYMS['se_eng_chip_now'], count=1000) == 1,
            'Search Artists opens unified LVGL Search with Artists pre-selected')
+    # DB signature gating: returning to Albums, Artist Albums, or Artists with database.db unchanged skips SQLite queries
+    def bounce(mm):
+        seen = []
+        mm.top_main = 0x20001000
+        for _ in range(2): mm.tick()
+        mm.top_main = WIN
+        for _ in range(4): mm.tick(); seen += mm.calls
+        return seen
+    db = '/mnt/data/database.db'
+    m = LVA(6, files=LIST); m.db = {db: [100, 0, 4096]}; assert m.open() == 0; m.settle()
+    expect(('loadLocalClassList', O['CLASS_ALBUMS']) not in bounce(m), 'Albums return with unchanged DB skips loadLocalClassList')
+    m.showlist = m.showlist[:-1]; m.db[db][0] += 1
+    expect(('loadLocalClassList', O['CLASS_ALBUMS']) in bounce(m), 'Albums return after DB mtime bump reloads')
+    m = LVR(); m.db = {db: [100, 0, 4096]}; m.show(); m.settle()
+    expect(('loadLocalClassList', O['CLASS_ARTISTS']) not in bounce(m), 'Artists return with unchanged DB skips loadLocalClassList')
+    m.db[db][0] += 1
+    expect(('loadLocalClassList', O['CLASS_ARTISTS']) in bounce(m), 'Artists return after DB mtime bump reloads')
+    m = LVR(); m.db = {db: [100, 0, 4096]}; m.artist('A00'); m.settle()
+    seen = bounce(m)
+    expect(not any(c[0] in ('loadAlbumList', 'loadLocalClassList') for c in seen),
+           f'Artist Albums return with unchanged DB skips SQLite queries ({[c[0] for c in seen]})')
+    m.db[db][0] += 1
+    expect(any(c[0] == 'loadAlbumList' for c in bounce(m)), 'Artist Albums return after DB mtime bump reloads')
+    # Failed/empty initial DB read must not cache db_ok, so returning retries even with identical DB stat
+    m = LVA(0, files=LIST); m.db = {db: [100, 0, 4096]}; assert m.open() == 0; m.settle()
+    m.showlist = [m.record(album='Recovered', artist='Art', path='/mnt/mmc/m/r.flac', rid=1)]
+    expect(('loadLocalClassList', O['CLASS_ALBUMS']) in bounce(m),
+           'Albums retries loadLocalClassList on return after an empty/failed initial read')
+    m = LVR(); saved_artists = list(m.class_lists[O['CLASS_ARTISTS']]); m.class_lists[O['CLASS_ARTISTS']] = []
+    m.db = {db: [100, 0, 4096]}; m.show(); m.settle()
+    m.class_lists[O['CLASS_ARTISTS']] = saved_artists
+    expect(('loadLocalClassList', O['CLASS_ARTISTS']) in bounce(m),
+           'Artists retries loadLocalClassList on return after an empty/failed initial read')
+    # Artist Albums: if albums load but artist songs fail (years missing), db_ok is not cached so return retries
+    m = LVR(); saved_songs = list(m.artist_songs['A00']); m.artist_songs['A00'] = []
+    m.db = {db: [100, 0, 4096]}; m.artist('A00'); m.settle()
+    m.artist_songs['A00'] = saved_songs
+    expect(any(c[0] == 'loadAlbumList' for c in bounce(m)),
+           'Artist Albums retries on return when songs/years query previously failed')
+    # Artists: simultaneous DB mtime bump + Use Sort Tags toggle with identical artist rows still re-sorts
+    ST = sibling('sorttags')
+    m = LVR(files={ST.SETTING: b'0\n', ST.ST: ST.table({(ST.PERSON, 'Coldplay'): 'AAA'})})
+    m.class_lists[O['CLASS_ARTISTS']] = [artist_rec(m, 'Adele', 1), artist_rec(m, 'Coldplay', 2), artist_rec(m, 'Daft Punk', 3)]
+    m.db = {db: [100, 0, 4096]}; m.show(); m.settle()
+    order_before = [m.read_cstr(m.word(m.call(PSYMS['lva_rec'], a0=i, count=10000) + O['REC_TITLE'])) for i in range(3)]
+    m.db[db][0] += 1; m.fs[ST.SETTING] = b'1\n'
+    bounce(m)
+    order_after = [m.read_cstr(m.word(m.call(PSYMS['lva_rec'], a0=i, count=10000) + O['REC_TITLE'])) for i in range(3)]
+    expect(order_before == ['Adele', 'Coldplay', 'Daft Punk'] and order_after == ['Coldplay', 'Adele', 'Daft Punk'],
+           f'Artists re-sorts when DB mtime and Use Sort Tags change together ({order_before} -> {order_after})')
 
 def artists_row_tests(ctx):
     """LVGL Artists: the hold sheet and the taps."""
@@ -2805,6 +2985,15 @@ def artist_albums_tests(ctx):
     calls = m.tap_at(150, at(1) - 10); m.settle(); m.tick(30)
     details = [c for c in calls if c[0] == 'loadAlbumdetailList']
     expect(details and details[-1][1] == O['CLASS_ARTIST_ALBUMS'] and m.call(PSYMS['lvd_shown'], count=1000) == 256, f'a tap opens the album page from the row ({details[-1:]})')
+    # A row of the artist split (Settings > Library > Split Artists): the album from the row the page has, no list read again
+    m = LVR(files={'/mnt/data/m1plus/library-artist-split': b'1\n'}); m.setword(m.rec('A00') + O['REC_CLASS'], 0x41535031)   # (AS_MARK, patch/artsplit.h)
+    m.real_album = True
+    opened = m.artist() == 0; m.redraw(); m.over()
+    calls = m.tap_at(150, at(1) - 10)
+    lists = [c[:2] for c in calls if c[0] in ('loadLocalClassList', 'loadAlbumList')]
+    details = [c for c in calls if c[0] == 'loadAlbumdetailList']
+    expect(opened and ('window_open', 'm1plus_lvgl') in calls and details and details[0][1] == O['CLASS_ALBUMS'] and not lists,
+           f'a split name: the tap opens the library album without reading the songs or the albums ({lists}, {details})')
     m = LVR(); m.artist()
     calls = m.tap_at(150, at(2) - 10)
     expect([c for c in calls if c[0] == 'window_open' and c[1] == 'm1plus_lvgl'], 'All Songs opens the artist\'s songs')
@@ -2916,7 +3105,7 @@ class LVG(LVS, LVD):
 
     def card(self, row):
         self.tap_at(O['NAV_VIEW_X'] + 23, 25); self.settle()
-        seen = self.tap_at(200, 56 + 44 * row + 22); self.settle(); return seen
+        seen = self.tap_at(200, card_y(self, row)); self.settle(); return seen
 
     def pill(self, i):
         seen = self.tap_at(O['SG_PILL_X1' if i else 'SG_PILL_X0'] + 40, 50 + O['SG_PILL_Y'] + 18); self.settle(); self.tick(3); return seen
@@ -3133,6 +3322,14 @@ def songs_sheet_tests(ctx):
     m.tap_row(3, x=290); m.rm('Favorite'); expect([c for c in m.calls if c[0] == 'addMyFav'] or m.fav_rows, 'Favorite adds it')
     m.pk_calls.clear(); m.tap_row(2, x=290); m.rm('Add to Playlist'); expect(len(m.pk_calls) == 1 and m.pk_calls[0][2] == b'\x04\x00', f'Add to Playlist opens the picker with one song ({m.pk_calls})')
     m.away(); expect(m.row(2) == colour(2), 'and the list is read again after it')
+    # Go to Album reads stock's list of albums: one that finds nothing leaves the page on its own songs
+    for word in ('Go to Album', 'Go to Artist'):
+        m = LVG(); m.show(); m.setword(m.songs[1] + O['REC_ALBUM'], m.cstr('No Such Album')); m.setword(m.songs[1] + O['REC_ARTIST'], m.cstr('Nobody'))
+        m.class_lists[O['CLASS_ALBUMS']] = [m.record(title='Other', album='Other', artist='Other', rid=900)]
+        m.tap_row(1, x=290); calls = pick(m, word); m.tick(3); m.settle()
+        expect([c[1] for c in calls if c[0] == 'toast'] == ['Not found'] and not [c for c in calls if c[0] == 'window_open'], f'{word}: nothing of that name ({[c[:2] for c in calls if c[0] in ("toast", "window_open")]})')
+        want = list(m.songs); m.tap_row(2); m.settle(); m.tick(3)
+        expect(m.played and m.played[0][m.played[1]] == want[2] and len(m.played[0]) == len(want), f'{word}, not found: a tap still plays the song tapped ({m.played and (m.played[1], len(m.played[0]))})')
     m = LVG(); m.show(); y = 50 + O['SG_TOP'] + 30; m.point('down', 150, y); m.tick(50); m.point('up', 150, y); m.tick(3)
     expect(m.shown_rm() and not m.played, 'a long press opens it too')
 
@@ -3157,6 +3354,8 @@ def songs_playlist_tests(ctx):
     rm_calls = []
     m.u.hook_add(UC_HOOK_CODE, lambda u, a, s, _: rm_calls.append(u.reg_read(UC_MIPS_REG_A0)),
                  begin=PSYMS['lvl_removing'], end=PSYMS['lvl_removing'])
+    sheet_page(m)
+    expect(menu(m)[-1] == 'Remove from Playlist', f'last on the second page ({menu(m)})')
     pick(m, 'Remove from Playlist'); m.tick(1)
     p1 = m.row(1, head=head)
     expect(rm_calls == [1] and ((p1 >> 8) & 0xff) > (p1 & 0xff) and ((p1 >> 8) & 0xff) > ((p1 >> 16) & 0xff),
@@ -3194,7 +3393,7 @@ def songs_playlist_tests(ctx):
     expect(not m.opened_windows(seen) and selected(m) == (2, 'Select Items') and model(m, 53), f'Edit: marks, grips and the badge on this page ({selected(m)})')
     m = LVG(); m.present.add('/tmp/mmc_add'); m.card_mounted = True; m.playlist()
     m.tap_at(O['NAV_VIEW_X'] + 23, 25); m.settle()
-    expect(menu(m) == ['Edit', 'Clean Up', 'Pin Playlist', 'Add to Playlist', 'Play Next', 'Play After'],
+    expect(menu(m) == ['Edit', 'Clean Up', 'Sort', 'Pin Playlist', 'Add to Playlist', 'Play Next', 'Play After'],
            f'playlist "..." card aligns with album page ({menu(m)})')
     pick(m, 'Pin Playlist'); m.settle(); pins = m.fs.get('/mnt/mmc/.m1plus/home-pins', b'')
     expect(b'Road' in pins, f'Pin Playlist pins it ({pins[:80]})')
@@ -3282,6 +3481,540 @@ def songs_edit_tests(ctx):
     tap(m, 150, at(0)); m.u.mem_map(WIN, 0x1000); m.confirm_yes = True; tool(m, 0)
     expect(model(m, 0) == 1 and selected(m) == (1, 'Select Items'),
            f'removing last song in Edit shows Add Songs row ({model(m, 0)}, {selected(m)})')
+    # Regression (P2): duration measurement finishing mid-drag must not cancel drag-to-reorder
+    m = LVG()
+    for j in range(4):
+        p = f'/mnt/mmc/m/{j + 1}.flac'
+        m.files[p] = 10_000_000 + 1000 * j; m.durations[p] = 200 + 100 * j
+    m.playlist(); m.card(0)
+    for _ in range(30):
+        m.tick()
+        if build_state(m)['mode'] == 2 and build_state(m)['running'] == 1: break
+    expect(build_state(m)['mode'] == 2 and build_state(m)['running'] == 1, 'CC_DURATIONS running in Edit mode')
+    m.calls = []
+    m.point('down', O['SG_HANDLE_CX'], at(0)); m.tick(3); seen = []
+    for i in range(1, 5): m.point('move', O['SG_HANDLE_CX'], at(0) + 2 * ROW * i // 8); m.tick(2); seen += m.calls
+    # Complete CC_DURATIONS while finger is still dragging row 0
+    m.call(PSYMS['cc_worker'], count=40000000)
+    for _ in range(4): m.tick(); seen += m.calls
+    for i in range(5, 9): m.point('move', O['SG_HANDLE_CX'], at(0) + 2 * ROW * i // 8); m.tick(2); seen += m.calls
+    m.point('up', O['SG_HANDLE_CX'], at(0) + 2 * ROW)
+    for _ in range(30): m.tick(); seen += m.calls
+    sql = [a for c in seen for a in c[1:] if isinstance(a, str) and a.startswith('SAVEPOINT so_reorder;')]
+    expect(len(sql) == 1, f'duration completion mid-drag does not abort reorder (writes={len(sql)})')
+    foot_p = model(m, 21)
+    expect(foot_p and m.read_cstr(foot_p) == '4 tracks, 23 minutes',
+           f'deferred footer duration still appears after drag ends ({m.read_cstr(foot_p) if foot_p else None!r})')
+    m.destroy()
+
+
+def songs_playlist_search_tests(ctx):
+    """In-playlist pull-down search: pull gesture, live filtering (title/artist/album/Pinyin), play, remove, suspend/wake, Light mode, over parked Search."""
+    expect = ctx.expect
+    def pull_down(m):
+        m.calls = []
+        m.point('down', 160, 120); m.tick(2)
+        for y_ in (170, 220, 280, 340):
+            m.point('move', 160, y_); m.tick(2)
+        m.point('up', 160, 340)
+        m.settle(); m.tick(10)
+
+    def has_kb(m): return model(m, 66) != 0
+    def empty_text(m): p = model(m, 20); return m.read_cstr(p) if p else ''
+    def titles(m):
+        out, buf = [], m.alloc(44)
+        for i in range(model(m, 0)):
+            m.u.mem_write(buf, bytes(44))
+            m.call(model(m, 18), a0=i, a1=buf, count=BIG)
+            t = m.word(buf)
+            out.append(m.read_cstr(t).encode('latin-1').decode('utf-8') if t else '')
+        return out
+
+    def type_query(m, text):
+        m.call(PSYMS['lvkb_set_text'], a0=m.cstr(text), count=BIG)
+        m.call(PSYMS['lsg_act'], a0=160, a1=0, count=BIG)  # LVK_CHANGE
+        m.settle(); m.tick(10)
+
+    # 1. Pull down on a local playlist enters in-playlist search with keyboard; empty query shows all songs
+    for light in (0, 1):
+        m = LVG(files={'/mnt/data/m1plus/appearance-background': b'2\n'} if light else ())
+        m.playlist()
+        pull_down(m)
+        expect(has_kb(m) and m.call(PSYMS['lvkb_shown'], count=1000) == 1
+               and not m.opened_windows(m.calls) and model(m, 0) == 4,
+               f'light {light}: pull-down opens in-playlist search without new window (kb={has_kb(m)}, n={model(m, 0)})')
+        # Filter by title, artist, album, and no-match
+        type_query(m, 'Charlie')
+        expect(titles(m) == ['Charlie'], f'light {light}: filter by title ({titles(m)})')
+        type_query(m, 'Artist 3')
+        expect(titles(m) == ['Delta'], f'light {light}: filter by artist ({titles(m)})')
+        type_query(m, 'Album 1')
+        expect(titles(m) == ['Bravo'], f'light {light}: filter by album ({titles(m)})')
+        type_query(m, 'zzzzzz')
+        expect(model(m, 0) == 0 and empty_text(m) == 'No results', f'light {light}: no match ({model(m, 0)}, {empty_text(m)!r})')
+        type_query(m, '')
+        expect(model(m, 0) == 4, f'light {light}: clearing query restores all playlist songs ({model(m, 0)})')
+        # Tap filtered song plays the full playlist starting from that song's real index
+        type_query(m, 'Delta')
+        m.call(PSYMS['lsg_act'], a0=161, a1=0, count=BIG)  # LVK_GO hides keyboard
+        m.settle()
+        expect(m.call(PSYMS['lvkb_shown'], count=1000) == 0, f'light {light}: Search key hides keyboard')
+        m.played = None
+        m.call(PSYMS['lsg_act'], a0=4, a1=0, count=BIG)  # LVL_OPEN row 0 ("Delta" = raw index 3)
+        m.settle(); m.tick(3)
+        expect(m.played and m.played[1] == 3 and len(m.played[0]) == 4,
+               f'light {light}: tapping filtered song plays full playlist from raw index 3 ({m.played and (m.played[1], len(m.played[0]))})')
+        m.call(PSYMS['lvn_close'], count=BIG); m.settle(); m.tick(10)
+        # Back exits find mode back to playlist header
+        tap(m, 25, 25); m.tick(30)
+        expect(not has_kb(m) and model(m, 0) == 4 and m.row(0, head=O['PH_TOP']) == colour(0),
+               f'light {light}: Back leaves in-playlist search back to playlist cover view (kb={has_kb(m)})')
+        m.destroy()
+
+    # 2. Pinyin initials + concurrent use while global Search (se_eng_open) is active underneath
+    m = LVG()
+    srch = sibling('search')
+    srch.install_pinyin(m, srch.PINYIN)
+    cn_a = m.SG.make_song(m, '晴天', '周杰伦', '叶惠美', rid=50)
+    cn_b = m.SG.make_song(m, '七里香', '林俊杰', '第二天堂', rid=51)
+    for j, r in enumerate((cn_a, cn_b)):
+        m.setword(r + O['REC_DISC'], 7); m.setword(r + O['REC_ID'], 2000 + j)
+    m.playlist_songs[7] = [cn_a, cn_b]
+    expect(m.call(PSYMS['se_eng_open'], a0=0, a1=0, count=BIG) == 0, 'global Search engine open underneath')
+    m.playlist()
+    snaps_before = sum(1 for _, bw, bh in m.bitmaps.values() if bw == 320 and bh == 450)
+    pull_down(m)
+    expect(has_kb(m), 'pull-down in-playlist search still opens over parked global Search')
+    type_query(m, 'zjl')
+    expect(titles(m) == ['晴天'], f'Pinyin initials match artist inside playlist ({titles(m)})')
+    type_query(m, 'qlx')
+    expect(titles(m) == ['七里香'], f'Pinyin initials match title inside playlist ({titles(m)})')
+    # Remove filtered song via "..." sheet removes the real row and updates results
+    m.call(PSYMS['lsg_act'], a0=6, a1=0, count=BIG)  # LVL_DOTS on display row 0 ("七里香")
+    m.settle()
+    sheet_page(m); pick(m, 'Remove from Playlist'); m.settle(); m.tick(10)
+    expect(len(m.playlist_songs[7]) == 1 and m.playlist_songs[7][0] == cn_a and model(m, 0) == 0,
+           f'Remove from Playlist in find mode removes the filtered track ({len(m.playlist_songs[7])}, n={model(m, 0)})')
+    # Removing the last song exits find mode back to Add Songs and pops the pushed snapshot bitmap
+    type_query(m, '')
+    expect(titles(m) == ['晴天'], f'clearing shows remaining song ({titles(m)})')
+    m.call(PSYMS['lsg_act'], a0=6, a1=0, count=BIG); m.settle()
+    sheet_page(m); pick(m, 'Remove from Playlist'); m.settle(); m.tick(10)
+    snaps_after = sum(1 for _, bw, bh in m.bitmaps.values() if bw == 320 and bh == 450)
+    expect(not has_kb(m) and len(m.playlist_songs[7]) == 0 and snaps_after == snaps_before,
+           f'removing last song in find mode exits find mode and pops snapshot (kb={has_kb(m)}, snaps={snaps_before}->{snaps_after})')
+    m.destroy()
+    m.call(PSYMS['se_eng_close'], count=BIG)
+
+    # 3. Control Center park/wake preserves query text and keyboard visibility
+    m = LVG(); m.playlist(); pull_down(m)
+    type_query(m, 'Bravo')
+    expect(titles(m) == ['Bravo'], f'filtered to Bravo ({titles(m)})')
+    m.call(PSYMS['lsg_suspend'], count=BIG)
+    m.call(PSYMS['lsg_wake'], count=BIG)
+    m.call(PSYMS['lsg_front'], count=BIG)
+    m.settle(); m.tick(10)
+    got_q = m.read_cstr(m.call(PSYMS['lvkb_text'], count=10000))
+    expect(has_kb(m) and got_q == 'Bravo' and titles(m) == ['Bravo'] and m.call(PSYMS['lvkb_shown'], count=1000) == 1,
+           f'suspend/wake preserves query and keyboard ({got_q!r}, {titles(m)})')
+    m.destroy()
+
+    # 4. Empty playlist and Edit mode do NOT trigger pull-down search
+    m = LVG(); m.playlist_songs[7] = []; m.playlist(); pull_down(m)
+    expect(not has_kb(m), 'empty playlist does not open pull-down search')
+    m.destroy()
+    m = LVG(); m.playlist(); m.card(0); pull_down(m)
+    expect(not has_kb(m) and selected(m)[0] == 2, 'Edit mode does not open pull-down search')
+    m.destroy()
+
+
+def songs_playlist_sort_tests(ctx):
+    """Playlist detail sort sub-card: Playlist Order, Title, Artist, Album, Release Date (with reverse, play order, Last Played, mosaic stability, Edit order)."""
+    expect = ctx.expect
+    head = O['PH_TOP']
+
+    def titles(m):
+        out, buf = [], m.alloc(44)
+        for i in range(model(m, 0)):
+            m.u.mem_write(buf, bytes(44))
+            m.call(model(m, 18), a0=i, a1=buf, count=BIG)
+            t = m.word(buf)
+            out.append(m.read_cstr(t) if t else '')
+        return out
+
+    def open_sort(m):
+        m.tap_at(O['NAV_VIEW_X'] + 23, 25); m.settle()
+        pick(m, 'Sort'); m.settle()
+
+    m = LVG()
+    m.fresh_rows = True  # (playlist sort mutates *pdeq_showlist in place; stock queries return fresh copies)
+    # 4 tracks with distinct title, artist, album, year (one without a valid year = 0)
+    spec = [
+        ('Zulu', 'Beta', 'Sky', 2010, 1, 1),
+        ('Alpha', 'Delta', 'Moon', 2024, 1, 2),
+        ('Echo', 'Alpha', 'Moon', 1995, 1, 1),
+        ('Bravo', 'Charlie', 'Ocean', 0, 1, 1),
+    ]
+    rows = []
+    for j, (t, ar, al, yr, ds, tr) in enumerate(spec):
+        r = m.SG.make_song(m, t, ar, al, rid=300 + j)
+        m.present.add(f'/mnt/mmc/m/{300 + j}.flac')
+        m.setword(r + O['REC_DISC'], 7); m.setword(r + O['REC_ID'], 1000 + j)
+        m.setword(r + O['REC_YEAR'], yr); m.setword(r + O['REC_TRACK'], tr)
+        rows.append(r)
+    m.playlist_songs[7] = rows
+    m.playlist('Mix')
+    orig_mosaic = [m.px(x, 50 + O['PH_COVER_Y'] + y) for x, y in ((100, 60), (220, 60), (100, 140), (220, 140))]
+    expect(titles(m) == ['Zulu', 'Alpha', 'Echo', 'Bravo'], f'default Playlist Order ({titles(m)})')
+
+    # Sort sub-card shows all 5 options
+    open_sort(m)
+    expect(menu(m) == ['Playlist Order', 'Title', 'Artist', 'Album', 'Release Date'],
+           f'Sort sub-card lists the 5 playlist sort options ({menu(m)})')
+
+    # Playlist Order reversed (tap ticked row) and back
+    pick(m, 'Playlist Order'); m.settle()
+    expect(titles(m) == ['Bravo', 'Echo', 'Alpha', 'Zulu'], f'Playlist Order reversed ({titles(m)})')
+    open_sort(m); pick(m, 'Playlist Order'); m.settle()
+    expect(titles(m) == ['Zulu', 'Alpha', 'Echo', 'Bravo'], f'Playlist Order restored ({titles(m)})')
+
+    # Title A-Z and Z-A
+    open_sort(m); pick(m, 'Title'); m.settle()
+    expect(titles(m) == ['Alpha', 'Bravo', 'Echo', 'Zulu'], f'Title A-Z ({titles(m)})')
+    open_sort(m); pick(m, 'Title'); m.settle()
+    expect(titles(m) == ['Zulu', 'Echo', 'Bravo', 'Alpha'], f'Title Z-A ({titles(m)})')
+
+    # Artist A-Z and Z-A
+    open_sort(m); pick(m, 'Artist'); m.settle()
+    expect(titles(m) == ['Echo', 'Zulu', 'Bravo', 'Alpha'], f'Artist A-Z ({titles(m)})')
+    open_sort(m); pick(m, 'Artist'); m.settle()
+    expect(titles(m) == ['Alpha', 'Bravo', 'Zulu', 'Echo'], f'Artist Z-A ({titles(m)})')
+
+    # Album A-Z (Echo track 1 before Alpha track 2 in Moon) and Z-A
+    open_sort(m); pick(m, 'Album'); m.settle()
+    expect(titles(m) == ['Echo', 'Alpha', 'Bravo', 'Zulu'], f'Album A-Z ({titles(m)})')
+    open_sort(m); pick(m, 'Album'); m.settle()
+    expect(titles(m) == ['Zulu', 'Bravo', 'Echo', 'Alpha'], f'Album Z-A ({titles(m)})')
+
+    # Release Date: Newest First (missing year last) and Oldest First (missing year still last)
+    open_sort(m); pick(m, 'Release Date'); m.settle()
+    expect(titles(m) == ['Alpha', 'Zulu', 'Echo', 'Bravo'], f'Release Date Newest First ({titles(m)})')
+    open_sort(m); pick(m, 'Release Date'); m.settle()
+    expect(titles(m) == ['Echo', 'Zulu', 'Alpha', 'Bravo'], f'Release Date Oldest First ({titles(m)})')
+
+    # Mosaic stays in Playlist Order while sorted
+    now_mosaic = [m.px(x, 50 + O['PH_COVER_Y'] + y) for x, y in ((100, 60), (220, 60), (100, 140), (220, 140))]
+    expect(now_mosaic == orig_mosaic, 'playlist cover mosaic stays unchanged across sort orders')
+
+    # Playing a sorted playlist queues in displayed order AND stamps Last Played
+    m.played = None
+    m.tap_row(0, head=head)
+    q_titles = [m.read_cstr(m.word(r + O['REC_TITLE'])) for r in m.played[0]] if m.played else []
+    meta = m.fs.get('/mnt/data/m1plus/playlists-meta', b'')
+    expect(m.played and m.played[1] == 0 and q_titles == ['Echo', 'Zulu', 'Alpha', 'Bravo'] and b'Mix' in meta,
+           f'sorted play queues displayed order and stamps Last Played ({q_titles}, meta={meta!r})')
+    m.call(PSYMS['lvn_close'], count=BIG); m.settle(); m.tick(10)
+
+    # Entering Edit restores true Playlist Order; exiting Edit re-applies active sort
+    m.card(0)
+    expect(selected(m)[0] == 2 and titles(m) == ['Zulu', 'Alpha', 'Echo', 'Bravo'],
+           f'Edit temporarily switches to true Playlist Order ({titles(m)})')
+    tap(m, 30, 25); m.settle()
+    expect(selected(m)[0] == 0 and titles(m) == ['Echo', 'Zulu', 'Alpha', 'Bravo'],
+           f'exiting Edit restores sorted view ({titles(m)})')
+    m.destroy()
+
+    # Regression (P3): Pin Playlist while sorted/reversed stores Playlist Order mosaic keys [0,1,2,3], not [7,6,5,4]
+    m = LVG(n=8)
+    m.fresh_rows = True
+    m.present.add('/tmp/mmc_add'); m.card_mounted = True
+    m.playlist_songs[7] = m.songs[:8]
+    for j, r in enumerate(m.playlist_songs[7]):
+        m.setword(r + O['REC_DISC'], 7); m.setword(r + O['REC_ID'], 1000 + j)
+    m.playlist('Eight')
+    open_sort(m); pick(m, 'Playlist Order'); m.settle()  # reversed: [7..0]
+    m.tap_at(O['NAV_VIEW_X'] + 23, 25); m.settle()
+    pick(m, 'Pin Playlist'); m.settle()
+    pins = m.fs.get('/mnt/mmc/.m1plus/home-pins', b'').decode()
+    want_keys = '\t'.join(f'{album_key(f"Artist {i}", f"Album {i}"):08x}' for i in range(4))
+    expect(want_keys in pins, f'Pin Playlist while reversed keeps Playlist Order cover keys {want_keys} ({pins!r})')
+    m.destroy()
+
+    # Regression (P3): local covers built lazily after opening are picked up on Pin Playlist (both unsorted and reversed)
+    for reverse in (False, True):
+        m = LVG(n=8)
+        m.fresh_rows = True
+        m.present.add('/tmp/mmc_add'); m.card_mounted = True
+        m.playlist_songs[7] = m.songs[:8]
+        for j, r in enumerate(m.playlist_songs[7]):
+            m.setword(r + O['REC_DISC'], 7); m.setword(r + O['REC_ID'], 1000 + j)
+            ap = art_file(album_key(f'Artist {j}', f'Album {j}'))
+            m.files.pop(ap, None); m.present.discard(ap)
+        m.playlist('Lazy')
+        if reverse:
+            open_sort(m); pick(m, 'Playlist Order'); m.settle()
+        for j in range(8):
+            ap = art_file(album_key(f'Artist {j}', f'Album {j}'))
+            m.files[ap] = 4096; m.present.add(ap)
+        m.tap_at(O['NAV_VIEW_X'] + 23, 25); m.settle()
+        pick(m, 'Pin Playlist'); m.settle()
+        pins = m.fs.get('/mnt/mmc/.m1plus/home-pins', b'').decode()
+        expect(want_keys in pins, f'Pin Playlist picks up lazily built local covers (reverse={reverse}, {pins!r})')
+        m.destroy()
+
+    # Regression: multi-disc albums in a local playlist keep disc then track order when sorted by Album or Artist
+    # (playlist rows store the playlist id in REC_DISC, so real disc numbers come from songtable)
+    for pl_id in (7, 0):
+        m = LVG()
+        m.fresh_rows = True
+        # Interleaved disc 1 & disc 2 tracks of "Epic" (plus a CUE pair sharing one path, and a second album "Air")
+        md_spec = [
+            # (title, artist, album, disc, track, path, cue_start, cue_end)
+            ('D2T1', 'Band', 'Epic', 2, 1, '/mnt/mmc/m/epic_d2t1.flac', 0, 0),
+            ('D1T2', 'Band', 'Epic', 1, 2, '/mnt/mmc/m/epic_cue.flac', 200, 400),
+            ('D2T2', 'Band', 'Epic', 2, 2, '/mnt/mmc/m/epic_cue.flac', 400, 600),
+            ('D1T1', 'Band', 'Epic', 1, 1, '/mnt/mmc/m/epic_d1t1.flac', 0, 0),
+            ('Solo', 'Act', 'Air', 1, 1, '/mnt/mmc/m/air.flac', 0, 0),
+        ]
+        lib_rows, pl_rows = [], []
+        for j, (t, ar, al, ds, tr, path, cs, ce) in enumerate(md_spec):
+            lr = m.SG.make_song(m, t, ar, al, rid=500 + j)
+            m.setword(lr + O['REC_PATH'], m.cstr(path))
+            m.setword(lr + O['REC_DISC'], ds); m.setword(lr + O['REC_TRACK'], tr)
+            m.setword(lr + O['REC_CUE_START'], cs); m.setword(lr + O['REC_CUE_END'], ce)
+            lib_rows.append(lr)
+            pr = m.SG.make_song(m, t, ar, al, rid=1000 + j)
+            m.setword(pr + O['REC_PATH'], m.cstr(path))
+            m.setword(pr + O['REC_DISC'], pl_id); m.setword(pr + O['REC_TRACK'], tr)
+            m.setword(pr + O['REC_CUE_START'], cs); m.setword(pr + O['REC_CUE_END'], ce)
+            m.present.add(path)
+            pl_rows.append(pr)
+        m.class_lists[O['CLASS_ALL_SONGS']] = lib_rows
+        m.playlist_songs[pl_id] = pl_rows
+        m.show('songs_open_playlist', pl_id, m.cstr('Multi'))
+        # Title / Release Date do NOT run the disc join query
+        m.queries = []
+        open_sort(m); pick(m, 'Title'); m.settle()
+        open_sort(m); pick(m, 'Release Date'); m.settle()
+        expect(not any('cross join playlist' in q for q in m.queries),
+               f'pl {pl_id}: Title/Release Date skip disc lookup ({m.queries})')
+        # Album A-Z and Z-A: Epic stays D1T1, D1T2, D2T1, D2T2 (not interleaved D2T1, D1T1, D1T2, D2T2)
+        open_sort(m); pick(m, 'Album'); m.settle()
+        want_az = ['Solo', 'D1T1', 'D1T2', 'D2T1', 'D2T2']
+        expect(titles(m) == want_az, f'pl {pl_id}: Album A-Z keeps multi-disc order ({titles(m)})')
+        open_sort(m); pick(m, 'Album'); m.settle()
+        want_za = ['D1T1', 'D1T2', 'D2T1', 'D2T2', 'Solo']
+        expect(titles(m) == want_za, f'pl {pl_id}: Album Z-A keeps multi-disc order within album ({titles(m)})')
+        # Artist A-Z and Z-A: Epic stays D1T1, D1T2, D2T1, D2T2
+        open_sort(m); pick(m, 'Artist'); m.settle()
+        expect(titles(m) == want_az, f'pl {pl_id}: Artist A-Z keeps multi-disc order ({titles(m)})')
+        open_sort(m); pick(m, 'Artist'); m.settle()
+        expect(titles(m) == want_za, f'pl {pl_id}: Artist Z-A keeps multi-disc order within album ({titles(m)})')
+        # Playback order follows the non-interleaved sorted list
+        m.played = None
+        m.tap_row(0, head=head)
+        q_titles = [m.read_cstr(m.word(r + O['REC_TITLE'])) for r in m.played[0]] if m.played else []
+        expect(m.played and m.played[1] == 0 and q_titles == want_za,
+               f'pl {pl_id}: playback queues non-interleaved multi-disc order ({q_titles})')
+        m.call(PSYMS['lvn_close'], count=BIG); m.settle(); m.tick(10)
+        # REC_DISC of playlist rows stays pl_id so Remove from Playlist still works while sorted
+        shown_recs = m.deques[m.word(AP.SHOWLIST)]
+        expect(all(m.s32(r + O['REC_DISC']) == pl_id for r in shown_recs),
+               f'pl {pl_id}: playlist rows keep REC_DISC == pl_id after sort')
+        if pl_id == 7:
+            # Query failure falls back gracefully to Album + track order (without disc numbers),
+            # and does not cache ldb_ok so returning after recovery restores multi-disc order even with unchanged DB stat
+            m.db = {'/mnt/data/database.db': [100, 0, 4096]}
+            m.pl_discs_fail = True
+            open_sort(m); pick(m, 'Album'); m.settle()
+            expect(titles(m) == ['Solo', 'D2T1', 'D1T1', 'D1T2', 'D2T2'],
+                   f'pl {pl_id}: disc query failure falls back to Album+track order ({titles(m)})')
+            m.pl_discs_fail = False
+            m.away()
+            expect(titles(m) == want_az,
+                   f'pl {pl_id}: returning after disc query recovery restores multi-disc order ({titles(m)})')
+            seen = []
+            m.top_main = 0x20001000
+            for _ in range(2): m.tick()
+            m.top_main = WIN
+            for _ in range(4): m.tick(); seen += m.calls
+            expect(('loadLocalClassList', O['CLASS_PLAYLIST_SONGS']) not in seen,
+                   f'pl {pl_id}: subsequent return after complete sort skips reload ({[c[0] for c in seen]})')
+            open_sort(m); pick(m, 'Artist'); m.settle()
+            m.call(PSYMS['lsg_act'], a0=6, a1=0, count=BIG); m.settle()  # row 0 = Solo
+            sheet_page(m); pick(m, 'Remove from Playlist'); m.settle(); m.tick(10)
+            expect(titles(m) == ['D1T1', 'D1T2', 'D2T1', 'D2T2'],
+                   f'pl {pl_id}: Remove from Playlist works while sorted by Artist ({titles(m)})')
+        m.destroy()
+
+    # Regression: playlist Artist/Album sort cache tracks Sort Tags (both st_begin OOM recovery and Use Sort Tags toggle)
+    ST = sibling('sorttags')
+    st_blob = ST.table({(ST.PERSON, 'Band'): 'AAA'})
+    db = '/mnt/data/database.db'
+    # 1. st_begin OOM while Use Sort Tags is ON must not cache ldb_ok; returning after memory recovers applies Sort Tags
+    m = LVG(files={ST.SETTING: b'1\n', ST.ST: st_blob})
+    m.fresh_rows = True; m.db = {db: [100, 0, 4096]}
+    r_act = m.SG.make_song(m, 'Solo', 'Act', 'Air', rid=600)
+    r_band = m.SG.make_song(m, 'Epic', 'Band', 'Sky', rid=601)
+    for j, r in enumerate((r_act, r_band)):
+        m.setword(r + O['REC_DISC'], 7); m.setword(r + O['REC_ID'], 1200 + j)
+    m.playlist_songs[7] = [r_act, r_band]
+    m.show('songs_open_playlist', 7, m.cstr('SortTagPl'))
+    m.calloc_fail_size = len(st_blob) + 2
+    open_sort(m); pick(m, 'Artist'); m.settle()
+    expect(titles(m) == ['Solo', 'Epic'], f'st_begin OOM falls back to raw Artist order ({titles(m)})')
+    m.calloc_fail_size = 0
+    m.away()
+    expect(titles(m) == ['Epic', 'Solo'], f'returning after st_begin OOM recovery applies Sort Tags ({titles(m)})')
+    # 2. Toggling Use Sort Tags OFF -> ON (or ON -> OFF) with unchanged DB reloads and updates order; unchanged return skips reload
+    seen = []
+    m.top_main = 0x20001000
+    for _ in range(2): m.tick()
+    m.top_main = WIN
+    for _ in range(4): m.tick(); seen += m.calls
+    expect(('loadLocalClassList', O['CLASS_PLAYLIST_SONGS']) not in seen,
+           f'unchanged return with Sort Tags loaded skips reload ({[c[0] for c in seen]})')
+    m.fs[ST.SETTING] = b'0\n'
+    m.away()
+    expect(titles(m) == ['Solo', 'Epic'], f'toggling Use Sort Tags OFF with unchanged DB restores raw order ({titles(m)})')
+    m.fs[ST.SETTING] = b'1\n'
+    m.away()
+    expect(titles(m) == ['Epic', 'Solo'], f'toggling Use Sort Tags ON with unchanged DB re-sorts with Sort Tags ({titles(m)})')
+    # 3. Replacing the sort-names table with unchanged DB and switch ON reloads and applies the new table
+    m.fs[ST.ST] = ST.table({(ST.PERSON, 'Band'): 'ZZZ'})
+    m.away()
+    expect(titles(m) == ['Solo', 'Epic'], f'replacing sort-names table with unchanged DB reloads ({titles(m)})')
+    # 4. Sorting while card is unmounted, then remounting card with unchanged DB reloads and applies Sort Tags
+    m.card_mounted = False
+    m.fs[ST.ST] = st_blob
+    m.away()
+    expect(titles(m) == ['Solo', 'Epic'], f'card unmounted falls back to raw Artist order ({titles(m)})')
+    m.card_mounted = True
+    m.away()
+    expect(titles(m) == ['Epic', 'Solo'], f'remounting card with unchanged DB reloads and applies Sort Tags ({titles(m)})')
+    seen = []
+    m.top_main = 0x20001000
+    for _ in range(2): m.tick()
+    m.top_main = WIN
+    for _ in range(4): m.tick(); seen += m.calls
+    expect(('loadLocalClassList', O['CLASS_PLAYLIST_SONGS']) not in seen,
+           f'unchanged sort-names table still skips reload ({[c[0] for c in seen]})')
+    m.destroy()
+
+GENRE_VIEW, HIRES_VIEW = '/mnt/data/m1plus/genre-view', '/mnt/data/m1plus/hi-res-view'
+# A genre's songs as the scan has them: title, artist, the album's number, disc, track. Album 1 is by two artists; album 9 is not of the genre.
+GENRE = [('Delta', 'Cee', 3, 1, 2), ('Alpha', 'Cee', 3, 1, 1), ('Echo', 'Bee', 1, 2, 1), ('Bravo', 'Dee', 1, 1, 2), ('Charlie', 'Bee', 1, 1, 1), ('The Beta', 'Ann', 5, 1, 1), ('Zulu', '', 5, 1, 2)]
+
+class LVGG(LVG):
+    """The genre Rock over the library of LVG: GENRE's songs, on its albums 1, 3 and 5."""
+    def __init__(self, files=(), rows=GENRE, open=True):
+        super().__init__(files=files)
+        self.fresh_rows = True   # (the page sorts the stock list in place)
+        recs = []
+        for i, (t, artist, album, disc, track) in enumerate(rows):
+            r = self.SG.make_song(self, t, artist, f'Album {album}', rid=100 + i); recs.append(r)
+            self.setword(r + O['REC_DISC'], disc); self.setword(r + O['REC_TRACK'], track); self.present.add(f'/mnt/mmc/m/{100 + i}.flac')
+        self.genre_songs['Rock', 0] = recs; self.class_lists[O['CLASS_HIRES']] = recs
+        if open: self.genre()
+
+    def _hook(self, u, address, size, _):
+        if self.handlers.get(address) != 'mclGetInfo': return super()._hook(u, address, size, _)
+        u.reg_write(UC_MIPS_REG_V0, 0); u.reg_write(UC_MIPS_REG_PC, u.reg_read(UC_MIPS_REG_RA))   # the player has no stream
+
+    def genre(self): return self.show('songs_open_genre', self.cstr('Rock'), 0)
+    def words(self):
+        """The "..." card's rows; it is closed again."""
+        self.tap_at(O['NAV_VIEW_X'] + 23, 25); self.settle(); w = menu(self); self.tap_at(20, 400); self.settle(); return w
+    def choose(self, word):
+        self.tap_at(O['NAV_VIEW_X'] + 23, 25); self.settle(); seen = pick(self, word); self.settle(); self.tick(3); return seen
+    def shown(self):
+        """The titles of the list, in its order (the rows of the stock list)."""
+        return [self.read_cstr(self.word(r + O['REC_TITLE'])) for r in self.deques[self.word(AP.SHOWLIST)]]
+    def albums(self):
+        """The numbers of the first two albums of the grid: a cover's colour each."""
+        side = O['GRID_COVER']; at = [(W - 2 * side - 8) // 2 + 70 + k * (side + 8) for k in (0, 1)]
+        return [next((k for k in range(12) if colour(k) == self.px(x, 50 + O['SG_TITLE_H'] + O['GRID_GAP'] + 100)), None) for x in at]
+
+def lettered(rail):
+    """The genre's albums as a list by title, on three letters; rail: the Index Rail setting."""
+    m = LVGG(files={GENRE_VIEW: b'1l200\n', '/mnt/data/m1plus/appearance-index-rail': rail + b'\n'}, open=False)
+    for i, name in ((1, 'Moon'), (3, 'Sun'), (5, 'Zoo')):
+        for r in [m.class_lists[O['CLASS_ALBUMS']][i]] + [r for r, g in zip(m.genre_songs['Rock', 0], GENRE) if g[2] == i]: m.setword(r + O['REC_ALBUM'], m.cstr(name))
+    m.genre(); return m
+
+class Once:
+    """True the at-th time it is asked: one allocation fails."""
+    def __init__(self, at=1): self.left = at
+    def __bool__(self): self.left -= 1; return self.left == 0
+
+def songs_views_tests(ctx):
+    """A genre and Hi-Res: the Albums and the Songs view, each with its own orders."""
+    expect = ctx.expect
+    m = LVGG()
+    expect(m.words() == ['Albums', 'Songs', 'Title', 'Artist', 'Album', 'Select'], f'the songs view: the views, its orders, Select last ({m.words()})')
+    expect(m.shown() == ['Alpha', 'The Beta', 'Bravo', 'Charlie', 'Delta', 'Echo', 'Zulu'] and GENRE_VIEW not in m.fs, f'first the songs by title, "The" skipped ({m.shown()})')
+    m.choose('Title'); expect(m.shown() == ['Zulu', 'Echo', 'Delta', 'Charlie', 'Bravo', 'The Beta', 'Alpha'] and m.fs[GENRE_VIEW] == b'0g21a\n', f'the ticked row turns it round ({m.shown()}, {m.fs.get(GENRE_VIEW)})')
+    m.choose('Artist'); expect(m.shown() == ['The Beta', 'Charlie', 'Echo', 'Alpha', 'Delta', 'Bravo', 'Zulu'] and m.fs[GENRE_VIEW] == b'0g211\n', f'by artist, an album in disc and track order, no artist last ({m.shown()})')
+    m.choose('Artist'); expect(m.shown() == ['Bravo', 'Alpha', 'Delta', 'Charlie', 'Echo', 'The Beta', 'Zulu'], f'Z-A: the artists alone turn round ({m.shown()})')
+    m.choose('Album'); by_album = ['Charlie', 'Bravo', 'Echo', 'Alpha', 'Delta', 'The Beta', 'Zulu']
+    expect(m.shown() == by_album and m.fs[GENRE_VIEW] == b'0g212\n', f'by album: one of two artists stays together ({m.shown()})')
+    m.tap_row(3); q = [m.read_cstr(m.word(r + O['REC_TITLE'])) for r in m.played[0]]
+    expect(m.played[1] == 3 and q == by_album, f'a tap plays the list as it is shown ({q}, {m.played[1]})')
+    m = LVGG(files={GENRE_VIEW: b'0g212\n'}); expect(m.shown() == by_album, 'the order is kept')
+    m.choose('Select'); expect(selected(m)[0] == 1, 'Select')
+    # the albums
+    m = LVGG(); own = lambda: [m.fs.get(f) for f in (SORT_FILE, VIEW, COLS)]; was = own(); m.choose('Albums')
+    expect(m.fs[GENRE_VIEW] == b'1g210\n' and model(m, 0) == 3 and m.albums() == [1, 3], f'the albums that hold a song of it, by artist ({model(m, 0)}, {m.albums()})')
+    expect(m.words() == ['Albums', 'Songs', 'Grid', 'List', 'Title', 'Artist', 'Recently Added', 'Year'], f'with the Albums page\'s rows ({m.words()})')
+    expect(model(m, 24) == 0 and model(m, 25) == 0, 'no Play and Shuffle')
+    m.choose('Artist'); expect(m.albums() == [5, 3] and m.fs[GENRE_VIEW] == b'1g2b0\n', f'turned round ({m.albums()})')
+    m.choose('Title'); m.choose('Grid'); expect(m.fs[GENRE_VIEW] == b'1g300\n' and model(m, 2) == 3, f'three a row ({m.fs[GENRE_VIEW]})')
+    expect(own() == was, f'the Albums page keeps its own ({was}, {own()})')
+    m.choose('List'); expect(m.fs[GENRE_VIEW] == b'1l300\n' and m.px(36, 50 + O['SG_TITLE_H'] + O['SG_HDR_H'] + 30) == colour(1), 'a list, under its letter')
+    copies = lambda: sum(len(d) == 3 for d in m.deques.values())
+    expect(not m.shown() and copies() == 1, f'the songs read for the albums are not kept ({m.shown()}, {copies()})')
+    m.choose('Songs'); expect(m.shown()[0] == 'Alpha' and m.row(0) == colour(3), f'the songs again, in their own order ({m.shown()})')
+    expect(copies() == 0, f'nor the albums under the songs ({copies()})')
+    m = LVGG(files={GENRE_VIEW: b'1l200\n'}); seen = m.tap_at(150, 50 + O['SG_TITLE_H'] + O['SG_HDR_H'] + 30)
+    expect('loadAlbumdetailList' in [c[0] for c in seen], 'a tap opens the album')
+    on, off = lettered(b'1'), lettered(b'0')
+    expect((model(on, 5), model(on, 6)) == (3, 3) and (model(off, 5), model(off, 6)) == (3, 0),
+           f'its list by title has the letters and the rail, no rail with Index Rail off ({[(model(x, 5), model(x, 6)) for x in (on, off)]})')
+    # a song deleted on the album page: its album leaves
+    m = LVGG(files={GENRE_VIEW: b'1g200\n'})
+    m.genre_songs['Rock', 0] = [r for r, g in zip(m.genre_songs['Rock', 0], GENRE) if g[2] != 1]; del m.class_lists[O['CLASS_ALBUMS']][1]
+    m.away()
+    expect(model(m, 0) == 2 and m.albums() == [3, 5], f'in front again it reads the albums again ({model(m, 0)}, {m.albums()})')
+    # Regression: the genre's last song of an album that stays in the library
+    db = '/mnt/data/database.db'; m = LVGG(files={GENRE_VIEW: b'1g200\n'}, open=False); m.db[db] = [1, 0, 10]; m.genre()
+    m.calls = []; m.away(); expect('loadLocalClassList' not in m.names(), 'the database as it was: nothing is read again')
+    m.genre_songs['Rock', 0] = [r for r, g in zip(m.genre_songs['Rock', 0], GENRE) if g[2] != 1]; m.db[db] = [2, 0, 10]; m.away()
+    expect(model(m, 0) == 2 and m.albums() == [3, 5], f'its album leaves ({model(m, 0)}, {m.albums()})')
+    m.deque_fail = Once(); m.db[db] = [3, 0, 10]; m.away(); m.deque_fail = False
+    expect(model(m, 0) == 2, f'a failed read of the library keeps the albums ({model(m, 0)})')
+    m.genre_songs['Rock', 0] = []; m.class_lists[O['CLASS_ALBUMS']] = []; m.db[db] = [4, 0, 10]; m.away()
+    expect(model(m, 0) == 0, f'an empty library has none ({model(m, 0)})')
+    # Regression: the library was read but its filtered copy was not; the database unchanged, the view stayed empty
+    for name, view, open_, n in (('a genre', GENRE_VIEW, lambda m: m.genre(), 3), ('Hi-Res', HIRES_VIEW, lambda m: m.show('songs_open_list', O['HOME_HIRES']), 3),
+                                 ('Recently Added', RV_VIEW, lambda m: m.show('songs_open_list', O['HOME_RECENTADD']), None)):
+        m = LVGG(files={view: b'1g200\n'}, open=False); m.db[db] = [1, 0, 10]; m.deque_fail = Once(2); open_(m); m.deque_fail = False; none = model(m, 0)
+        m.away(); got = model(m, 0)
+        expect(none == 0 and (got == n if n else got > 0), f'{name}: no memory for the albums, they are there on the way back ({none}, {got})')
+    # Regression: a missing file started nothing, yet Now Playing opened on what was playing
+    m = LVGG(); m.present.add('/tmp/mmc_add'); m.setword(pod.DATA['PLAY_QUEUE'][0], m.new_deque(m.songs)); m.play_pos = 0
+    m.present.discard(m.read_cstr(m.word(m.deques[m.word(AP.SHOWLIST)][1] + O['REC_PATH']))); m.played = None; m.tap_row(1)
+    up = m.call(PSYMS['lvp_on'], count=100000); said = m.read_cstr(PSYMS['lvh_tst'])
+    expect((m.played, up, said) == (None, 0, 'File not found'), f'a missing file: said, no Now Playing over the list ({m.played}, {up}, {said!r})')
+    m.tap_row(0); expect(m.played and m.call(PSYMS['lvp_on'], count=100000) == 1, 'a song that is there opens it')
+    # the other lists
+    m = LVGG(open=False); m.show('songs_open_list', O['HOME_HIRES']); m.choose('Album')
+    expect(m.fs.get(HIRES_VIEW) == b'0g212\n' and GENRE_VIEW not in m.fs and m.shown() == by_album, f'Hi-Res keeps its own ({m.shown()})')
+    m = LVGG(files={RV_VIEW: b'1\n'}, open=False); m.show('songs_open_list', O['HOME_RECENTADD'])
+    expect(m.words() == ['Albums', 'Songs', 'Grid', 'List'], f'Recently Added is newest first: no orders ({m.words()})')
+    m.choose('List'); expect(m.fs[RV_VIEW] == b'1l210\n' and m.px(36, 50 + O['SG_TITLE_H'] + 30) == colour(0) and model(m, 5) == 0, 'its albums as a list, without letters')
+    m.choose('Songs'); expect(m.words() == ['Albums', 'Songs', 'Select'], f'its songs ({m.words()})')
+    m.destroy(); kept = list(m.owned.values())
+    expect(kept in ([], [65536]) and not m.bitmaps, f'closed, the page frees every block ({kept})')
 
 def songs_life_tests(ctx):
     """Another list over the stock one, a page over it, Recently Added's albums, the end."""
@@ -3302,7 +4035,7 @@ def songs_life_tests(ctx):
     seen = m.tap_at(x0 + 70, 50 + O['SG_TITLE_H'] + gap + 100)
     expect('loadAlbumdetailList' in [c[0] for c in seen], 'a tap opens the album')
     m = LVG(files={RV_VIEW: b'1\n'}); m.show('songs_open_list', O['HOME_RECENTADD']); m.card(1)
-    expect(m.fs.get(RV_VIEW) == b'0\n' and m.row(0) == colour(0), 'the Songs row of its card shows the songs, and is kept')
+    expect(m.fs.get(RV_VIEW) == b'0g210\n' and m.row(0) == colour(0), 'the Songs row of its card shows the songs, and is kept')
     # Regression: Shuffle + Control Center/overlay park + return to Songs must not flash blank song titles/artists.
     # Test both (a) Shuffle invalidating *PDEQ_SHOWLIST and (b) another page replacing *PDEQ_SHOWLIST while parked.
     def row0_ink(m):
@@ -3436,6 +4169,90 @@ def songs_life_tests(ctx):
     m.call(PSYMS['vol_key_open'], a0=ev, a1=1, count=BIG)
     expect(m.word(pod.DATA['G_VOLUME'][0]) == 42 and [m.px(x, 24) for x in range(80, 220, 8)] == before_hud,
            'pocket volume key while screen off steps volume without drawing ghost HUD')
+    # Foreground return gating: Songs, Favorites, Most Played and Playlists skip myfav and list reloads when DB and fs_epoch are unchanged
+    def bounce_lsg(mm):
+        seen = []
+        mm.top_main = 0x20001000
+        for _ in range(2): mm.tick()
+        mm.top_main = WIN
+        for _ in range(4): mm.tick(); seen += mm.calls
+        return seen
+    db = '/mnt/data/database.db'
+    # 1. Songs: returning with unchanged DB runs zero myfav and zero song queries; fs_dirty triggers one myfav reload;
+    #    ordinary Songs list read does not stat database.db for ldb
+    m = LVG(); m.db = {db: [100, 0, 4096]}; m.show()
+    fav_n = len(getattr(m, 'fav_queries', []))
+    m.calls = []
+    m.call(PSYMS['lsg_read'], count=BIG)
+    expect(not any(c[0] == '__xstat' and db in str(c[1]) for c in m.calls),
+           f'Songs lsg_read skips lib_db_sig stat calls ({[c for c in m.calls if c[0] == "__xstat"]})')
+    seen = bounce_lsg(m)
+    expect(len(getattr(m, 'fav_queries', [])) == fav_n and not any(c[0] == 'loadLocalClassList' for c in seen),
+           f'Songs return with unchanged DB skips myfav and song queries (fav {fav_n}->{len(getattr(m, "fav_queries", []))})')
+    m.call(PSYMS['fs_dirty'], count=10000)
+    bounce_lsg(m)
+    expect(len(getattr(m, 'fav_queries', [])) == fav_n + 1,
+           f'Songs return after fs_dirty reloads myfav once ({fav_n}->{len(getattr(m, "fav_queries", []))})')
+    m.destroy()
+    # 2. Favorites: unchanged return skips reload; fs_dirty (epoch) reloads even with same DB stat; DB mtime bump reloads too
+    m = LVG(); m.db = {db: [100, 0, 4096]}; m.show('songs_open_list', O['HOME_FAV'])
+    fav_n = len(getattr(m, 'fav_queries', []))
+    seen = bounce_lsg(m)
+    expect(('loadLocalClassList', O['CLASS_FAV']) not in seen and len(getattr(m, 'fav_queries', [])) == fav_n,
+           f'Favorites return with unchanged DB and epoch skips reload ({[c[0] for c in seen]})')
+    m.call(PSYMS['fs_dirty'], count=10000)
+    seen = bounce_lsg(m)
+    expect(('loadLocalClassList', O['CLASS_FAV']) in seen, 'Favorites return after fs_dirty reloads even with same DB stat')
+    m.db[db][0] += 1
+    seen = bounce_lsg(m)
+    expect(('loadLocalClassList', O['CLASS_FAV']) in seen, 'Favorites return after DB mtime bump reloads')
+    m.destroy()
+    # 3. Most Played and Playlist: unchanged return skips reload; DB mtime bump reloads
+    m = LVG(); m.db = {db: [100, 0, 4096]}; m.class_lists[O['CLASS_OFTEN']] = list(m.songs)
+    m.show('songs_open_list', O['HOME_MOST'])
+    expect(('loadLocalClassList', O['CLASS_OFTEN']) not in bounce_lsg(m), 'Most Played return with unchanged DB skips reload')
+    m.db[db][0] += 1
+    expect(('loadLocalClassList', O['CLASS_OFTEN']) in bounce_lsg(m), 'Most Played return after DB mtime bump reloads')
+    m.destroy()
+    m = LVG(); m.db = {db: [100, 0, 4096]}; m.playlist()
+    expect(('loadLocalClassList', O['CLASS_PLAYLIST_SONGS']) not in bounce_lsg(m), 'Playlist return with unchanged DB skips reload')
+    m.db[db][0] += 1
+    expect(('loadLocalClassList', O['CLASS_PLAYLIST_SONGS']) in bounce_lsg(m), 'Playlist return after DB mtime bump reloads')
+    m.destroy()
+    # 4. Empty/failed initial Favorites read does not cache ldb_ok so return retries
+    m = LVG(); m.db = {db: [100, 0, 4096]}; m.class_lists[O['CLASS_FAV']] = []
+    m.show('songs_open_list', O['HOME_FAV'])
+    m.class_lists[O['CLASS_FAV']] = list(m.songs)
+    expect(('loadLocalClassList', O['CLASS_FAV']) in bounce_lsg(m), 'empty initial Favorites read retries on return')
+    m.destroy()
+    # 5. In-window Now Playing return (lsg.stale -> lsg_again) skips queries when unchanged, and reloads after fs_dirty
+    m = LVG(); m.db = {db: [100, 0, 4096]}; m.show('songs_open_list', O['HOME_FAV'])
+    m.pill(0)
+    expect(m.call(PSYMS['lvp_on'], count=100000) == 1, 'Play opens Now Playing over Favorites')
+    fav_n = len(getattr(m, 'fav_queries', []))
+    m.calls = []
+    m.call(PSYMS['lvn_close'], count=100000)
+    seen = []
+    for _ in range(40):
+        m.tick(1); seen += m.calls
+        if m.call(PSYMS['lvp_on'], count=100000) == 0:
+            break
+    for _ in range(4): m.tick(1); seen += m.calls
+    expect(len(getattr(m, 'fav_queries', [])) == fav_n and ('loadLocalClassList', O['CLASS_FAV']) not in seen,
+           f'returning from in-window Now Playing to Favorites skips myfav and list reload ({len(getattr(m, "fav_queries", []))}, {[c[0] for c in seen if c[0] == "loadLocalClassList"]})')
+    m.pill(0)
+    m.call(PSYMS['fs_dirty'], count=10000)
+    m.calls = []
+    m.call(PSYMS['lvn_close'], count=100000)
+    seen = []
+    for _ in range(40):
+        m.tick(1); seen += m.calls
+        if m.call(PSYMS['lvp_on'], count=100000) == 0:
+            break
+    for _ in range(4): m.tick(1); seen += m.calls
+    expect(('loadLocalClassList', O['CLASS_FAV']) in seen,
+           'returning from in-window Now Playing after fs_dirty reloads Favorites')
+    m.destroy()
 
 # LVGL Folders (patch/lvfolders.c), over the stock folder model of test/pod/folders.py
 FOL, RM = sibling('folders'), sibling('rowmenu')
@@ -3481,7 +4298,7 @@ class LVFO(LVM):
 
     def card(self, i):
         """The card's row i."""
-        self.dots(); seen = self.tap_at(280, CARD + i * 44 + 22); self.tick(30)
+        self.dots(); seen = self.tap_at(280, card_y(self, i)); self.tick(30)
         return seen
 
     def hold(self, name):
@@ -3500,8 +4317,9 @@ class LVFO(LVM):
 
     def words(self): return menu(self)
 
-def lv_folders(flag=None, fs=None, open_it=True, panel=False):
-    m = FOL.folder_machine() if flag is None else FOL.cover_machine(flag)
+def lv_folders(flag=None, fs=None, open_it=True, panel=False, lib=None, covered=None):
+    m = FOL.folder_machine() if flag is None else FOL.cover_machine(
+        flag, lib=FOL.LIB if lib is None else lib, covered=FOL.COVERED if covered is None else covered)
     RM.with_menu(m); m.pk_ret = 1
     m.__class__ = type('LV' + type(m).__name__, (LVFO, type(m)), {})
     m.windows = {'m1plus_lvgl': WIN}
@@ -3582,11 +4400,17 @@ def folders_play_tests(ctx):
         seen = m.tap_at(x, y)
         for _ in range(120): m.tick(); seen += m.calls
         return seen
-    m = music(); calls = run(m, 150, m.row_y('02 Freddie Freeloader.FLAC'))
+    def shuffled():
+        m = music(fs={SHUFFLED: b'1\n'}); m.mode = O['MODE_REPEAT_ONE']
+        m.present.update(f'/mnt/mmc/Music/{e[-1] if len(e) < 3 else e[2]}' for e in FOL.TREE['/mnt/mmc/Music'] if e[0] == T_FILE)
+        return m
+    m = shuffled(); calls = run(m, 150, m.row_y('02 Freddie Freeloader.FLAC'))
     expect(loads(calls) == [('loadSongList', '02 Freddie Freeloader.FLAC', 0, 1)], f'a tap on a file plays the folder from it, class 1 ({loads(calls)})')
+    expect(m.played and play_mode(m) == (O['MODE_REPEAT_ONE'], b'1\n'), f'Shuffle and Repeat one stay on ({play_mode(m)})')
     pill = 50 + O['SG_PILL_Y'] + O['SG_PILL_H'] // 2
-    m = music(); calls = run(m, O['SG_PILL_X0'] + 60, pill)
+    m = shuffled(); calls = run(m, O['SG_PILL_X0'] + 60, pill)
     expect(loads(calls) == [('loadSongList', '01 So What.flac', 0, 1)], f'Play: the first file shown ({loads(calls)})')
+    expect(m.played and play_mode(m) == (O['MODE_ORDER'], b'0\n'), f'in order: both go off ({play_mode(m)})')
     m = music(); calls = run(m, O['SG_PILL_X1'] + 60, pill)
     expect(len(loads(calls)) == 1 and loads(calls)[0][1][:2] in ('01', '02', '03'), f'Shuffle: an audio file of the folder ({loads(calls)})')
     m = lv_folders(); m.tap_row('SD')
@@ -3677,8 +4501,11 @@ def folders_m3u_tests(ctx):
 
 def folders_sheet_tests(ctx):
     expect = ctx.expect
-    m = music(); m.hold('02 Freddie Freeloader.FLAC')
-    expect(m.words() == ['Pin Song', 'Add to Playlist', 'Favorite', 'Get Info', 'Play Next', 'Play After'], f'held on a file: the track sheet ({m.words()})')
+    m = music()
+    for r in (r for d in m.deques.values() for r in d if r and m.read_cstr(m.word(r + O['REC_NAME'])) == '02 Freddie Freeloader.FLAC'):   # (stock's folder records have no tags)
+        for field in ('REC_ALBUM', 'REC_ARTIST'): m.setword(r + O[field], m.cstr(''))
+    m.hold('02 Freddie Freeloader.FLAC')
+    expect(m.words() == ['Add to Playlist', 'Favorite', 'Play Next', 'Play After'], f'held on a file: the track sheet ({m.words()})')
     calls = m.sheet('Play Next')
     expect(len(m.up_calls) == 1 and m.read_cstr(m.word(m.up_calls[0][0][0] + O['REC_NAME'])) == '02 Freddie Freeloader.FLAC' and 'loadSongList' not in names(calls), 'Play Next queues the held file; the release played nothing')
     m.hold('01 So What.flac'); m.sheet('Add to Playlist')
@@ -3805,7 +4632,92 @@ def folders_cover_tests(ctx):
     pix = FOL.PIX['Kind of Blue']
     expect(m.px(28, y + 26) == pix and m.px(8, y + 6) != pix, f'a folder shows a 40 px cover at x 8, corners cut ({m.px(28, y + 26):x})')
     q = [s for s in m.queries if 'where fileurl' in s]
-    expect(len(q) == len(set(q)) and len(q) == len(m.rows()), f'one lookup a row in view ({len(q)}, {len(m.rows())})')
+    expect(len(q) == 1, f'one batch prefix query for the whole directory ({len(q)}, {q})')
+    # Enter Music (mix of subfolder + files): one batch query covers both subfolder and files, re-sort adds zero queries
+    m.queries = []
+    m.tap_row('Music'); m.tick(60); m.settle()
+    q2 = [s for s in m.queries if 'where fileurl' in s]
+    yf = m.row_y('01 So What.flac') - 26
+    yd = m.row_y('Kind of Blue') - 26
+    expect(len(q2) == 1 and m.px(28, yf + 26) == pix and m.px(28, yd + 26) == pix,
+           f'subfolder and files both get covers from one batch query ({len(q2)}, file={m.px(28, yf + 26):x}, dir={m.px(28, yd + 26):x})')
+    m.queries = []
+    m.card(2); m.tick(20); m.settle()   # reverse Name sort in same directory
+    expect(not [s for s in m.queries if 'where fileurl' in s], 're-sorting the same directory reuses the batch cover map')
+    m.destroy()
+    left = [n for n in m.owned.values() if n != 65536]
+    expect(not left, f'folders cover teardown frees every block ({left})')
+    # Regression P1 (folders.c): 64-album folder must not fopen cover files for off-screen rows during batch query
+    many_dirs = [(T_DIR, f'Alb{i:03d}') for i in range(64)]
+    many_lib = [(f'/mnt/mmc/Many/Alb{i:03d}/01.flac', 'Art', f'ManyAlb{i:03d}') for i in range(64)]
+    old_sd = FOL.TREE['/mnt/mmc']
+    FOL.TREE['/mnt/mmc'] = old_sd + [(T_DIR, 'Many')]
+    FOL.TREE['/mnt/mmc/Many'] = many_dirs
+    for i in range(64):
+        FOL.PIX[f'ManyAlb{i:03d}'] = 0xff200000 | (i * 3)
+    try:
+        mm = lv_folders(flag=1, lib=FOL.LIB + many_lib, covered={**FOL.COVERED, **{f'ManyAlb{i:03d}': 'Art' for i in range(64)}})
+        mm.tap_row('SD'); mm.tick(5)
+        mm.queries = []
+        mm.xstats = []
+        mm.fopens = []
+        mm.tap_row('Many')
+        q_many = [s for s in mm.queries if 'where fileurl' in s]
+        cov_stats = {p for p in mm.xstats if '/.m1plus/covers/' in p}
+        expect(len(q_many) == 1 and 1 <= len(cov_stats) <= 18,
+               f'64-album folder runs 1 SQL query and defers cover stats to visible/lookahead rows (q={len(q_many)}, distinct_stats={len(cov_stats)})')
+        mm.destroy()
+    finally:
+        FOL.TREE['/mnt/mmc'] = old_sd
+        FOL.TREE.pop('/mnt/mmc/Many', None)
+        for i in range(64):
+            FOL.PIX.pop(f'ManyAlb{i:03d}', None)
+    # Regression P2 (lvfolders.c): entering a child dir that reuses deque handle, count & first-record address drops parent cache
+    old_sd2 = FOL.TREE['/mnt/mmc']
+    FOL.TREE['/mnt/mmc'] = old_sd2 + [(T_DIR, 'Parent')]
+    FOL.TREE['/mnt/mmc/Parent'] = [(T_DIR, 'Alpha'), (T_DIR, 'DirA')]
+    FOL.TREE['/mnt/mmc/Parent/Alpha'] = [(T_FILE, 'x.flac')]
+    FOL.TREE['/mnt/mmc/Parent/DirA'] = [(T_FILE, 'a.flac'), (T_FILE, 'b.flac')]
+    alias_lib = [
+        ('/mnt/mmc/Parent/Alpha/x.flac', 'Art', 'ParentAlb'),
+        ('/mnt/mmc/Parent/DirA/a.flac', 'Art', 'ChildAlb'),
+    ]
+    FOL.PIX['ParentAlb'], FOL.PIX['ChildAlb'] = 0xffaa1122, 0xff22bb44
+    try:
+        ma = lv_folders(flag=1, lib=FOL.LIB + alias_lib, covered={**FOL.COVERED, 'ParentAlb': 'Art', 'ChildAlb': 'Art'})
+        ma.tap_row('SD'); ma.tick(5)
+        ma.tap_row('Parent'); ma.tick(5)
+        parent_rec0 = ma.shown[0]
+        orig_flist = ma.f_list
+        def alias_flist():
+            if ma.path == '/mnt/mmc/Parent/DirA':
+                # Reuse exact same deque handle, count=2, and first record address parent_rec0
+                ma.setword(parent_rec0 + O['REC_TYPE'], T_FILE)
+                ma.setword(parent_rec0 + O['REC_NAME'], ma.cstr('a.flac'))
+                ma.setword(parent_rec0 + O['REC_PATH'], ma.cstr('/mnt/mmc/Parent/DirA/a.flac'))
+                rec1 = ma.record(path='/mnt/mmc/Parent/DirA/b.flac', name='b.flac')
+                ma.setword(rec1 + O['REC_TYPE'], T_FILE)
+                ma.shown = [parent_rec0, rec1]
+                ma.deques[ma.shown_h] = ma.shown
+                ma.setword(FOL.SHOWLIST, ma.shown_h)
+                ma.setword(FOL.LAYER, ma.layer)
+                return
+            orig_flist()
+        ma.f_list = alias_flist
+        ma.queries = []
+        ma.tap_row('DirA'); ma.tick(10)
+        q_child = [s for s in ma.queries if 'where fileurl' in s]
+        yc = ma.row_y('a.flac') - 26
+        expect(len(q_child) == 1 and ma.px(28, yc + 26) == FOL.PIX['ChildAlb'],
+               f'entering child dir with aliased deque/first/count resets cover cache (q={len(q_child)}, px={ma.px(28, yc + 26):x})')
+        ma.destroy()
+    finally:
+        FOL.TREE['/mnt/mmc'] = old_sd2
+        FOL.TREE.pop('/mnt/mmc/Parent', None)
+        FOL.TREE.pop('/mnt/mmc/Parent/Alpha', None)
+        FOL.TREE.pop('/mnt/mmc/Parent/DirA', None)
+        FOL.PIX.pop('ParentAlb', None)
+        FOL.PIX.pop('ChildAlb', None)
     m = lv_folders(flag=0); m.tap_row('SD'); m.tick(20)
     expect(not [s for s in m.__dict__.get('queries', []) if 'where fileurl' in s], 'the switch off: the library is never asked')
 
@@ -3915,6 +4827,25 @@ def queue_open_tests(ctx):
     m.tap_at(290, 45); m.settle(); m.tick(10)
     expect(qn(m) == 0, 'its Clear works there')
     m.destroy()
+    # Stationary burst cover decode: Queue loads multiple distinct visible album covers in one tick
+    mb = playing(tracks=16)
+    for idx, rec in enumerate(mb.songs):
+        al = f'BurstAlb{idx}'; ar = f'BurstArt{idx}'
+        mb.setword(rec + O['REC_ALBUM'], mb.cstr(al))
+        mb.setword(rec + O['REC_ARTIST'], mb.cstr(ar))
+        k = mb.call(PSYMS['cc_album_key'], a0=rec, count=100000)
+        p = art_file(k)
+        mb.present.add(p); mb.files[p] = 1024
+        mb.images['file://' + p] = (ART, ART, art(idx + 1))
+    mb.play(mb.songs, 1)
+    mb.tap_at(288, 420); mb.settle(); mb.tick(10)
+    # Advance to track 7 while Queue is open & stationary -> 6 new visible Up Next rows burst-decode in one tick
+    mb.play_pos = 7; mb.us += 600000
+    mb.calls = []
+    mb.call(PSYMS['lvk_work'], count=BIG)
+    decoded = [c for c in mb.calls if c[0] == 'widget_load_image']
+    expect(len(decoded) >= 4, f'stationary Queue bursts multiple visible covers in one tick ({len(decoded)})')
+    mb.destroy()
     # The Queue line travels with the list until it reaches the grabber at offset 122.
     for off in (90, 122):
         m = queued()
@@ -3923,6 +4854,32 @@ def queue_open_tests(ctx):
         m.drag(y, y + 250, 10, x=100); m.settle()
         expect(qup(m) == 0 and m.up() == 1, f'pulling the visible Queue line closes the page at offset {off}')
         m.destroy()
+    # Uncached playing track: Queue header falls back to Now Playing's /tmp cover once parsed, waits while busy, ignores stale parsed path
+    mt = playing()
+    rec0 = mt.songs[0]
+    k0 = mt.call(PSYMS['cc_album_key'], a0=rec0, count=100000)
+    mt.present.discard(art_file(k0)); mt.files.pop(art_file(k0), None)
+    mt.reports(0, (220, 30, 30))
+    mt.tap_at(288, 420); mt.settle(); mt.tick(10)
+    hx, hy = O['LIST_ART_X'] + O['LIST_ART'] // 2, 28 + O['LIST_ART'] // 2
+    p_hit = mt.px(hx, hy)
+    expect((p_hit & 0xff) > 180 and ((p_hit >> 8) & 0xff) < 60, f'uncached playing track uses /tmp cover in Queue header ({p_hit:#x})')
+    mt.tap_at(160, 12); mt.settle()
+    # Stale COVER_PARSED (another track) must not bleed into Queue header
+    mt.parsed(1)
+    mt.tap_at(288, 420); mt.settle(); mt.tick(10)
+    p_stale = mt.px(hx, hy)
+    expect((p_stale & 0xff) < 120, f'stale /tmp cover for another path is not shown in Queue header ({p_stale:#x})')
+    mt.tap_at(160, 12); mt.settle()
+    # Busy while opening: waits and updates header cover once demo finishes parsing
+    mt.setword(pod.DATA['COVER_SRC'][0], O['COVER_SRC_BUSY'])
+    mt.tap_at(288, 420); mt.settle(); mt.tick(10)
+    p_busy = mt.px(hx, hy)
+    mt.setword(pod.DATA['COVER_SRC'][0], O['COVER_SRC_FOLDER']); mt.parsed(0)
+    mt.us += 600000; mt.call(PSYMS['lvk_work'], count=BIG); mt.tick(5)
+    p_done = mt.px(hx, hy)
+    expect((p_busy & 0xff) < 120 and (p_done & 0xff) > 180, f'busy header cover retries once parsed ({p_busy:#x} -> {p_done:#x})')
+    mt.destroy()
 
 def queue_use_tests(ctx):
     """A row plays, Shuffle, Repeat, Clear, the held row's sheet, the player moving on."""
@@ -4021,7 +4978,7 @@ def queue_use_tests(ctx):
                f'Shuffle off follows the playing track after {"Remove" if single else "Clear"} and Undo')
         m.destroy()
     m = queued(); before = qpaths(m); m.point('down', 120, qrow(1)); m.tick(45); m.point('up', 120, qrow(1)); m.tick(20)
-    expect(menu(m) == ['Play Next', 'Play After', 'Favorite', 'Add to Playlist', 'player_albuminfo', 'player_songerinfo', 'Remove from Queue'],
+    expect(menu(m) == ['Go to Album', 'Go to Artist', 'Add to Playlist', 'Favorite', 'Play Next', 'Play After', 'Remove from Queue'],
            f'a held row has the full queue sheet ({menu(m)})')
     pick(m, 'Play Next'); m.settle(); m.tick(20); after = qpaths(m)
     expect(after[2] == before[3] and after[3] == before[2], f'Play Next moves it up ({after[2:4]})')
@@ -4045,7 +5002,7 @@ def queue_use_tests(ctx):
     expect(not any(r[1] == playing_p for r in m.fav_rows),
            f'Queue header Star toggles favorite off on second tap ({m.fav_rows})')
     m.tap_at(294, 48); m.settle(); m.tick(10)
-    expect(menu(m) == ['player_albuminfo', 'player_songerinfo', 'Add to Playlist'],
+    expect(menu(m) == ['Go to Album', 'Go to Artist', 'Add to Playlist'],
            f'Queue header "..." opens trimmed single-page basic sheet without Display Mode, Sleep Timer or Delete ({menu(m)})')
     m.tap_at(20, 20); m.settle(); m.tick(10)   # dismiss sheet
     # Up Next row Add to Playlist, Go to Album and Go to Artist (both found -> opens artist page, and missing -> Not found)
@@ -4060,18 +5017,18 @@ def queue_use_tests(ctx):
     expect(bool(seen_pick), 'queue row Add to Playlist opens playlist picker')
     m = queued(); seen_alb = _hit(m, 'cc_open_album')
     m.point('down', 120, qrow(1)); m.tick(45); m.point('up', 120, qrow(1)); m.tick(20)
-    pick(m, 'player_albuminfo'); m.tick(4)
+    pick(m, 'Go to Album'); m.tick(4)
     expect(bool(seen_alb), 'queue row Go to Album opens album page')
     m = queued(); seen_art_open = _hit(m, 'pm_artist_open')
     art_name = m.read_cstr(m.word(m.deques[m.word(pod.DATA['PLAY_QUEUE'][0])][3] + O['REC_ARTIST']))
     m.class_lists[O['CLASS_ARTISTS']] = [m.record(title=art_name, artist=art_name, rid=1)]
     m.point('down', 120, qrow(1)); m.tick(45); m.point('up', 120, qrow(1)); m.tick(20)
-    pick(m, 'player_songerinfo'); m.tick(4)
+    pick(m, 'Go to Artist'); m.tick(4)
     expect(bool(seen_art_open) and m.read_cstr(PSYMS['lvh_tst']) != 'Not found',
            f'queue row Go to Artist opens artist page when artist exists ({seen_art_open}, {art_name!r})')
     m = queued(); seen_art = _hit(m, 'pm_goto_names')
     m.point('down', 120, qrow(1)); m.tick(45); m.point('up', 120, qrow(1)); m.tick(20)
-    pick(m, 'player_songerinfo'); m.tick(4)
+    pick(m, 'Go to Artist'); m.tick(4)
     expect(bool(seen_art) and m.read_cstr(PSYMS['lvh_tst']) == 'Not found',
            f'queue row Go to Artist calls pm_goto_names and toasts Not found when artist absent ({seen_art}, {m.read_cstr(PSYMS["lvh_tst"])!r})')
     # Server track Queue header Star syncs when sba_gen moves (e.g. rejected star reverts icon on next lvk_look)
@@ -4374,7 +5331,7 @@ def queue_block_tests(ctx):
            f'missing History file toasts Not found ({m.read_cstr(PSYMS["lvh_tst"])!r})')
     # C9: long-pressing a History row opens full sheet (Play Next / Play After / Favorite / Add to Playlist / Go to Album / Go to Artist)
     m.point('down', 120, hrow(0)); m.tick(45); m.point('up', 120, hrow(0)); m.tick(20)
-    expect(menu(m) == ['Play Next', 'Play After', 'Favorite', 'Add to Playlist', 'player_albuminfo', 'player_songerinfo'],
+    expect(menu(m) == ['Go to Album', 'Go to Artist', 'Add to Playlist', 'Favorite', 'Play Next', 'Play After'],
            f'C9: History long-press opens full sheet ({menu(m)})')
     m.up_calls.clear()
     pick(m, 'Play Next'); m.settle(); m.tick(10)
@@ -4923,4 +5880,111 @@ def shared_model_tests(ctx):
            f'the LVL_TITLE status line {line[0]} stays clear of the pill {pill[0]}')
     m.destroy()
 
-SECTIONS = [under_tests, stack_tests, deep_tests, page_tests, fullscreen_tests, albums_shape_tests, albums_order_tests, albums_motion_tests, albums_panel_tests, albums_coast_tests, album_way_tests, album_page_tests, glyph_store_tests, album_tracks_tests, album_menu_tests, album_alone_tests, album_bars_tests, album_cover_tests, np_way_tests, np_stale_tests, np_touch_tests, np_lyrics_tests, np_sung_tests, np_info_tests, np_facts_tests, np_bar_tests, np_top_tests, np_roll_tests, np_full_tests, np_entry_tests, albums_tap_tests, albums_life_tests, playlists_page_tests, playlists_use_tests, playlists_select_tests, playlists_picker_tests, artists_list_tests, artists_row_tests, artist_albums_tests, artist_stack_tests, songs_page_tests, songs_card_tests, songs_select_tests, songs_delete_files_tests, songs_sheet_tests, songs_playlist_tests, songs_edit_tests, songs_life_tests, folders_open_tests, folders_level_tests, folders_play_tests, folders_card_tests, folders_select_tests, folders_m3u_tests, folders_sheet_tests, folders_park_tests, folders_pin_tests, folders_walk_tests, folders_cover_tests, np_flow_tests, accent_tests, light_tests, np_blur_tests, np_turn_tests, np_small_tests, lists_press_tests, lists_fade_tests, lists_rail_tests, lists_lift_tests, lists_pull_tests, lists_swipe_tests, queue_open_tests, queue_blank_tests, queue_use_tests, queue_sort_tests, queue_swipe_tests, queue_block_tests, shared_model_tests]
+
+def mode_pull_tests(ctx):
+    """Vinyl and VU Meter over Now Playing: pulled down they uncover it, dimmed, with the track of now (patch/pagepull.c)."""
+    expect = ctx.expect; fs_win = 0x24320000; red = (200, 20, 30); PH = 480
+    for name, entry in (('vinyl', 'vinyl_open'), ('vu', 'vupage_open')):
+        mod = sibling(name)
+        for bare in (False, True):
+            m = playing(bare=bare); m.settle(); m.handlers.pop(PSYMS[entry], None); m.status = 3
+            for n in mod.A.NAMES: im = mod.asset_image(n); m.images[n] = (*im.size, im.tobytes())
+            m.windows['m1plus_lvgl_fs'] = fs_win
+            expect(m.call(PSYMS[entry], count=BIG) == 0, f'{name}: opens over Now Playing'); m.top_main = fs_win; m.tick(90)
+            under = lambda: bytes(m.u.mem_read(m.call(PSYMS['lvh_under_pixels'], count=100000) & 0xffffffff, W * H * 4))
+            word = lambda f, x, y: struct.unpack_from('<I', f, (y * W + x) * 4)[0]
+            rest = m.frame(); now = under(); was = now
+            m.reports(2, red); m.status = 3; n = m.until(lambda: word(under(), 160, 200) == rgba(*red), 300); m.tick(60)
+            expect(under() != was, f'{name}: another track: the page under it has its cover ({n} ticks)')
+            rest, now = m.frame(), under()
+            m.point('down', 100, 150); m.tick()
+            for y in (180, 260, 364): m.point('move', 100, y); m.tick()
+            m.tick(2); f = m.frame(); d = 200
+            expect(len(f) == W * PH * 4 and f[d * W * 4:] == rest[:(PH - d) * W * 4], f'{name}: held {d} px down')
+            dim = 255 - (PH - d) * 176 // PH
+            off = [(x, y) for y in range(30, d, 7) for x in range(3, W, 13) for c in range(3)
+                   if abs(f[(y * W + x) * 4 + c] - now[((y - 30) * W + x) * 4 + c] * dim // 255) > 3]
+            expect(not off, f'{name}: above it Now Playing, dimmed ({len(off)}, {off[:3]})')
+            if not bare: Image.frombytes('RGBA', (W, PH), f).convert('RGB').save(os.path.join(ROOT, 'out', 'preview', f'{name}-emu-pull.png'))
+            m.calls = []; m.point('up', 100, 364); seen = []
+            for _ in range(20): m.tick(); seen += [c[0] for c in m.calls]
+            expect(seen.count('navigator_back') == 1, f'{name}: let go it leaves ({seen.count("navigator_back")})')
+            f = m.frame(); expect(f[30 * W * 4:] == now, f'{name}: its last frame is Now Playing as it is')
+            fn, cx = m.bound[(fs_win, O['EVT_DESTROY'])]; m.call(fn, a0=cx, a1=0, count=BIG); m.top_main = WIN; m.tick(5); m.settle()
+            expect(m.up(), f'{name}: Now Playing is in front'); m.destroy(); expect(not m.bitmaps, f'{name}: every bitmap is freed')
+
+def over_playing(name, make=None, fs_win=0x24320000):
+    """Vinyl, VU Meter or Cassette open over Now Playing (`make`: that machine, playing() without one), and what is under it."""
+    mod = sibling(name); entry = {'vinyl': 'vinyl_open', 'vu': 'vupage_open', 'tape': 'tape_open'}[name]
+    m = make() if make else playing(); m.handlers.pop(PSYMS[entry], None)
+    for n in (mod.tape_art.NAMES if name == 'tape' else mod.A.NAMES): im = mod.asset_image(n); m.images[n] = (*im.size, im.tobytes())
+    m.windows['m1plus_lvgl_fs'] = fs_win; m.redrawn = seen = []   # (a hook that held m would keep its engine out of the pool)
+    m.u.hook_add(UC_HOOK_CODE, lambda *_: seen.append(1), begin=PSYMS['lvh_under_refresh'], end=PSYMS['lvh_under_refresh']); m.u.ctl_flush_tb()   # (a pooled engine may have run it already: its translation has no hook)
+    r = m.call(PSYMS[entry], count=BIG); assert r == 0, (name, r)
+    m.top_main = fs_win
+    return m, lambda: bytes(m.u.mem_read(m.call(PSYMS['lvh_under_pixels'], count=100000) & 0xffffffff, W * H * 4))
+
+def mode_dialog_tests(ctx):
+    """A dialog comes up while a pulled page slides out: the page waits for it, and Back is its own (patch/pagepull.c pgp_step, patch/tape.c tp_deck_snap)."""
+    for name in ('vinyl', 'vu', 'tape'):
+        m, _ = over_playing(name); m.tick(90)
+        path = [(300 - 40 * i, 200) for i in range(6)] if name == 'tape' else [(100, 150 + 40 * i) for i in range(6)]
+        m.point('down', *path[0]); m.tick()
+        for q in path[1:]: m.point('move', *q); m.tick()
+        m.point('up', *path[-1]); m.tick(2); left = [c[0] for c in m.calls]
+        m.top_window = 0x20002000; backs = []
+        for _ in range(80): m.tick(); backs += [c[0] for c in m.calls if c[0] == 'navigator_back']
+        ctx.expect('navigator_back' not in left and not backs, f'{name}: a dialog over it on its way out is not sent away ({len(backs)})')
+        m.top_window = 0
+        for _ in range(20): m.tick(); backs += [c[0] for c in m.calls if c[0] == 'navigator_back']
+        ctx.expect(len(backs) == 1, f'{name}: the dialog gone, it leaves, once ({len(backs)})')
+
+def mode_skip_tests(ctx):
+    """A track change as a mode opens: Now Playing under it had not drawn it yet, and does so soon after (lvh_under_shows)."""
+    red = (200, 20, 30)
+    def unseen(): m = playing(); m.reports(2, red); return m                                       # the page has not looked since
+    def titled():                                                                                  # it has the title, demo is at the cover
+        m = playing(); m.setword(pod.DATA['COVER_SRC'][0], O['COVER_SRC_BUSY']); m.play(m.songs, 2); m.pt = (0, 200, 1); m.tick(40); return m
+    def started(): m = LVN().album(); m.tap_at(120, NP_ROW); m.settle(); m.reports(1, red); return m   # the player has only now moved to it
+    def turning(): m = playing(); m.reports(2, red); m.until(lambda: m.word(PSYMS['lvp'] + 8) and m.moving(), 60); return m
+    for name in ('vinyl', 'vu', 'tape'):
+        for make in (unseen, titled, started, turning):
+            m, under = over_playing(name, make); m.tick(30)
+            if make is titled: m.reports(2, red)
+            m.tick(250); f = under(); got = struct.unpack_from('<I', f, (200 * W + 160) * 4)[0]
+            ctx.expect(got == rgba(*red), f'{name}, {make.__name__}: the track\'s cover is under it ({got:x})')
+            m.top_main = WIN; fn, cx = m.bound[(0x24320000, O['EVT_DESTROY'])]; m.call(fn, a0=cx, a1=0, count=BIG); m.tick(60); m.settle()
+            ctx.expect(m.frame()[:W * 330 * 4] == f[:W * 330 * 4], f'{name}, {make.__name__}: and Now Playing is just that when it is back')
+        m, _ = over_playing(name, lambda: (lambda m: (m.tick(60), m)[1])(playing())); m.tick(250)
+        ctx.expect(not m.redrawn, f'{name}: opened at rest, nothing is drawn again ({len(m.redrawn)})')
+
+def mode_late_tests(ctx):
+    """After a track without a cover, the next one's comes only once the page under the mode was drawn without it: it is drawn again then (patch/lvplay.c lvp_cover_known)."""
+    red = (200, 20, 30); src = pod.DATA['COVER_SRC'][0]; at = lambda f: struct.unpack_from('<I', f, (200 * W + 160) * 4)[0]
+    def none(server=False):   # the track before: demo is done with it and found nothing
+        m = playing(server=server); m.present.discard(m.COVER); m.files.pop(m.COVER, None)
+        m.setword(src, 0); m.play(m.songs, 3); m.pt = (0, 200, 1); m.parsed(3); m.tick(500); m.settle(); return m
+    for name in ('vinyl', 'vu', 'tape'):
+        m, under = over_playing(name, none); m.tick(90); first = m.redrawn[:]
+        m.play(m.songs, 2); m.tick(200); tile = at(under()); m.reports(2, red); m.tick(120); got = at(under()); n = len(m.redrawn); m.tick(120)
+        ctx.expect(not first and tile != rgba(*red) and got == rgba(*red), f'{name}: the late cover takes the place of the tile ({tile:x}, {got:x})')
+        ctx.expect(n == 2 and len(m.redrawn) == n, f'{name}: drawn once without it and once with it ({n}, {len(m.redrawn)})')
+    # a server's track: its own file is still being fetched, though demo is done
+    m = none(server=True); f = '/mnt/mmc/.m1plus/subsonic/covers/late.jpg'; path, way, base = m.cstr(f), dict(have=0), m._hook
+    for n in ('sba_rec_cover', 'sba_now_cover'): m.handlers[PSYMS[n]] = n
+
+    def hook(u, address, size, user):
+        name = m.handlers.get(address, '')
+        if name not in ('sba_rec_cover', 'sba_now_cover'): return base(u, address, size, user)
+        got = way['have'] == 1
+        if got and name == 'sba_rec_cover': u.mem_write(u.reg_read(UC_MIPS_REG_A1), f.encode() + b'\0')
+        u.reg_write(UC_MIPS_REG_V0, way['have'] & 0xffffffff if name == 'sba_rec_cover' else path if got else 0); u.reg_write(UC_MIPS_REG_PC, u.reg_read(UC_MIPS_REG_RA))
+    m._hook = hook
+    way['have'] = -1; m, under = over_playing('vinyl', lambda: m); m.tick(90)
+    way['have'] = 0; m.play(m.songs, 2); m.parsed(2); m.tick(200); tile = at(under())
+    m.files[f] = 7000; m.present.add(f); m.images['file://' + f] = (m.art, m.art, bytes((*red, 255)) * m.art ** 2)
+    way['have'] = 1; m.tick(120); got = at(under())
+    ctx.expect(tile != rgba(*red) and got == rgba(*red), f'a server\'s cover fetched late, too ({tile:x}, {got:x})')
+
+
+SECTIONS = [under_tests, mode_pull_tests, mode_dialog_tests, mode_skip_tests, mode_late_tests, stack_tests, deep_tests, page_tests, fullscreen_tests, albums_shape_tests, albums_order_tests, albums_motion_tests, albums_panel_tests, albums_coast_tests, album_way_tests, album_page_tests, glyph_store_tests, album_tracks_tests, album_menu_tests, album_alone_tests, album_bars_tests, album_cover_tests, np_way_tests, np_stale_tests, np_touch_tests, np_lyrics_tests, np_sung_tests, np_info_tests, np_facts_tests, np_bar_tests, np_top_tests, np_roll_tests, np_full_tests, np_entry_tests, albums_tap_tests, albums_life_tests, playlists_page_tests, playlists_use_tests, playlists_select_tests, playlists_picker_tests, artists_list_tests, artists_row_tests, artist_albums_tests, artist_stack_tests, songs_page_tests, songs_card_tests, songs_select_tests, songs_delete_files_tests, songs_sheet_tests, songs_playlist_tests, songs_playlist_search_tests, songs_playlist_sort_tests, songs_edit_tests, songs_views_tests, songs_life_tests, folders_open_tests, folders_level_tests, folders_play_tests, folders_card_tests, folders_select_tests, folders_m3u_tests, folders_sheet_tests, folders_park_tests, folders_pin_tests, folders_walk_tests, folders_cover_tests, np_flow_tests, accent_tests, light_tests, np_blur_tests, np_turn_tests, np_small_tests, lists_press_tests, lists_fade_tests, lists_rail_tests, lists_lift_tests, lists_pull_tests, lists_swipe_tests, queue_open_tests, queue_blank_tests, queue_use_tests, queue_sort_tests, queue_swipe_tests, queue_block_tests, shared_model_tests]

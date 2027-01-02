@@ -1,8 +1,7 @@
 # Search
 
 **Sources:** `patch/search.c` / `search.h` (folding, pinyin initials, ranking, recent history, title matcher),
-`patch/lvsearch.c` + `patch/lvgl/lvsrch.c` (the page), `patch/lvkb.c` (the keyboard), model `tools/pod_search.py`
-(reads the `#define`s of `patch/search.h`).
+`patch/lvsearch.c` + `patch/lvgl/lvsrch.c` (the page), `patch/lvkb.c` (the keyboard).
 
 Our library search in the Apple Music manner: a field, chips (Top Results, Artists, Albums, Songs, Playlists), rows with a
 thumbnail, live results and our keyboard on the same page. It replaces stock's `search_page` (T9 and `LIKE '%x%'`), which
@@ -16,7 +15,8 @@ hook, no new import, no thread.
   [star](favset.md).
 - The keyboard hides on a list drag and on its Search key; a tap on the field shows it.
 - **Thumbnails** come from the cover cache, one decoded per idle tick. A song without its own takes the album's; an
-  artist the first album with one.
+  artist the first album with one, via an in-memory artist-to-album index and per-artist cover key cache built lazily
+  on the first fallback lookup.
 
 ## Recent searches
 
@@ -30,8 +30,10 @@ long line, a control byte or a repeat: **no history at all**, and the file is le
 
 - Typing debounces; Pinyin still being composed is not searched until a candidate is taken. New results cancel a pending
   tap or hold.
-- The library is read once at open: artists, albums and playlists copied, songs left in `*pdeq_showlist`. The songs query
-  is last and `g_class_type` is set back to `0xf001`. The cover-task list is never touched.
+- After the opening frame paints and while the host is idle (`!lvh_busy()`), local Search warms the pinyin engine and
+  the four library lists one stage per tick (artists, albums and playlists copied, songs left in `*pdeq_showlist`). An
+  early query finishes only the remaining steps. The songs query is last and `g_class_type` is set back to `0xf001`.
+  The cover-task list is never touched.
 - Another page's query replaces `*pdeq_showlist`, so it is checked on return and on a song tap, and re-read if stale.
 
 ## Matching
@@ -73,7 +75,7 @@ tier. Each list is capped. Choosing a chip needs no new query.
 | playlist | the playlist's songs |
 | song | that song alone as the queue (`so_play_own`, class `0xf001`, mode kept), under every chip |
 
-A missing file toasts "Storage unavailable". Resume restores the saved queue; stock's fallback uses library order.
+A missing file toasts "Storage unavailable". Auto-Resume restores the saved queue; stock's fallback uses library order.
 
 **Long press** (local results only) opens the [sheet](rowmenu.md) for a song, album (not "Unknown Album"), playlist or
 artist, with a cover header. A playlist pinned from here has no cover keys, so its tile shows the placeholder. The sheet
@@ -95,8 +97,9 @@ page's recent-search file nor its local matching; only the keyboard and its Piny
 
 `search_open_src` keeps the page and lets the server match ([subsonic](subsonic.md)).
 
-- A longer debounce, then `sba_search`; rows are the cached server lists in the server's order. A spinner while a request
-  is out; "No Results", "Connect to Wi-Fi first" or the source's error line.
+- A longer debounce, then `sba_search` (or `tda_search` for TIDAL); rows are the cached server lists in the server's
+  order, and Top Results interleaves the returned types round-robin so one type cannot fill the page. A spinner while a
+  request is out; "No Results", "Connect to Wi-Fi first" or the source's error line.
 - Thumbnail retries: `sba_cover_gen` is sampled before the requests, so a cover arriving between two is seen; only
   pending rows retry.
 - An undownloaded DSD track asks `ls_dsd_confirm`. No Playlists scope. History is kept apart, in the source's cache.
@@ -105,3 +108,6 @@ page's recent-search file nor its local matching; only the keyboard and its Piny
 
 `search_titles_*` gives [Podcasts](podcasts.md) this folding and initials for a list of titles. It refuses while a Search
 page exists, and the page refuses while it is held. A digits-only term is a whole number there (`se_num_find`).
+
+`search_filter_*` gives in-list search ([songs](songs.md), `patch/lvlists.c` for TIDAL Collection lists) the same
+folding, multi-field keys and refcounted Pinyin initials in its own struct, so it works even over a parked Search page.

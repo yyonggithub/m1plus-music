@@ -4,6 +4,13 @@
  */
 #pragma once
 
+/* Home's cover build (patch/homecover.c). pins_refresh: cover files were made; the tiles in front that lack one look again.
+ * pins_rows: the pins' albums as indices into `albums`, in the pins' order (an album may come twice), for the build to make
+ * first; rows holds PINS_ROWS, their count is returned. */
+#define PINS_ROWS (4 * PIN_MAX)
+void pins_refresh(void);
+int pins_rows(void *albums, unsigned *rows);
+
 #define PINS_OK 0
 #define PINS_FULL -1 /* PIN_MAX are pinned already (the toast is shown) */
 #define PINS_FAIL \
@@ -61,6 +68,9 @@ int pins_pin_folder(const char *path);
 int pins_has_folder(const char *path);
 int pins_unpin_folder(const char *path);
 const char *pins_label_folder(const char *path);
+/* Files of the card have moved (patch/lvfiles.c): to() writes a path's new one and answers 1, 0 for one that stays. The song, folder and album pins under it follow in their places, a renamed
+ * folder's with its new name; a pin whose new path does not fit stays as it is. How many changed. UI thread only. */
+int pins_moved(int (*to)(const char *path, char *out, unsigned size));
 
 /* A podcast show (the Podcasts page): identity = pc_hash of its folder name `dir` (the show's ring key, shows[].hash), name = `title` (the show's title; the folder name when NULL or empty), path = the folder name; no cover key: the Home tile is
  * the show's own picture (the one the Podcasts page shows, none: the shared placeholder). dir: not empty, no slash, no dot name, under PC_FILE bytes (the others answer PINS_FAIL / 0). A tap opens the Podcasts page at the show's page

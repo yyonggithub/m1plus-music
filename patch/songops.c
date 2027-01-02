@@ -5,6 +5,7 @@
 #include "common.h"
 #include "home.h"
 #include "covercache.h"
+#include "favset.h"
 #include "i18n.h"
 #include "podcasts.h"
 #include "songops.h"
@@ -13,6 +14,7 @@
 #include "lvhome.h"
 #include "lvhost.h"
 #include "fnv.h"
+#include "sbcache.h"
 
 static int so_marked(const unsigned char *sel, unsigned i) { return sel[i >> 3] >> (i & 7) & 1; }
 
@@ -60,6 +62,7 @@ int so_delete(int cls, void *list, unsigned count, const unsigned char *sel, uns
     if (r != CONFIRM_DELETE_LIBRARY && r != CONFIRM_DELETE_FILE) return 0;
     if (!valid || !valid() || !so_selection(count, sel)) return -1;
     batch_delete_file(cls, list, *(void **)SEL_VEC, 0, r == CONFIRM_DELETE_FILE);
+    fs_dirty();
     pod_toast(TR("msg_delsongsuccess"));
     return 1;
 }
@@ -71,7 +74,7 @@ const char *so_missing(void) { return TR(so_card() ? "File not found" : "Storage
 /* A queue song whose file is gone (docs/modules/queue-missing.md). hciplayer touches /tmp/notfile when it cannot open the song and ends (the running byte
  * HCI_RUNNING 0); stock's home timer then opens the modal "File Not Found" and calls mclOrderStop, so the queue stops there. Taking the marker leaves the end to stock's idle pass:
  * mclAutoChange reads the running byte 0 as the song's end and calls mclNextSong(1), as at any song's end (the queue's end, Repeat, Shuffle and Continue with Next Album
- * included). Only for local play types (0 list, 1 folder: the stream types 2, 3, 0xf0, 0xf1 are not advanced that way), with the card in and the player not stopped.
+ * included). Only for local play types (1 folder, 0xf000 and up a list's class: the stream types 2, 3, 0xf0, 0xf1 are not advanced that way), with the card in and the player not stopped.
  * The idle pass (hook 36, so_auto_hold) and the home timer (hook 37, so_notfile) both take a marker they see, so each failure is counted once: the idle pass runs
  * between two failures (it starts the next song), the 500 ms timer may not. A run of failures is bounded: the same position failing twice in a row (Repeat One, a one-song
  * queue) or SO_SKIP_MAX failures (no more than the queue's size) with nothing played between them is over: the marker is left to the timer's dialog and stop, and the idle
@@ -91,7 +94,8 @@ static int so_take(void) {
     unsigned size = *(void **)PLAY_QUEUE ? deque_size(*(void **)PLAY_QUEUE) : 0,
              cap = size < SO_SKIP_MAX ? size : SO_SKIP_MAX;
     if (so_skip.over) return 0;
-    if ((type != 0 && type != 1) || !so_card() || mclGetPlayStatus() == 1 || pos < 0 || (unsigned)pos >= size) {
+    if (type < 0 || (type > 1 && type < 0xf000) || !so_card() || mclGetPlayStatus() == 1 || pos < 0 ||
+        (unsigned)pos >= size) {
         so_skip.n = so_skip.at = 0;
         return 0;
     }
@@ -101,7 +105,10 @@ static int so_take(void) {
     }
     if (unlink(SO_NOTFILE) != 0 && access(SO_NOTFILE, F_OK) == 0) return 0;
     ++so_skip.n, so_skip.at = (unsigned)pos + 1;
-    pod_toast(so_missing());
+    if (sbc_is_path(cc_str(deque_at(*(void **)PLAY_QUEUE, (unsigned)pos), REC_PATH)) && get_wifisignal() <= 0)
+        pod_toast(TR("Connect to Wi-Fi first"));
+    else
+        pod_toast(so_missing());
     return 1;
 }
 
@@ -495,7 +502,7 @@ int so_play_with(int cls, void *list, int at, int how, so_open_fn open, int rev,
     gone = !first || access(cc_str(first, REC_PATH), F_OK);
     if (first && gone && so_card() &&
         (how == SO_SHUFFLE || how == SO_IN_ORDER ||
-         random_at)) { /* a stale row: a Shuffle tries other songs, a Play the next rows; a row tap (SO_KEEP, SO_ROW_ORDER) is the song asked for and is refused */
+         random_at)) { /* a stale row: a Shuffle tries other songs, a Play the next rows; a row tap (SO_KEEP) is the song asked for and is refused */
         unsigned t = so_next_present(queue, n, idx, how != SO_IN_ORDER);
         if (t < n) idx = t, first = deque_at(queue, idx), gone = 0;
     }
@@ -507,8 +514,9 @@ int so_play_with(int cls, void *list, int at, int how, so_open_fn open, int rev,
             pod_toast(TR("Update Library first"));
         return -1;
     }
-    if (how == SO_IN_ORDER || how == SO_ROW_ORDER)
-        pod_set_in_order_for_queue(); /* in-order start (Play, or an album or folder track tap): clears Shuffle and Repeat one; SO_KEEP keeps the mode, as stock */
+    /* A spoken row starts in order like Play, but a missing episode or chapter must never be skipped. */
+    if (how == SO_IN_ORDER || (how == SO_KEEP && pc_spoken_path(cc_str(first, REC_PATH))))
+        pod_set_in_order_for_queue();
     else if (how == SO_SHUFFLE)
         pod_set_mode_for_queue(MODE_SHUFFLE);
     *(int *)G_CLASS_TYPE = cls; /* as allmusic_page_init leaves it */

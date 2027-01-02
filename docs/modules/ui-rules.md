@@ -1,7 +1,7 @@
 # UI rules
 
 **Sources:** `tools/pod_roles.py` (colour and size roles), `tools/awtk_text.py` (text model), `patch/lvgl/lvcore.c`
-(shared LVGL drawing), `tools/pod_ui.py`, `patch/common.c`. **Tests:** `test/pod/` (hit tests in `test/pod/harness.py`,
+(shared LVGL drawing), `patch/common.c`. **Tests:** `test/pod/` (hit tests in `test/pod/harness.py`,
 widths in `test/pod/i18n.py`).
 
 ## Widgets and layout (AWTK assets and stock pages)
@@ -72,8 +72,9 @@ stays in the row (Sync Now, Wi-Fi rows, a Connecting line).
 - **Scrims** dim the status bar too: it is a window of its own above the page (`m1_bar_scrim`,
   [accent](accent.md#background)).
 - **Item sheets** (an item's actions, [rowmenu](rowmenu.md)) are in groups, top to bottom, each only when the item has
-  it: Play, Shuffle | Pin, Add to Playlist (or Download), Favorite, Get Info | Play Next, Play After | Select | the
-  destructive row. One hairline between two groups, none inside a group.
+  it: Play, Shuffle | Go to, Pin, Add to Playlist, Favorite | Play Next, Play After | Download, Info | Select | what
+  removes something, last and red. One hairline between two groups, none inside a group. A song has two pages
+  ([rowmenu](rowmenu.md#what-the-user-sees)).
 - A long press or a row's "..." opens a bottom sheet; a navbar "..." opens a floating card under the button (Select
   first) unless its rows do not fit there.
 

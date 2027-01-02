@@ -18,7 +18,6 @@ class LVR(L.LVM, R.RM):
 
 def machine(view=None, favs=None, recent=None, files=()):
     m = R.page_machine(view=view, cls=LVR)
-    m.nav_asset = None
     for p in os.listdir(XX):
         if p.startswith(('pod_ic_', 'pod_nav_', 'ah_nav_', 'pod_chev', 'nb_fade', 'sg_', 'rm_')) and p.endswith('.png'):
             with Image.open(os.path.join(XX, p)) as im: m.images[p[:-4]] = (*im.size, im.convert('RGBA').tobytes())
@@ -180,6 +179,9 @@ def manage_tests(ctx):
     m = opened(recent=stations(2)); row(m, 2)
     expect(rows(m) == ['Station 00', 'Station 01'], 'Recently Played')
     more(m); expect(L.menu(m) == ['Grid', 'List', 'Clear History'], f'its card ({L.menu(m)})')
+    m.u.mem_map(L.WIN, 0x1000); m.confirm_yes = False
+    seen = pick(m, 'Clear History'); expect([c[1] for c in seen if c[0] == 'confirm'] == ['Clear Recently Played?'] and count(m) == 2, 'Cancel keeps Recently Played')
+    more(m); m.confirm_yes = True
     seen = pick(m, 'Clear History'); expect(toasts(seen) == ['Cleared Recently Played'] and count(m) == 0, 'Clear History')
     # Edit mode (in LVGL, no AWTK window): mark first row, delete it, Done exits
     m = opened(favs=stations(3)); row(m, 0); more(m); seen = pick(m, 'Edit')

@@ -652,7 +652,6 @@ void *pg_episode_queue(const char *root, const pc_show_t *s, const pc_ep_t *eps,
         return (void *)0;
     }
     pc_restart(eps[at].hash);
-    pc_speed_apply(s->hash);
     pod_set_in_order_for_queue();
     *idx = start;
     return queue;
@@ -772,10 +771,11 @@ int pg_rows_show(int *rows, int filter, int feed, int select, int unplayed, int 
 int pg_rows_ep(int *rows, const pc_ep_t *e, int saved, int hashed, int done, int file) {
     int n = 0;
     if (e->state == PC_LOCAL) rows[n++] = SR_PLAY;
-    if (!file) rows[n++] = e->state == PC_REMOTE ? SR_DL : SR_RM;
+    if (!file && e->state == PC_REMOTE) rows[n++] = SR_DL;
     if (saved >= 0) rows[n++] = SR_SAVE;
     if (hashed) rows[n++] = done ? SR_UNMARK : SR_MARK;
-    if (file) rows[n++] = SR_GOSHOW, rows[n++] = SR_RM;
+    if (file) rows[n++] = SR_GOSHOW;
+    if (file || e->state != PC_REMOTE) rows[n++] = SR_RM;
     return n;
 }
 
@@ -809,8 +809,13 @@ void pg_pin_toggle(const pc_show_t *s) {
 }
 
 int pg_speed_next(unsigned show) {
-    if (!pc_speed_set(show, (pc_speed_get(show) + 1) % PC_SPEEDS)) pod_toast(TR("Storage unavailable"));
-    pc_speed_apply(show);
+    void *t;
+    if (!pc_speed_set(show, (pc_speed_get(show) + 1) % PC_SPEEDS)) {
+        pod_toast(TR("Storage unavailable"));
+        return pc_speed_get(show);
+    }
+    t = cc_playing();
+    if (t && pc_show_of(cc_str(t, REC_PATH)) == show) pc_speed_apply(show);
     return pc_speed_get(show);
 }
 

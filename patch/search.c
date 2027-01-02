@@ -6,12 +6,15 @@
 #include "stock.h"
 #include "covercache.h"
 #include "common.h"
+#include "fnv.h"
 #include "keyboard.h"
 #include "search.h"
 #include "home.h"
 #include "i18n.h"
 #include "libsrc.h"
 #include "sbsrc.h"
+#include "tdapi.h"
+#include "tdsrc.h"
 #include "songops.h"
 #include "artsplit.h"
 #include "entries.h"
@@ -30,6 +33,7 @@
     0x80000000u /* a key entry with this bit is a set of initials (bit 0 'a' .. bit 25 'z'), not a code point */
 
 enum { SE_ARTIST, SE_ALBUM, SE_SONG, SE_PLAYLIST, SE_KINDS };
+enum { SE_W_PY, SE_W_ARTIST, SE_W_ALBUM, SE_W_PLAYLIST, SE_W_SONG, SE_W_DONE };
 enum { CH_TOP, CH_ARTISTS, CH_ALBUMS, CH_SONGS, CH_PLAYLISTS };
 
 static const unsigned char se_chip_kind[SE_CHIPS] = {0xff, SE_ARTIST, SE_ALBUM, SE_SONG,
@@ -49,7 +53,7 @@ static struct {
     unsigned q[SE_QMAX + 2]; /* its folding */
     unsigned pq[SE_QMAX + 2]; /* the folding of the query the candidates are of */
     unsigned toff[SE_TERMS], tlen[SE_TERMS];
-    int nterms, nq, pn, loaded;
+    int nterms, nq, pn, loaded, warm;
     unsigned prefix[SE_QMAX + 2], saved; /* a wider song match set in the unused tail of cand[SE_SONG] */
     int prefix_len;
     void *lists[SE_KINDS]; /* artists, albums, playlists: our copies; songs: the stock list */
@@ -58,13 +62,13 @@ static struct {
     unsigned char *sc[SE_KINDS]; /* ... and how well */
     unsigned nc[SE_KINDS];
     cc_recent_t covers;
+    unsigned *ar_head, *ar_next, *ar_cov; /* artist -> albums hash index and cached artist cover keys */
+    unsigned ar_mask;
+    int ar_idx; /* 1 once ar_head/ar_next build was attempted for the current SE_ALBUM list */
     se_row_t *rows;
     int nrows, chip;
     int lo, hi; /* available chips [lo, hi) for this source */
-    int py, seen,
-        npal; /* the engine is held; a hanzi-range character went into the key being built; palette entries in use */
-    unsigned pal[SE_PAL];
-    unsigned char *hz; /* SE_HZN bytes, per character: 0 not asked, 1 no reading, else the palette index + 2 */
+    int py, seen; /* this instance holds se_py; a hanzi-range character went into the key being built */
     char rec[SE_REC_MAX][SE_QMAX]; /* the recent searches, newest first */
     int nrec; /* how many */
     const lib_src_t
@@ -276,6 +280,37 @@ static unsigned se_cp(unsigned c, unsigned *o) {
     return 1;
 }
 
+/* Shared Pinyin-initial lookup table, refcounted across global Search, search_titles_* and search_filter_t. */
+static struct {
+    int users, npal;
+    unsigned pal[SE_PAL];
+    unsigned char *hz; /* SE_HZN bytes, per character: 0 not asked, 1 no reading, else the palette index + 2 */
+} se_py __attribute__((section(".scratch")));
+
+static int se_py_acquire(void) {
+    int k;
+    if (se_py.users) {
+        ++se_py.users;
+        return 1;
+    }
+    if (pinyin_hold() != 0) return 0;
+    if (!(se_py.hz = calloc(SE_HZN, 1))) {
+        pinyin_release();
+        return 0;
+    }
+    for (k = 0; k < 26; ++k) se_py.pal[k] = 1u << k;
+    se_py.npal = 26;
+    se_py.users = 1;
+    return 1;
+}
+
+static void se_py_drop(void) {
+    if (!se_py.users || --se_py.users) return;
+    free(se_py.hz);
+    memset(&se_py, 0, sizeof se_py);
+    pinyin_release();
+}
+
 /* The initials of a character's readings as a set (bit 0 'a' .. bit 25 'z'), as a hz[] byte: 0 when the engine is not there (asked again), 1 for a character without a reading. The engine is the
  * keyboard's Chinese layer's (docs/modules/keyboard.md "Hanzi to pinyin"): MatrixSearch +0xc is the DictTrie, its +4 the DictList, its +8 the SpellingTrie. get_splids_for_hanzi crashes for a character
  * that is not in the dictionary, so get_lemma_id (0: not) is asked first. Every reading counts (行: h and x); a spelling's first letter is its initial (Zh, Ch, Sh are z, c, s). */
@@ -296,10 +331,10 @@ static unsigned char se_read_hanzi(unsigned c) {
         if (!first) first = 1u << (l - 'a');
     }
     if (!m) return 1;
-    for (i = 0; i < (unsigned)se.npal; ++i)
-        if (se.pal[i] == m) return (unsigned char)(i + 2);
-    if (se.npal < SE_PAL) return se.pal[se.npal] = m, (unsigned char)(se.npal++ + 2);
-    for (i = 0; se.pal[i] != first;
+    for (i = 0; i < (unsigned)se_py.npal; ++i)
+        if (se_py.pal[i] == m) return (unsigned char)(i + 2);
+    if (se_py.npal < SE_PAL) return se_py.pal[se_py.npal] = m, (unsigned char)(se_py.npal++ + 2);
+    for (i = 0; se_py.pal[i] != first;
          ++i) { /* the palette is full: the first reading's letter (the 26 single letters are the first entries) */
     }
     return (unsigned char)(i + 2);
@@ -308,20 +343,20 @@ static unsigned char se_read_hanzi(unsigned c) {
 /* The set of initials of character c, 0 when it has none or the engine is not held. */
 static unsigned se_hanzi(unsigned c) {
     unsigned char *e;
-    if (!se.py || c < SE_HZ0 || c >= SE_HZ0 + SE_HZN) return 0;
-    e = &se.hz[c - SE_HZ0];
+    if (!se_py.users || c < SE_HZ0 || c >= SE_HZ0 + SE_HZN) return 0;
+    e = &se_py.hz[c - SE_HZ0];
     if (!*e) *e = se_read_hanzi(c);
-    return *e > 1 ? se.pal[*e - 2] : 0;
+    return *e > 1 ? se_py.pal[*e - 2] : 0;
 }
 
 /* The folded s, appended to out[n ..] after a ' ' when n > 0 (a term never has a space, so a match cannot straddle two fields); at most max code points and a 0 in out[max]. The new n.
- * se.seen is set when a character of the hanzi range went in. With py a character that has readings is its set of initials (SE_MASK | bits). */
-static unsigned se_cat(const char *s, unsigned *out, unsigned n, unsigned max, int py) {
+ * *seen (when non-NULL) is set when a character of the hanzi range went in. With py a character that has readings is its set of initials (SE_MASK | bits). */
+static unsigned se_cat_ex(const char *s, unsigned *out, unsigned n, unsigned max, int py, int *seen) {
     unsigned c, o[2], k, i, w;
     if (n && n < max) out[n++] = ' ';
     while (n + 2 <= max && (c = se_next(&s))) {
         if (c - SE_HZ0 < SE_HZN) {
-            se.seen = 1;
+            if (seen) *seen = 1;
             if (py && (w = se_hanzi(c))) {
                 out[n++] = SE_MASK | w;
                 continue;
@@ -338,6 +373,10 @@ static unsigned se_cat(const char *s, unsigned *out, unsigned n, unsigned max, i
     }
     out[n] = 0;
     return n;
+}
+
+static unsigned se_cat(const char *s, unsigned *out, unsigned n, unsigned max, int py) {
+    return se_cat_ex(s, out, n, max, py, &se.seen);
 }
 
 /* The folded text alone (a query). External so that the compiler keeps its general form: test/pod/search.py calls it with texts and room of its own. */
@@ -406,17 +445,27 @@ static int se_test(const unsigned *key, unsigned n, unsigned pn) {
 
 /* The key of a record of a kind: its fields in order, folded (with py: the characters with readings as their initials); *pn the length of the first one (the name). The title of a song falls
  * back to its file name. */
-static unsigned se_key(void *rec, int kind, unsigned *key, unsigned *pn, int py) {
+static unsigned se_song_key(void *rec, unsigned *key, unsigned *pn, int py, int *seen) {
+    unsigned n = *pn =
+        se_cat_ex(*cc_str(rec, REC_TITLE) ? cc_str(rec, REC_TITLE) : cc_str(rec, REC_NAME), key, 0, SE_KEY, py, seen);
+    n = se_cat_ex(cc_str(rec, REC_ARTIST), key, n, SE_KEY, py, seen);
+    return se_cat_ex(cc_str(rec, REC_ALBUM), key, n, SE_KEY, py, seen);
+}
+
+static unsigned se_key_ex(void *rec, int kind, unsigned *key, unsigned *pn, int py, int *seen) {
     unsigned n;
-    if (kind == SE_ARTIST || kind == SE_PLAYLIST) return *pn = se_cat(cc_str(rec, REC_TITLE), key, 0, SE_KEY, py);
+    if (kind == SE_ARTIST || kind == SE_PLAYLIST)
+        return *pn = se_cat_ex(cc_str(rec, REC_TITLE), key, 0, SE_KEY, py, seen);
     if (kind == SE_ALBUM) {
         const char *al = cc_str(rec, REC_ALBUM);
-        n = *pn = se_cat(*al ? al : cc_str(rec, REC_TITLE), key, 0, SE_KEY, py);
-        return se_cat(cc_str(rec, REC_ARTIST), key, n, SE_KEY, py);
+        n = *pn = se_cat_ex(*al ? al : cc_str(rec, REC_TITLE), key, 0, SE_KEY, py, seen);
+        return se_cat_ex(cc_str(rec, REC_ARTIST), key, n, SE_KEY, py, seen);
     }
-    n = *pn = se_cat(*cc_str(rec, REC_TITLE) ? cc_str(rec, REC_TITLE) : cc_str(rec, REC_NAME), key, 0, SE_KEY, py);
-    n = se_cat(cc_str(rec, REC_ARTIST), key, n, SE_KEY, py);
-    return se_cat(cc_str(rec, REC_ALBUM), key, n, SE_KEY, py);
+    return se_song_key(rec, key, pn, py, seen);
+}
+
+static unsigned se_key(void *rec, int kind, unsigned *key, unsigned *pn, int py) {
+    return se_key_ex(rec, kind, key, pn, py, &se.seen);
 }
 
 /* Titles: the same folding, terms and initials for a list of titles that is not the library (the Podcasts page's search inside one show, patch/pcfind.c / patch/lvpods.c). The state is this file's `se`, so
@@ -467,8 +516,7 @@ int search_titles_open(void) {
 
 void search_titles_close(void) {
     if (!se.titles) return;
-    if (se.py) pinyin_release();
-    free(se.hz);
+    if (se.py) se_py_drop();
     memset(&se, 0, sizeof se);
 }
 
@@ -501,7 +549,56 @@ int search_titles_match(const char *title) {
     return se_titles_test(key, n);
 }
 
-/* The library: read once, searched in memory */
+/* Reentrant song filter for in-playlist search (does not touch `se`). */
+void search_filter_hold(search_filter_t *f) {
+    if (f && !f->py) f->py = se_py_acquire();
+}
+
+void search_filter_close(search_filter_t *f) {
+    if (!f) return;
+    if (f->py) se_py_drop();
+    memset(f, 0, sizeof *f);
+}
+
+int search_filter_query(search_filter_t *f, const char *text) {
+    char buf[SE_QMAX];
+    unsigned n, i = 0, s;
+    if (!f) return 0;
+    f->nterms = 0;
+    snprintf(buf, sizeof buf, "%s", text ? text : "");
+    n = se_cat_ex(buf, f->q, 0, SE_QMAX, 0, (int *)0);
+    while (i < n && f->nterms < SE_TERMS) {
+        while (i < n && f->q[i] == ' ') ++i;
+        s = i;
+        while (i < n && f->q[i] != ' ') ++i;
+        if (i > s) f->toff[f->nterms] = s, f->tlen[f->nterms++] = i - s;
+    }
+    return f->nterms;
+}
+
+static int se_filter_test(const search_filter_t *f, const unsigned *key, unsigned n) {
+    int t;
+    for (t = 0; t < f->nterms; ++t)
+        if (se_find(key, n, f->q + f->toff[t], f->tlen[t]) < 0) return 0;
+    return 1;
+}
+
+static int se_filter_rec(const search_filter_t *f, void *rec, int kind) {
+    unsigned key[SE_KEY + 2], n, pn;
+    int seen = 0;
+    if (!f || !f->nterms || !rec) return 0;
+    n = se_key_ex(rec, kind, key, &pn, 0, &seen);
+    if (se_filter_test(f, key, n)) return 1;
+    if (!f->py || !seen) return 0;
+    n = se_key_ex(rec, kind, key, &pn, 1, &seen);
+    return se_filter_test(f, key, n);
+}
+
+int search_filter_song(const search_filter_t *f, void *rec) { return se_filter_rec(f, rec, SE_SONG); }
+int search_filter_album(const search_filter_t *f, void *rec) { return se_filter_rec(f, rec, SE_ALBUM); }
+int search_filter_name(const search_filter_t *f, void *rec) { return se_filter_rec(f, rec, SE_ARTIST); }
+
+/* The library: read once (step-by-step on idle ticks or finished on demand), searched in memory */
 static void se_free_data(void) {
     int k;
     for (k = 0; k < SE_KINDS; ++k) {
@@ -511,7 +608,13 @@ static void se_free_data(void) {
         se.lists[k] = (void *)0, se.cand[k] = (unsigned *)0, se.sc[k] = (unsigned char *)0;
         se.n[k] = se.nc[k] = 0;
     }
-    se.pn = se.prefix_len = se.loaded = 0;
+    free(se.ar_head);
+    free(se.ar_next);
+    free(se.ar_cov);
+    se.ar_head = se.ar_next = se.ar_cov = (unsigned *)0;
+    se.ar_mask = 0;
+    se.ar_idx = 0;
+    se.pn = se.prefix_len = se.loaded = se.warm = 0;
     memset(&se.covers, 0, sizeof se.covers);
 }
 
@@ -523,50 +626,86 @@ static int se_valid(void) {
 
 /* The engine's dictionary for the initials, held for the page's life; without it the search just has none. */
 static void se_py_hold(void) {
-    int k;
-    if (se.py || pinyin_hold() != 0) return;
-    if (!(se.hz = calloc(SE_HZN, 1))) pinyin_release();
-    se.py = se.hz != (unsigned char *)0;
-    for (k = 0; k < 26; ++k) se.pal[k] = 1u << k;
-    se.npal = 26;
+    if (!se.py) se.py = se_py_acquire();
 }
 
-/* The four stock queries, the songs last so that *pdeq_showlist is the library when it is done, and g_class_type is 0xf001 (as allmusic_page_init leaves it). */
-static void se_load(void) {
+static void se_size_kind(int k) {
+    if (!se.lists[k]) return;
+    se.n[k] = deque_size(se.lists[k]);
+    se.cand[k] = calloc(se.n[k], sizeof *se.cand[k]);
+    se.sc[k] = calloc(se.n[k], 1);
+    if (!se.cand[k] || !se.sc[k]) { /* no memory for this type: it has no results */
+        free(se.cand[k]);
+        free(se.sc[k]);
+        se.cand[k] = (unsigned *)0, se.sc[k] = (unsigned char *)0;
+    }
+}
+
+/* Advance local library warming by one bounded stage (Pinyin engine, Artists, Albums, Playlists, Songs).
+ * Songs runs last so *pdeq_showlist holds the library and g_class_type is 0xf001 when warming completes. */
+static int se_load_step(void) {
     void *list;
+    if (se.src || se.loaded) return 0;
+    if (se.warm == SE_W_PY) {
+        se.warm = SE_W_ARTIST;
+        if (!se.py) {
+            se_py_hold();
+            return 1;
+        }
+    }
+    switch (se.warm) {
+    case SE_W_ARTIST:
+        if (*(volatile int *)ARTIST_TYPE != 1 && as_mask() && (list = as_rows()) != (void *)0 && deque_size(list))
+            se.lists[SE_ARTIST] =
+                list; /* the artist split is on: one row per name, marked (patch/artsplit.c), so a name that only occurs inside another's field is found and opens its own page */
+        else if (loadLocalClassList(CLASS_ARTISTS) > 0 && (list = *(void **)PDEQ_SHOWLIST) != (void *)0 &&
+                 deque_size(list))
+            se.lists[SE_ARTIST] = cc_copy_list(list);
+        se_size_kind(SE_ARTIST);
+        se.warm = SE_W_ALBUM;
+        return 1;
+    case SE_W_ALBUM:
+        se.lists[SE_ALBUM] = cc_albums();
+        se_size_kind(SE_ALBUM);
+        se.warm = SE_W_PLAYLIST;
+        return 1;
+    case SE_W_PLAYLIST:
+        if (loadLocalClassList(CLASS_PLAYLISTS) > 0 && (list = *(void **)PDEQ_PLAYLIST) != (void *)0 &&
+            deque_size(list))
+            se.lists[SE_PLAYLIST] = cc_copy_list(list);
+        se_size_kind(SE_PLAYLIST);
+        se.warm = SE_W_SONG;
+        return 1;
+    case SE_W_SONG:
+        if (loadLocalClassList(CLASS_ALL_SONGS) > 0 && (list = *(void **)PDEQ_SHOWLIST) != (void *)0 &&
+            deque_size(list))
+            se.lists[SE_SONG] = list;
+        *(int *)G_CLASS_TYPE = CLASS_ALL_SONGS;
+        se_size_kind(SE_SONG);
+        se.warm = SE_W_DONE;
+        se.loaded = 1;
+        return 1;
+    default:
+        se.loaded = 1;
+        return 0;
+    }
+}
+
+/* Complete any remaining local warm stages (reloading from scratch if already loaded or stale), or fetch source lists. */
+static void se_load(void) {
     int k;
-    se_free_data();
     if (se.src) { /* the cached results of the last search; the server did the matching */
+        se_free_data();
         se.lists[SE_ARTIST] = se.src->list(se.src, LS_SEARCH_ARTISTS, (void *)0);
         se.lists[SE_ALBUM] = se.src->list(se.src, LS_SEARCH_ALBUMS, (void *)0);
         se.lists[SE_SONG] = se.src->list(se.src, LS_SEARCH_SONGS, (void *)0);
-        goto sized;
+        if (se.src == &lib_td) se.lists[SE_PLAYLIST] = se.src->list(se.src, LS_SEARCH_PLAYLISTS, (void *)0);
+        for (k = 0; k < SE_KINDS; ++k) se_size_kind(k);
+        se.loaded = 1;
+        return;
     }
-    se_py_hold();
-    if (*(volatile int *)ARTIST_TYPE != 1 && as_mask() && (list = as_rows()) != (void *)0 && deque_size(list))
-        se.lists[SE_ARTIST] =
-            list; /* the artist split is on: one row per name, marked (patch/artsplit.c), so a name that only occurs inside another's field is found and opens its own page */
-    else if (loadLocalClassList(CLASS_ARTISTS) > 0 && (list = *(void **)PDEQ_SHOWLIST) != (void *)0 && deque_size(list))
-        se.lists[SE_ARTIST] = cc_copy_list(list);
-    se.lists[SE_ALBUM] = cc_albums();
-    if (loadLocalClassList(CLASS_PLAYLISTS) > 0 && (list = *(void **)PDEQ_PLAYLIST) != (void *)0 && deque_size(list))
-        se.lists[SE_PLAYLIST] = cc_copy_list(list);
-    if (loadLocalClassList(CLASS_ALL_SONGS) > 0 && (list = *(void **)PDEQ_SHOWLIST) != (void *)0 && deque_size(list))
-        se.lists[SE_SONG] = list;
-    *(int *)G_CLASS_TYPE = CLASS_ALL_SONGS;
-sized:
-    for (k = 0; k < SE_KINDS; ++k) {
-        if (!se.lists[k]) continue;
-        se.n[k] = deque_size(se.lists[k]);
-        se.cand[k] = calloc(se.n[k], sizeof *se.cand[k]);
-        se.sc[k] = calloc(se.n[k], 1);
-        if (!se.cand[k] || !se.sc[k]) { /* no memory for this type: it has no results */
-            free(se.cand[k]);
-            free(se.sc[k]);
-            se.cand[k] = (unsigned *)0, se.sc[k] = (unsigned char *)0;
-        }
-    }
-    se.loaded = 1;
+    if (se.loaded || !se_valid()) se_free_data();
+    while (!se.loaded) se_load_step();
 }
 
 static int se_extends(const unsigned *q, int n) {
@@ -645,10 +784,22 @@ static void se_build(void) {
     unsigned j;
     se.nrows = 0;
     if (se.chip == CH_TOP) {
-        for (t = 0; t < 3; ++t)
-            for (o = 0; o < SE_KINDS; ++o)
-                for (j = 0, k = se_top_order[o]; j < se.nc[k] && se.nrows < SE_CAP_TOP; ++j)
-                    if (se.sc[k][j] == t) se_add(k, se.cand[k][j]);
+        if (se.src) {
+            /* Remote hits share one tier; interleave across types in server order so one type cannot fill the page. */
+            for (j = 0; se.nrows < SE_CAP_TOP; ++j) {
+                int any = 0;
+                for (o = 0; o < SE_KINDS && se.nrows < SE_CAP_TOP; ++o) {
+                    k = se_top_order[o];
+                    if (j < se.nc[k]) se_add(k, se.cand[k][j]), any = 1;
+                }
+                if (!any) break;
+            }
+        } else {
+            for (t = 0; t < 3; ++t)
+                for (o = 0; o < SE_KINDS; ++o)
+                    for (j = 0, k = se_top_order[o]; j < se.nc[k] && se.nrows < SE_CAP_TOP; ++j)
+                        if (se.sc[k][j] == t) se_add(k, se.cand[k][j]);
+        }
     } else {
         k = se_chip_kind[se.chip], cap = (int)se_cap[k];
         for (t = 0; t < 3; ++t)
@@ -672,13 +823,17 @@ static int se_rec_find(const char *t) {
     return -1;
 }
 
-/* The history file: the settings folder's for the library, the server's own in the Navidrome cache (SBA_DIR; it goes with the cache and is not mixed with the library's) for a source. */
-static const char *se_rec_file(void) { return se.src ? SBA_DIR "/search-history" : SEARCH_RECENT_FILE; }
+/* The history file: the settings folder's for the library, each remote source's own card folder so histories don't mix. */
+static const char *se_rec_file(void) {
+    if (se.src == &lib_td) return TD_SEARCH_HIST_FILE;
+    return se.src ? SBA_DIR "/search-history" : SEARCH_RECENT_FILE;
+}
 
 static void se_rec_save(void) {
     char buf[SE_REC_MAX * SE_QMAX + 1];
     unsigned k = 0, n;
     int i;
+    if (se.src == &lib_td) tda_ensure_dir();
     for (i = 0; i < se.nrec; ++i) {
         for (n = 0; se.rec[i][n]; ++n) {
         }
@@ -744,14 +899,65 @@ static void se_rec_remove(int at) {
     se_rec_save();
 }
 
-static unsigned
-se_artist_cover(const char *name) { /* an artist's picture: the cover of the first album of theirs that has one */
-    char url[80];
-    unsigned i, n = se.n[SE_ALBUM];
-    for (i = 0; *name && i < n; ++i) {
-        void *a = deque_at(se.lists[SE_ALBUM], i);
-        if (!cc_nocase(cc_str(a, REC_ARTIST), name) && cc_url(url, cc_album_key(a))) return cc_album_key(a);
+/* Build an in-memory artist -> albums bucket index once per SE_ALBUM load (no disk I/O), preserving library order. */
+static void se_ar_index_build(void) {
+    unsigned n = se.n[SE_ALBUM], buckets = 64, i;
+    se.ar_idx = 1;
+    if (!se.lists[SE_ALBUM] || !n) return;
+    while (buckets < 8192 && buckets / 2 < n) buckets <<= 1;
+    se.ar_head = calloc(buckets, sizeof *se.ar_head);
+    se.ar_next = calloc(n, sizeof *se.ar_next);
+    if (!se.ar_head || !se.ar_next) {
+        free(se.ar_head);
+        free(se.ar_next);
+        se.ar_head = se.ar_next = (unsigned *)0;
+        return;
     }
+    se.ar_mask = buckets - 1;
+    for (i = n; i > 0; --i) {
+        unsigned idx = i - 1, b;
+        const char *ar = cc_str(deque_at(se.lists[SE_ALBUM], idx), REC_ARTIST);
+        if (!*ar) continue;
+        b = m1_fnv_fold(FNV_SEED, ar) & se.ar_mask;
+        se.ar_next[idx] = se.ar_head[b];
+        se.ar_head[b] = idx + 1;
+    }
+    if (se.n[SE_ARTIST]) se.ar_cov = calloc(se.n[SE_ARTIST], sizeof *se.ar_cov);
+}
+
+static int se_artist_try(unsigned artist_idx, const char *name, void *a, char out[80], int *missed) {
+    unsigned ckey;
+    if (cc_nocase(cc_str(a, REC_ARTIST), name)) return 0;
+    ckey = cc_album_key(a);
+    if (!cc_url(out, ckey)) {
+        *missed = 1;
+        return 0;
+    }
+    if (!*missed && se.ar_cov && artist_idx < se.n[SE_ARTIST]) se.ar_cov[artist_idx] = ckey;
+    return 1;
+}
+
+/* An artist's picture: the cover of the first album of theirs that has one, writing its URL directly into out. */
+static int se_artist_cover(unsigned artist_idx, const char *name, char out[80]) {
+    unsigned i, n = se.n[SE_ALBUM];
+    int missed = 0;
+    out[0] = 0;
+    if (!*name || !se.lists[SE_ALBUM] || !n) return 0;
+    if (se.ar_cov && artist_idx < se.n[SE_ARTIST] && se.ar_cov[artist_idx]) {
+        if (cc_url(out, se.ar_cov[artist_idx])) return 1;
+        se.ar_cov[artist_idx] = 0;
+        out[0] = 0;
+    }
+    if (!se.ar_idx) se_ar_index_build();
+    if (se.ar_head && se.ar_next) {
+        unsigned k = se.ar_head[m1_fnv_fold(FNV_SEED, name) & se.ar_mask];
+        for (; k; k = se.ar_next[k - 1])
+            if (se_artist_try(artist_idx, name, deque_at(se.lists[SE_ALBUM], k - 1), out, &missed)) return 1;
+    } else {
+        for (i = 0; i < n; ++i)
+            if (se_artist_try(artist_idx, name, deque_at(se.lists[SE_ALBUM], i), out, &missed)) return 1;
+    }
+    out[0] = 0;
     return 0;
 }
 
@@ -770,6 +976,8 @@ static int se_artist_pinnable(void *rec) {
     const char *name = cc_str(rec, REC_TITLE);
     return I(rec, REC_ID) != -1 && *name && ap_key(name) && strlen(name) < PIN_STR;
 }
+
+int se_chip_count(const lib_src_t *src) { return !src || src == &lib_td ? SE_CHIPS : SEARCH_PLAYLISTS; }
 
 /* Entry points: delegate directly to LVGL Search (patch/lvsearch.c). */
 static int se_open(int scope, const lib_src_t *src) {
@@ -805,11 +1013,24 @@ int se_eng_open(int scope, const lib_src_t *src) {
 
 void se_eng_close(void) {
     if (!se.lv) return;
-    if (se.py) pinyin_release();
-    free(se.hz);
+    if (se.py) se_py_drop();
     se_free_data();
     free(se.rows);
     memset(&se, 0, sizeof se);
+}
+
+int se_eng_loaded(void) { return se.lv && se.loaded; }
+
+int se_eng_warm_step(void) {
+    if (!se.lv || se.src || se.loaded) return 0;
+    return se_load_step();
+}
+
+void se_eng_invalidate(void) {
+    if (!se.lv || se.src) return;
+    se_free_data();
+    se.query[0] = se.typed[0] = 0;
+    se.nq = se.nterms = se.nrows = 0;
 }
 
 void se_eng_apply(const char *typed) {
@@ -818,9 +1039,16 @@ void se_eng_apply(const char *typed) {
     if (se.src) {
         se_set_query(se.typed);
         se_free_data();
-        se.rc = se.nterms ? sba_search(se.query) : SBA_OK;
-        se.srch = se.nterms && se.rc == SBA_OK;
-        se.sgen = sba_gen() + sba_cover_gen();
+        if (se.src == &lib_td) {
+            int r = se.nterms ? tda_search(se.query) : TD_OK;
+            se.rc = r == TD_OK ? SBA_OK : r == TD_NOWIFI ? SBA_NOWIFI : SBA_NOTFOUND;
+            se.srch = se.nterms && r == TD_OK;
+            se.sgen = tda_gen() + tda_cover_gen();
+        } else {
+            se.rc = se.nterms ? sba_search(se.query) : SBA_OK;
+            se.srch = se.nterms && se.rc == SBA_OK;
+            se.sgen = sba_gen() + sba_cover_gen();
+        }
         se.nrows = 0;
         return;
     }
@@ -833,6 +1061,23 @@ void se_eng_apply(const char *typed) {
 int se_eng_poll(void) {
     int st;
     if (!se.lv || !se.src || !se.srch) return 0;
+    if (se.src == &lib_td) {
+        int code = TD_OK;
+        if (tda_gen() + tda_cover_gen() == se.sgen) return 0;
+        se.sgen = tda_gen() + tda_cover_gen();
+        st = tda_state(TD_K_SEARCH, "", &code);
+        se.rc = code == TD_OK ? SBA_OK : code == TD_NOWIFI ? SBA_NOWIFI : SBA_NOTFOUND;
+        if (st != TD_ST_LOAD && st != TD_ST_NONE && !tda_search_is(se.query)) st = TD_ST_LOAD;
+        if (st == TD_ST_LOAD) return 0;
+        se.srch = 0;
+        if (st != TD_ST_OK)
+            se_free_data();
+        else
+            se_load();
+        se_search();
+        se_build();
+        return 1;
+    }
     if (sba_gen() + sba_cover_gen() == se.sgen) return 0;
     se.sgen = sba_gen() + sba_cover_gen();
     st = sba_state(SBA_K_SEARCH, "", &se.rc);
@@ -897,11 +1142,11 @@ void *se_eng_row(int r, int *kind, unsigned *idx, char title[160], char sub[160]
             if (sub) snprintf(sub, 160, *a ? "%s \xc2\xb7 %s" : "%s", TR("album"), a);
             break;
         case SE_PLAYLIST:
-            if (sub) snprintf(sub, 160, "%s", TR("Playlist"));
+            if (sub) snprintf(sub, 160, se.src && *a ? "%s \xc2\xb7 %s" : "%s", TR("Playlist"), a);
             break;
         default:
             if (!*t) t = cc_str(rec, REC_NAME);
-            if (sub) snprintf(sub, 160, *a ? "%s \xc2\xb7 %s" : "%s", TR("Song"), a);
+            if (sub) snprintf(sub, 160, *a ? "%s \xc2\xb7 %s" : "%s", TR(ls_song_key(se.src, "Song")), a);
             break;
         }
         if (title) snprintf(title, 160, "%s", t);
@@ -912,7 +1157,6 @@ void *se_eng_row(int r, int *kind, unsigned *idx, char title[160], char sub[160]
 int se_eng_cover(int r, char url[80], int *asked) {
     const se_row_t *w;
     void *rec;
-    unsigned ckey = 0;
     url[0] = 0;
     if (asked) *asked = 0;
     if (!se.lv || !se.rows || r < 0 || r >= se.nrows) return 0;
@@ -933,8 +1177,7 @@ int se_eng_cover(int r, char url[80], int *asked) {
     case SE_ARTIST: {
         int ar = ap_lookup(cc_str(rec, REC_TITLE), AP_LIST, url);
         if (ar == AP_PHOTO || ar == AP_LEAD) return 1;
-        ckey = se_artist_cover(cc_str(rec, REC_TITLE));
-        return ckey && cc_url(url, ckey) != (const char *)0;
+        return se_artist_cover(w->idx, cc_str(rec, REC_TITLE), url);
     }
     case SE_ALBUM:
         cc_page_cover(&se.covers, se.lists[SE_ALBUM], cc_album_key(rec),

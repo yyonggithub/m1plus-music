@@ -81,6 +81,11 @@ def raw(im, w, h=None):
     im = im.convert('RGBA').resize((w, h or w), Image.LANCZOS); return (*im.size, im.tobytes())
 
 
+def jpeg(im, side):
+    """A JPEG file's bytes, for the pages that decode their covers themselves."""
+    out = io.BytesIO(); im.convert('RGB').resize((side, side), Image.LANCZOS).save(out, 'JPEG', quality=92); return out.getvalue()
+
+
 def cover(album):
     path = M.cover_file(album)
     if path: return Image.open(path)
@@ -210,7 +215,7 @@ def stitch(m, top=0, foot=60, step=150):
         grown = Image.new('RGB', (W, out.height + by)); grown.paste(out, (0, 0)); grown.paste(new.crop((0, H - foot - by, W, H - foot)), (0, out.height))
         out = grown; parts.append(im)
     end = parts[-1].convert('RGB'); full = Image.new('RGB', (W, BAR + out.height + foot)); full.paste(out, (0, BAR)); full.paste(end.crop((0, H - foot, W, H)), (0, BAR + out.height))
-    full.paste((0, 0, 0), (W - 6, 0, W, full.height))   # (the scroll bar)
+    full.paste((255, 255, 255) if LIT else (0, 0, 0), (W - 6, 0, W, full.height))   # (the scroll bar)
     return full, tint
 
 
@@ -219,7 +224,7 @@ def live(fn):
     def shot(c):
         got = fn(start(os.path.abspath(c.work)))
         im, tint = got if isinstance(got, tuple) else frame(got)
-        return im if tint is None else c.bar(im, tint=tint, light=not isinstance(got, tuple) and light(got.fs))
+        return im if tint is None else c.bar(im, tint=tint, light=LIT if isinstance(got, tuple) else light(got.fs))
     return functools.wraps(fn)(shot)
 
 

@@ -20,7 +20,6 @@
 #define CARRY_PX 10 /* a held pin follows the finger from here on */
 #define EASE_MS 45 /* the pins move aside: what is left of the way after this is a third */
 #define FOLLOW_MS 18 /* the pin in the hand, the same */
-#define BLUR 10 /* px */
 #define BAR_SLOP 12
 #define BAR_UP 20 /* the pull up on the bar that opens Now Playing */
 #define BAR_SWIPE 56 /* the way across past which a release changes the track */
@@ -60,7 +59,32 @@ static struct {
     int bar_x, bar_y; /* the name's way across, and how far down the bar is */
     unsigned bar_wait; /* since the track was asked to change */
     int bar_dir, bar_was; /* its new name comes in from there; the model had a bar */
+    /* Cached 304 x 56 composited glass pill backdrop + 2x2 downsample blur scratch. */
+    unsigned *bar_buf;
+    lv_image_dsc_t bar_dsc;
+    int bar_cache_ok, bar_cache_off, bar_cache_lit, bar_cache_light, bar_cache_tinted;
+    unsigned bar_cache_accent;
 } hom;
+
+void lve_reset(void) {
+    if (hom.bar_buf) lvu_host.release(hom.bar_buf);
+    hom.bar_buf = NULL;
+    hom.bar_cache_ok = 0;
+}
+
+static int bar_cache_valid(int lit_bar) {
+    return hom.bar_cache_ok && hom.bar_buf && hom.m && hom.m->bar && !hom.bar_y && lvu_alpha == 255 &&
+           hom.bar_cache_off == hom.s.off && hom.bar_cache_lit == lit_bar && hom.bar_cache_light == lvu_host.light &&
+           hom.bar_cache_tinted == lvu_host.tinted && hom.bar_cache_accent == lvu_pal.accent;
+}
+
+static int bar_ensure_buf(void) {
+    if (hom.bar_buf) return 1;
+    hom.bar_buf = lvu_host.alloc((unsigned)(MB_W * MB_H + 2 * MB_HW * MB_HH) * 4u);
+    if (!hom.bar_buf) return 0;
+    lvu_image_dsc(&hom.bar_dsc, MB_W, MB_H, hom.bar_buf, 0);
+    return 1;
+}
 
 /* The layout. */
 static int pin_rows(void) { return (hom.m->pins + PIN_COLS - 1) / PIN_COLS; }
@@ -326,10 +350,41 @@ static void put_stats(lv_layer_t *l, int y) {
     if (chev) lvu_put_image(l, chev, LIST_CHEV_X, cy + (LHC_H - (int)chev->header.h) / 2, 256, 255);
 }
 
+/* Fit the Home progress line into HC_BW: when a trailing " done/total" count is present, truncate only the label before
+ * it so the numbers stay visible and never overlap the stop button. */
+static void fit_pill(char *out, unsigned size, const char *s) {
+    const char *end = s + lv_strlen(s), *p = end, *cnt = NULL;
+    if (lvu_text_w(s, HC_PX) <= HC_BW) {
+        lv_snprintf(out, size, "%s", s);
+        return;
+    }
+    while (p > s && p[-1] >= '0' && p[-1] <= '9') --p;
+    if (p < end && p > s && p[-1] == '/') {
+        const char *q = p - 1;
+        while (q > s && q[-1] >= '0' && q[-1] <= '9') --q;
+        if (q < p - 1 && q > s && q[-1] == ' ') cnt = q - 1;
+    }
+    if (cnt) {
+        int room = HC_BW - lvu_text_w(cnt, HC_PX);
+        unsigned plen = (unsigned)(cnt - s);
+        if (room > 0 && plen < 96) {
+            char src[96], pre[96];
+            lv_memcpy(src, s, plen);
+            src[plen] = 0;
+            lvu_fit(pre, sizeof pre, src, HC_PX, room);
+            lv_snprintf(out, size, "%s%s", pre, cnt);
+            return;
+        }
+    }
+    lvu_fit(out, size, s, HC_PX, HC_BW);
+}
+
 /* What is being prepared (patch/homecover.c). */
 static void put_pill(lv_layer_t *l, int y) {
+    char fit[96];
+    fit_pill(fit, sizeof fit, hom.m->pill);
     lvu_put_fill(l, HC_X, y, HC_W, HC_PH, lvu_pal.surface, 255, HC_PH / 2);
-    lvu_put_text(l, hom.m->pill, HC_X + HC_TX, y + HC_TY, HC_BW, HC_TH, HC_PX, lvu_pal.text2, LV_TEXT_ALIGN_LEFT, 1);
+    lvu_put_text(l, fit, HC_X + HC_TX, y + HC_TY, HC_BW, HC_TH, HC_PX, lvu_pal.text2, LV_TEXT_ALIGN_LEFT, 1);
     lvu_put_fill(l, HC_X + HC_TX, y + HC_BY, HC_BW, HC_BH, lvu_host.light ? lvu_pal.hair : 0xFFFFFF,
                  lvu_host.light ? 255 : 51, HC_BH / 2);
     if (hom.m->pill_w)
@@ -339,18 +394,33 @@ static void put_pill(lv_layer_t *l, int y) {
              HC_PH);
 }
 
-/* The mini player: blurred Liquid Glass, and on that the track. */
+/* The mini player: blurred Liquid Glass, and on that the track.
+ * Uses a cached composited pill backdrop while Home is stationary (marquee/swipe/button presses blit with zero blur
+ * and zero background redraw) and a 2x2 downsampled separable box blur while scrolling or rebuilding. */
 static void put_bar(lv_layer_t *l) {
     const lve_model *m = hom.m;
     lv_area_t a = {MB_X, MB_Y + hom.bar_y, MB_X + MB_W - 1, MB_Y + hom.bar_y + MB_H - 1}, sa = a, was = l->_clip_area,
               in;
     const unsigned *px;
-    int x = MB_X + hom.bar_x, y = a.y1, lit = hom.lit ? hom.pressed : HIT_NONE;
+    int x = MB_X + hom.bar_x, y = a.y1, lit = hom.lit ? hom.pressed : HIT_NONE, lit_bar = lit == LVE_BAR;
     int gone = LV_MIN(LV_ABS(hom.bar_x) * 255 / MB_TEXT_W, 255);
     sa.x1 -= 16, sa.y1 -= 16, sa.x2 += 16, sa.y2 += 20;
     if (!lv_area_intersect(&in, &was, &sa)) return;
-    lvu_put_glass(l, MB_X, y, MB_W, MB_H, MB_R, lvu_host.light ? 218 : 188, lit == LVE_BAR, BLUR, 16, 4,
-                  lvu_host.light ? 28 : 64);
+    if (bar_cache_valid(lit_bar)) {
+        lvu_put_glass_cached(l, MB_X, y, MB_W, MB_H, MB_R, 16, 4, lvu_host.light ? 28 : 64, &hom.bar_dsc);
+    } else {
+        hom.bar_cache_ok = 0; /* lvu_put_glass_2x overwrites hom.bar_buf before any capture */
+        if (lvu_put_glass_2x(l, MB_X, y, MB_W, MB_H, MB_R, lvu_host.light ? 218 : 188, lit_bar, 255, 16, 4,
+                             lvu_host.light ? 28 : 64, bar_ensure_buf() ? hom.bar_buf : NULL, &hom.bar_dsc,
+                             !hom.bar_y)) {
+            hom.bar_cache_ok = 1;
+            hom.bar_cache_off = hom.s.off;
+            hom.bar_cache_lit = lit_bar;
+            hom.bar_cache_light = lvu_host.light;
+            hom.bar_cache_tinted = lvu_host.tinted;
+            hom.bar_cache_accent = lvu_pal.accent;
+        }
+    }
     px = hom.out == LVE_BAR + 1 ? NULL : m->pic(LVE_BAR);
     if (px) lvu_put_image(l, art_of(px, MB_ART, MB_ART, 1), MB_X + MB_ART_X, y + MB_ART_Y, 256, 255);
     a.x1 = MB_X + MB_TEXT_X, a.x2 = MB_X + MB_PLAY_X - 1; /* only title/artist slide, behind cover and play button */
@@ -376,8 +446,13 @@ static void put_bar(lv_layer_t *l) {
 
 static void on_draw(lv_layer_t *l) {
     const lve_model *m = hom.m;
-    int oy = -hom.s.off, i, h, y;
+    int oy = -hom.s.off, i, h, y, lit_bar = hom.lit && hom.pressed == LVE_BAR;
     hom.arts = 0;
+    if (bar_cache_valid(lit_bar) && l->_clip_area.x1 >= MB_X && l->_clip_area.y1 >= MB_Y &&
+        l->_clip_area.x2 < MB_X + MB_W && l->_clip_area.y2 < MB_Y + MB_H) {
+        put_bar(l);
+        return;
+    }
     if (m->pill && oy + HC_Y + HC_PH > 0) put_pill(l, oy + HC_Y);
     for (i = 0; i < m->pins; ++i) put_cell(l, i);
     put_rows(l, oy + hom.rows_y);
@@ -401,14 +476,33 @@ static void dirty(int x, int y, int w, int h) {
     lv_area_t a = {x, y, x + w - 1, y + h - 1};
     lv_area_t b = {LV_MAX(MB_X - pad, 0), LV_MAX(MB_Y - pad, 0), LV_MIN(MB_X + MB_W - 1 + pad, LVU_W - 1), LVU_H - 1},
               both;
-    if (hom.m->bar && lv_area_intersect(&both, &a, &b))
+    if (hom.m->bar && lv_area_intersect(&both, &a, &b)) {
+        hom.bar_cache_ok = 0;
         a.x1 = LV_MIN(a.x1, b.x1), a.y1 = LV_MIN(a.y1, b.y1), a.x2 = LV_MAX(a.x2, b.x2), a.y2 = LV_MAX(a.y2, b.y2);
+    }
     lv_obj_invalidate_area(hom.view, &a);
 }
 
 static void dirty_bar(void) {
     int pad = 18;
+    hom.bar_cache_ok = 0;
     dirty(LV_MAX(MB_X - pad, 0), LV_MAX(MB_Y - pad, 0), LV_MIN(MB_W + 2 * pad, LVU_W), LVU_H - LV_MAX(MB_Y - pad, 0));
+}
+
+static void dirty_bar_inner(void) {
+    if (bar_cache_valid(hom.lit && hom.pressed == LVE_BAR)) {
+        lv_area_t a = {MB_X, MB_Y, MB_X + MB_W - 1, MB_Y + MB_H - 1};
+        lv_obj_invalidate_area(hom.view, &a);
+    } else
+        dirty_bar();
+}
+
+static void dirty_bar_text(void) {
+    if (bar_cache_valid(hom.lit && hom.pressed == LVE_BAR)) {
+        lv_area_t a = {MB_X + MB_TEXT_X, MB_Y, MB_X + MB_PLAY_X - 1, MB_Y + MB_H - 1};
+        lv_obj_invalidate_area(hom.view, &a);
+    } else
+        dirty_bar();
 }
 
 static void dirty_cell(int cell) {
@@ -552,12 +646,13 @@ static void lift_step(unsigned dt) {
 static void set_bar_x(void *o, int32_t v) {
     (void)o;
     hom.bar_x = v;
-    dirty_bar();
+    dirty_bar_text();
 }
 
 static void set_bar_y(void *o, int32_t v) {
     (void)o;
     hom.bar_y = v;
+    hom.bar_cache_ok = 0;
     lv_obj_invalidate(hom.view); /* (the bar was elsewhere) */
 }
 
@@ -605,10 +700,14 @@ static void light(int on) {
     if (on == hom.lit) return;
     hom.lit = on;
     if (hom.pressed < 0 || hom.pressed >= LVE_BAR) {
-        if (hom.pressed == LVE_BAR || hom.pressed == HIT_PLAY || hom.pressed == HIT_NEXT)
+        if (hom.pressed == HIT_PLAY || hom.pressed == HIT_NEXT)
+            dirty_bar_inner();
+        else if (hom.pressed == LVE_BAR)
             dirty_bar();
-        else
+        else {
+            hom.bar_cache_ok = 0;
             lv_obj_invalidate(hom.view);
+        }
         return;
     }
     if (on && hom.zoom_cell != hom.pressed + 1) {
@@ -642,6 +741,7 @@ static void tapped(int hit) {
 static void settle(void) {
     if (hom.s.off == hom.drawn) return;
     hom.drawn = hom.s.off;
+    hom.bar_cache_ok = 0;
     lv_obj_invalidate(hom.view);
 }
 
@@ -729,7 +829,7 @@ static void home_step(void) {
     pins_step(dt);
     if (hom.bar_wait && (int)(now - hom.bar_wait) > BAR_WAIT_MS) bar_arrive();
     if (!hom.m->bar || !hom.m->playing || hom.on_bar || hom.bar_x || hom.bar_y || hom.bar_wait) {
-        if (hom.bar_title.off || hom.bar_artist.off) hom.bar_title.off = hom.bar_artist.off = 0, dirty_bar();
+        if (hom.bar_title.off || hom.bar_artist.off) hom.bar_title.off = hom.bar_artist.off = 0, dirty_bar_text();
         hom.bar_roll_ms = 0;
         if (!hom.m->playing) hom.bar_rounds = 0;
     } else if (hom.bar_rounds < BAR_ROLL_MAX && !lvd_shown() && !lvn_up() && !lvm_up() && !hom.s.drag && !hom.s.coast &&
@@ -740,7 +840,7 @@ static void home_step(void) {
             hom.bar_roll_ms = 0;
             ++hom.bar_rounds;
         }
-        if (hom.bar_title.off != ot || hom.bar_artist.off != oa) dirty_bar();
+        if (hom.bar_title.off != ot || hom.bar_artist.off != oa) dirty_bar_text();
     }
     lvu_scroll_step(&hom.s, dt), settle();
     bar = lvu_scroll_bar(&hom.s);
@@ -790,6 +890,7 @@ static void home_build(void) {
 }
 
 void lve_give(const lve_model *m, int off) {
+    lve_reset();
     lv_memzero(&hom, sizeof hom);
     hom.m = m, hom.pressed = HIT_NONE, hom.first_off = off, hom.bar_was = m->bar;
 }
@@ -815,6 +916,7 @@ void lve_changed(void) {
         hom.bar_was = hom.m->bar;
         animate(&hom.bar_y, set_bar_y, hom.bar_was ? LVU_H - MB_Y : 0, hom.bar_was ? 0 : LVU_H - MB_Y, BAR_MS, NULL);
     }
+    hom.bar_cache_ok = 0;
     lv_obj_invalidate(hom.view);
 }
 
@@ -824,21 +926,11 @@ int lve_scrolling(void) {
     return hom.s.down || hom.s.drag || hom.s.coast || hom.held || hom.on_bar || hom.across || hom.hand ||
            lvd_moving() || lvm_moving();
 }
-int lve_open_up(void) { return lvm_up() || hom.held; }
 
 int lve_cell_box(int cell, int *x, int *y, int *side) {
     if (!hom.m || cell < 0 || cell >= LVE_BAR) return 0;
     *side = side_of(cell);
     return *side > 0 && place(cell, x, y);
-}
-
-int lve_mix_box(int *x, int *y, int *w, int *h) {
-    int sy;
-    if (!hom.m || !hom.m->mix) return 0;
-    sy = hom.mix_y + DM_TOP - hom.s.off;
-    if (sy + DM_H <= 0 || sy >= LVU_H) return 0;
-    *x = DM_X, *y = sy, *w = DM_W, *h = DM_H;
-    return 1;
 }
 
 static int cover_at(int *x, int *y, int *side) {
@@ -848,17 +940,20 @@ static int cover_at(int *x, int *y, int *side) {
 
 static void back_in(void) {
     hom.out = 0;
+    hom.bar_cache_ok = 0;
     lv_obj_invalidate(hom.view);
 }
 
 void lve_album(int cell, const lvd_model *m) {
     hom.out = cell + 1;
+    hom.bar_cache_ok = 0;
     lv_obj_invalidate(hom.view);
     lvd_show(m, cell < 0 ? NULL : cover_at, back_in);
 }
 
 static void lve_player(int cell, const lvn_model *m) {
     hom.out = cell + 1;
+    hom.bar_cache_ok = 0;
     lv_obj_invalidate(hom.view);
     lvn_show(m, cell < 0 ? NULL : cover_at, back_in);
 }

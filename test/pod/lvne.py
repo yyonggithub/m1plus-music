@@ -46,6 +46,8 @@ class LazyImages(dict):
 
 
 class LVNeMachine(L.LVM, NE.PlayMachine):
+    info = dict(br=912000, rate=44100, fmt='FLAC', bits=16)   # mclGetInfo: Now Playing's stream record
+
     def __init__(self, answers=None, logged=False, light=False, tinted=False, accent=0):
         super().__init__(albums=0)
         try:
@@ -65,6 +67,7 @@ class LVNeMachine(L.LVM, NE.PlayMachine):
         self.site = NE.ApiSite(self, [answers] if callable(answers) else answers)
         self.curl_site = self.site
         self.install_libcstl()
+        self.handlers[pod.FUNCTIONS['mclGetInfo'][2]] = 'mclGetInfo'
         self.stubs = {}
         self.lvs_alloc_calls = []
         alloc_addr = PSYMS.get('lvs_alloc')
@@ -90,6 +93,11 @@ class LVNeMachine(L.LVM, NE.PlayMachine):
             u.reg_write(MC.UC_MIPS_REG_PC, u.reg_read(MC.UC_MIPS_REG_RA))
             return
         name = self.handlers.get(address, '')
+        if name == 'mclGetInfo':
+            a0 = u.reg_read(MC.UC_MIPS_REG_A0)
+            i = self.info
+            self.u.mem_write(a0, struct.pack('<iiii32si', i['br'], i['rate'], 0, 0, i['fmt'].encode(), i['bits']))
+            u.reg_write(MC.UC_MIPS_REG_V0, 1); u.reg_write(MC.UC_MIPS_REG_PC, u.reg_read(MC.UC_MIPS_REG_RA)); return
         if name == 'rd_running':
             u.reg_write(3, 0)
             from unicorn.mips_const import UC_MIPS_REG_V0, UC_MIPS_REG_PC, UC_MIPS_REG_RA

@@ -129,10 +129,12 @@ def queue_history(h):
 def cover_lookup(h):
     A = h.sibling('lvonlineart'); m = F.machine(A.LVOA)
     names = ('Off the Wall', M.NOW.album, 'Bad', 'Dangerous', 'Loud', 'Hot Pink', 'Future Nostalgia')
-    for i, n in enumerate(names): m.images[f'file://{A.OA.ART_DIR}/a{i}.jpg'] = F.raw(F.cover(n), A.TILE)
     m.open_track(); m.settle()
     for _ in range(12):
-        if m.thread: m.work()
+        if m.thread:
+            m.work()
+            for i, n in enumerate(names):   # (the test site answers every cover with one picture, and the page decodes the file itself)
+                if f'{A.OA.ART_DIR}/a{i}.jpg' in m.fs: m.fs[f'{A.OA.ART_DIR}/a{i}.jpg'] = F.jpeg(F.cover(n), 500)
         m.poll()
     return F.rest(m)
 
@@ -146,5 +148,5 @@ SHOTS = {'home-shelf': home_shelf, 'home-pins': home_pins, 'control-center': con
          'cc-page2-podcast': cc_page2_podcast, 'cc-page2-radio': cc_page2_radio, 'lock-large': lock_large, 'lock-mini': lock_mini,
          'now-playing': now_playing, 'lyrics': lyrics, 'np-details': np_details, 'cover-lookup': cover_lookup,
          'volume-page': volume_page, 'queue': queue, 'queue-history': queue_history,
-         'home-pins-light': F.lit(home_pins), 'control-center-light': F.lit(control_center), 'now-playing-light': F.lit(now_playing),
+         'home-shelf-light': F.lit(home_shelf), 'home-pins-light': F.lit(home_pins), 'control-center-light': F.lit(control_center), 'now-playing-light': F.lit(now_playing),
          'queue-light': F.lit(queue)}

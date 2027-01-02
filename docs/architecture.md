@@ -34,8 +34,7 @@ binary. See [workflow](workflow.md) for commands, [UI](ui.md) for layout and ass
 | [Icons](modules/icons.md) | Lucide icon set and generated assets |
 | [Languages](modules/i18n.md) | Translation tables, keys, width checks |
 | [List gestures](modules/gestures.md) | Drag cancellation, stopping coasting lists |
-| [Keyboard](modules/keyboard.md) | Own QWERTY page, Pinyin layer |
-| [Tidal keyboard](modules/tidalkb.md) | Keyboard in stock Tidal search; Genres error guard |
+| [Keyboard](modules/keyboard.md) | Own QWERTY keyboard, Pinyin layer |
 
 ### Library and browsing
 
@@ -61,6 +60,7 @@ binary. See [workflow](workflow.md) for commands, [UI](ui.md) for layout and ass
 | [Playlist covers](modules/plcover.md) | Generated cover styles from album tones |
 | [Add to Playlist](modules/picker.md) | Own picker replacing stock |
 | [Folders](modules/folders.md) | Own Folders page over stock state |
+| [Storage and Files](modules/storage.md) | What takes the card's room; file browser with previews, move, rename and delete |
 | [Library rows](modules/rows.md) | Stock row edits, layout, text sizing |
 | [Row menu](modules/rowmenu.md) | Track "..." sheet: Play Next, Favorite |
 | [Get Info](modules/songinfo.md) | Track details sheet |
@@ -109,8 +109,10 @@ binary. See [workflow](workflow.md) for commands, [UI](ui.md) for layout and ass
 | [Podcast data](modules/podcasts-data.md) | Card files, episode model, archive, feeds, downloads |
 | [Audiobooks](modules/audiobooks.md) | Book model, LibriVox find and download |
 | [Radio](modules/radio.md) | Stations, directory, hciplayer playback |
-| [Subsonic](modules/subsonic.md) | Remote library, streaming, downloads |
+| [Subsonic](modules/subsonic.md) | Remote library, streaming, audio cache, playlists |
+| [Subsonic downloads](modules/subsonic-downloads.md) | The download queue, files and manifest |
 | [Subsonic folders](modules/subsonic-folders.md) | Server directory browser and its data |
+| [TIDAL](modules/tidal.md) | LVGL TIDAL client, OAuth2 QR sign-in, JIT streaming |
 | [NetEase Cloud Music](modules/netease.md) | Direct streaming, QR sign-in, recommendations, charts, podcasts, My Music, quality, synced lyrics, offline audio cache |
 | [NetEase cache export](modules/neexport.md) | Cached Songs selection, folder move, tag writers, background worker |
 | [Stream cache](modules/streamtap.md) | Read-only hciplayer playback stream tee and NetEase While Playing cache adoption |

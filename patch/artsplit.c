@@ -11,6 +11,7 @@
 #include "libsrc.h"
 #include "entries.h"
 #include "home.h"
+#include "songops.h"
 #include "artsplit.h"
 
 #define AS_MAX 20000 /* distinct names kept (the Artists page's MAX_ARTISTS) */
@@ -215,7 +216,7 @@ static int as_push_row(void *q, const char *p, unsigned n, int id) {
     return deque_size(q) > before;
 }
 
-/* A one-row deque (the caller destroys it) for the first name of an artist field, as the Artists page's row of that name: Now Playing's "Look up artist". NULL when the setting is off, the field
+/* A one-row deque (the caller destroys it) for the first name of an artist field, as the Artists page's row of that name: Now Playing's "Go to Artist". NULL when the setting is off, the field
  * has no name or there is no memory (the caller then keeps the stock behaviour). */
 void *as_first_row(const char *field) {
     as_opts_t op;
@@ -332,35 +333,42 @@ void *as_load(void *row) {
     return as_fill(name, unknown) ? *(void **)PDEQ_SHOWLIST : (void *)0;
 }
 
+void *as_album_rows(void *songs, void *lib) {
+    unsigned nt = songs ? deque_size(songs) : 0, nl = lib ? deque_size(lib) : 0, i, j, tsize, *tab;
+    void *res;
+    for (tsize = 16; tsize < nt * 2; tsize <<= 1) {
+    }
+    tab = calloc(tsize, sizeof *tab);
+    if (!tab) return (void *)0;
+    for (i = 0; i < nt;
+         ++i) { /* the albums the songs name (ASCII case folded, as the library's one row per album name) */
+        const char *a = cc_str(deque_at(songs, i), REC_ALBUM);
+        j = as_hash(a, strlen(a)) & (tsize - 1);
+        while (tab[j] && cc_nocase(cc_str(deque_at(songs, tab[j] - 1), REC_ALBUM), a)) j = (j + 1) & (tsize - 1);
+        if (!tab[j] && *a) tab[j] = i + 1;
+    }
+    res = as_new();
+    for (i = 0; res && i < nl; ++i) {
+        void *r = deque_at(lib, i);
+        const char *a = cc_str(r, REC_ALBUM);
+        if (I(r, REC_ID) == -1 || !*a) continue; /* "Unknown Album": its songs are in the song lists only */
+        j = as_hash(a, strlen(a)) & (tsize - 1);
+        while (tab[j] && cc_nocase(cc_str(deque_at(songs, tab[j] - 1), REC_ALBUM), a)) j = (j + 1) & (tsize - 1);
+        if (tab[j]) _deque_push_back(res, r);
+    }
+    free(tab);
+    return res;
+}
+
 int as_albums(void *row, int keep_card, void **albums, unsigned **keys) {
     int unknown;
     const char *name = as_row_name(row, &unknown);
     void *tr = as_tracks(name, unknown), *lib, *res = (void *)0;
-    unsigned nt = tr ? deque_size(tr) : 0, nl, i, j, tsize, n, card, *tab;
+    unsigned i, n, card;
     *albums = (void *)0, *keys = (unsigned *)0;
     if (!tr) return 0;
     lib = cc_albums();
-    for (tsize = 16; tsize < nt * 2; tsize <<= 1) {
-    }
-    tab = lib ? calloc(tsize, sizeof *tab) : (unsigned *)0;
-    for (i = 0; tab && i < nt;
-         ++i) { /* the albums the songs name (ASCII case folded, as the library's one row per album name) */
-        const char *a = cc_str(deque_at(tr, i), REC_ALBUM);
-        j = as_hash(a, strlen(a)) & (tsize - 1);
-        while (tab[j] && cc_nocase(cc_str(deque_at(tr, tab[j] - 1), REC_ALBUM), a)) j = (j + 1) & (tsize - 1);
-        if (!tab[j] && *a) tab[j] = i + 1;
-    }
-    nl = lib ? deque_size(lib) : 0;
-    if (tab) res = as_new();
-    for (i = 0; res && i < nl; ++i) {
-        void *r = deque_at(lib, i);
-        const char *a = cc_str(r, REC_ALBUM);
-        if (I(r, REC_ID) == -1 || !*a) continue; /* "Unknown Album": its songs are in All Songs only */
-        j = as_hash(a, strlen(a)) & (tsize - 1);
-        while (tab[j] && cc_nocase(cc_str(deque_at(tr, tab[j] - 1), REC_ALBUM), a)) j = (j + 1) & (tsize - 1);
-        if (tab[j]) _deque_push_back(res, r);
-    }
-    free(tab);
+    if (lib) res = as_album_rows(tr, lib);
     if (lib) deque_destroy(lib);
     deque_destroy(tr);
     if (!res) return 0;
@@ -381,19 +389,19 @@ int as_albums(void *row, int keep_card, void **albums, unsigned **keys) {
     return (int)(n + card);
 }
 
-int as_open_album(void *row, int index) {
-    void *albums;
-    unsigned *keys;
-    char name[AS_NAME + 1];
-    int n = as_albums(row, 0, &albums, &keys), r = -1;
-    if (index >= 0 && index < n) {
-        const char *a = cc_str(deque_at(albums, (unsigned)index), REC_ALBUM);
-        unsigned i;
-        for (i = 0; a[i] && i < AS_NAME; ++i) name[i] = a[i];
-        name[i] = 0;
-        r = cc_find_album(name);
+int as_open_album(void *album) {
+    void *own;
+    int r;
+    if (!album || I(album, REC_ID) == ID_ALL_SONGS || I(album, REC_ID) == -1) return -1;
+    own = so_row_deque(album); /* (the queries below may free the list it is in) */
+    if (!own) return -1;
+    album = deque_at(own, 0);
+    memset((void *)CLASSINFO, 0, CLASSINFO_SIZE); /* as loadAlbumList leaves it: the row is the library's */
+    r = album_open(CLASS_ALBUMS, album);
+    if (r != 0) { /* stock's page takes a row number */
+        r = cc_find_album(cc_str(album, REC_ALBUM));
+        r = r >= 0 ? cc_stock_album(CLASS_ALBUMS, r) : -1;
     }
-    if (albums) deque_destroy(albums);
-    free(keys);
-    return r >= 0 ? cc_open_album((void *)0, 0, r) : -1;
+    deque_destroy(own);
+    return r;
 }

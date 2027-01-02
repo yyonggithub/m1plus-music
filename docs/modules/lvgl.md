@@ -2,7 +2,8 @@
 
 **Sources:** `patch/lvhost.c`, `patch/lvhost.h` (stock side), `patch/lvpage.h` (shared),
 `patch/lvgl/lvcore.c`, `patch/lvgl/lvcore.h` (LVGL side), `patch/lvgl/lv_conf.h`, `patch/lvgl/lvrt.c`,
-`tools/lvgl.py`; cards `patch/lvgl/lvcard.c`, `patch/lvgl/lvcard_extra.c`, `patch/lvgl/lvpeq_draw.c`.
+`tools/lvgl.py`; cards `patch/lvgl/lvcard.c`, `patch/lvgl/lvcard_extra.c`,
+`patch/lvgl/lvcard_tiles.c`, `patch/lvgl/lvcard_tabs.c`, `patch/lvgl/lvpeq_draw.c`.
 
 The mod's own pages, drawn by [LVGL](https://github.com/lvgl/lvgl) v9.6.1 (MIT, Copyright (c) LVGL Kft) inside
 one AWTK window (`m1plus_lvgl`; Home in its own). When LVGL cannot open, a page with a stock
@@ -23,6 +24,7 @@ Each page's own behaviour is in its feature doc. `patch/lv<x>.c` is the stock si
 | Songs and playlist contents | `patch/lvsongs.c` | [Songs](songs.md) |
 | Playlists, Add to Playlist | `patch/lvplaylists.c`, `patch/lvpick.c` | [Playlists](playlists.md), [picker](picker.md) |
 | Folders | `patch/lvfolders.c` | [Folders](folders.md) |
+| Storage, Files | `patch/lvstorage.c`, `patch/lvfiles.c` | [Storage and Files](storage.md) |
 | Daily Mix | `patch/lvmix.c` | [Daily Mix](dailymix.md) |
 | Cover Flow | `patch/lvcover.c`, `patch/lvgl/lvcf.c` | [Cover Flow](coverflow.md) |
 | Search | `patch/lvsearch.c`, `patch/lvgl/lvsrch.c` | [Search](search.md) |
@@ -31,7 +33,7 @@ Each page's own behaviour is in its feature doc. `patch/lv<x>.c` is the stock si
 | Radio | `patch/lvradio.c` | [Radio](radio.md) |
 | Podcasts | `patch/lvpods.c` | [Podcasts](podcasts.md) |
 | Audiobooks | `patch/lvbooks.c` | [Audiobooks](audiobooks.md) |
-| Subsonic root, folders, server | `patch/lvnd.c`, `patch/lvndsrv.c` | [Subsonic](subsonic.md) |
+| Subsonic root, genres, folders, server | `patch/lvnd.c`, `patch/lvndsrv.c` | [Subsonic](subsonic.md) |
 | Listening Stats | `patch/lvstats.c`, `patch/lvgl/lvst.c` | [Listening Stats](listens.md) |
 | NetEase Cloud Music | `patch/lvne.c`, view `patch/lvgl/lvlist.c` | [NetEase](netease.md) |
 | NetEase Sign In, Account, Settings | `patch/lvnelogin.c`, `patch/lvneset.c`, view `patch/lvgl/lvcard.c` | [NetEase](netease.md) |
@@ -59,8 +61,9 @@ Lists, touch, scrolling, select mode, menus and the server lists: [LVGL lists](l
   `lvh_on_paint` draws that bitmap on `lv_view`, and only the box LVGL drew is invalidated.
 - LVGL's pixels are B, G, R. The pages give it colours and covers with red in the low byte (`lvu_rgb`), so
   the frame needs no swap.
-- Stock glyphs (`font_get_glyph`) use two 1024-glyph, 128 KB caches. When one fills the older clears.
-  `LVU_BOLD` selects the lyrics face (`lvu_bold_font`). `lvu_icon` uses theme images.
+- Stock glyphs (`font_get_glyph`) use two 1024-glyph, 256 KB caches. When one fills the older clears.
+  `LVU_BOLD` selects the lyrics face (`lvu_bold_font`). `lvu_icon` uses theme images. Both caches persist across
+  stacked LVGL pages and flush on theme/language changes (`lvh_relight`, `lvh_look`) or when the last LVGL window closes.
   Language changes free all fonts, so `lvh_font` keeps no pointers and `fr_changes` restarts LVGL.
   Stock reports a glyph without ink as missing, except U+0020; `lvh_glyph` passes U+00A0, U+2000-200A and
   U+3000 on as blanks with their advance, or LVGL draws its missing-glyph box.
@@ -83,7 +86,7 @@ Lists, touch, scrolling, select mode, menus and the server lists: [LVGL lists](l
 - LVGL's own image scaling costs about 100 instructions a pixel. `lvu_put_cover` scales a square cover along
   its lines and then between them into one buffer, for under half of that, and draws it unscaled.
 - LVGL's heap is one 64 KB block. With the bitmap, Albums holds 1.1 to 2.1 MB of heap by its shape while it is
-  open. Closing frees all of it.
+  open. Closing the last LVGL window frees all of it.
 
 ## One page over another
 
@@ -105,6 +108,18 @@ Lists, touch, scrolling, select mode, menus and the server lists: [LVGL lists](l
 - `lvh_under_refresh` lends LVGL to Now Playing for one frame (34 M instructions + cover decode) while touches queue.
   After a theme change, `lvh_under_relight` waits for queued actions, then redraws the page under Control Center
   (`wake`, `front`, a frame, `suspend`). `drawn` tracks the frame’s theme. The old `look` triggers a fresh draw on wake.
+- Cassette, Vinyl and VU Meter follow a pull and uncover Now Playing's parked frame, dimmed. A change of track or
+  theme, or a skip it had not drawn when the mode opened (`lvh_under_shows`), redraws that frame (`pgp_refresh`,
+  `patch/pagepull.c`) while nothing moves or is touched, once the track's cover is ready or after
+  `TP_UNDER_MS`; the page stands still for that long. The portrait pages share the pull itself (`pgp_pull`): the frame and its
+  labels move by `lvpix_model.oy`, the page's own drawing waits, and where the finger lifts decides. Covered or dark, a held
+  page goes back at once, and one on its way out leaves when it is in front again
+  with no dialog over it: `navigator_back` would close the dialog and leave the page without its timer.
+- A page can come out of a picture of the one below instead of sliding: `lvh_morph_arm` before the open, `lvh_morph_clear`
+  after it, for an open that failed or was no LVGL page. A page without a head picture slides as ever. The frame of the page
+  below is a still, so the caller says what is left under the picture and which bar lies over it (`lvu_morph`;
+  `lvc_cell_box` for a card page's pictures). On Back the last frame must show that still until the window goes.
+  With the head scrolled away Back runs the same close without the flight: the picture below is there from the start.
 - `lvu_ask` queues actions in order until one leaves the page. Close with `lvh_back` to avoid flashing the page below.
 
 ## Frames
@@ -143,6 +158,10 @@ long action-pill labels shrink until they fit the card width.
 - **Edit & Online Art (`patch/lvedit.c`, `patch/lvonlineart.c`)**: Main Menu/Extras/Sections/Control Center editors,
   Folder Picker (`lvlupick_open`; destination mode `lvlupick_open_destination` returns any chosen folder, including
   empty ones, and disarms export when closed unchosen) and Cover/Lyrics/Artist Photo search (`lvonlineart_open*`).
+- **TIDAL (`patch/lvtdhome.c`, `patch/lvtdartist.c`, `patch/lvtdauth.c`, `patch/lvgl/lvcard_tiles.c`)**: status line, cover shelf, tiles, chips, sign-in
+  hero. The bar that switches the home's views (`lvc_model.tabs`, `patch/lvgl/lvcard_tabs.c`) is the glass of Home's
+  mini player (`lvu_put_glass_2x`), only as wide as its words need; beside it the page takes the touch. It leaves on the way down and is back on the way up. The shelf is an `lvu_scroll` with `across` set, so it moves as the lists do. An artist's page
+  has its photo blurred behind it (`lvc_model.photo`); another photo needs another buffer or a new page.
 - **Wi-Fi, Bluetooth, Subsonic & EQ (`patch/lvwifi.c`, `patch/lvbt.c`, `patch/lvndsrv.c`, `patch/lvpeq.c`,
   `patch/lvgl/lvpeq_draw.c`)**: single-window suites with scan spinners, `lvkb` forms, live PEQ curve
   (`LVC_CUST_PEQGRAPH`), band faders (`LVC_CUST_FADERS`) and AutoEq.

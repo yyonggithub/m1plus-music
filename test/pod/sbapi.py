@@ -1,7 +1,8 @@
 """The Navidrome data layer (patch/sbapi.c, patch/sbapi.h, docs/modules/subsonic.md "Cache and requests"): the conf file, the guard, the cache files on the card, the metadata worker (one detached
-thread, a small request queue, a generation counter, a status record) and every request it makes, against a scripted libcurl. The parsers are patch/sbparse.c's (real), so the fixtures are real Subsonic JSON. Sections: conf, guard, cache, worker, sync, songs, folders, star, cover, play, urls, bg, big (everything, or `sbapi/<section>`)."""
-import hashlib, json, os, re, struct
+thread, a small request queue, a generation counter, a status record) and every request it makes, against a scripted libcurl. The parsers are patch/sbparse.c's (real), so the fixtures are real Subsonic JSON. Sections: conf, guard, cache, worker, sync, songs, folders, star, cover, play, urls, bg, big, extras, lyrics, library (everything, or `sbapi/<section>`)."""
+import hashlib, io, json, os, re, struct
 from urllib.parse import parse_qs, urlparse
+from PIL import Image
 from harness import *   # noqa: F401,F403  (test/patch.py initialises the harness before loading a module)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -10,13 +11,13 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PCN = sibling('pcnet')   # the card machine and scripted libcurl the podcast network tests use
 CONF, ND, COVERS, CA = '/mnt/mmc/.m1plus/subsonic.conf', '/mnt/mmc/.m1plus/subsonic', '/mnt/mmc/.m1plus/subsonic/covers', '/etc/m1plus-cacert.pem'
 R = dict(OK=0, NOCONF=1, NOWIFI=2, NOCLOCK=3, NOCERT=4, CERT=5, NET=6, AUTH=7, NOTFOUND=8, HTTP=9, PARSE=10, STORAGE=11, MEM=12, QFULL=13, CARDFULL=14, NOTAUDIO=15, WRITE=16, CANCELLED=17)
-K = dict(PING=0, SYNC=1, ALBUM=2, ARTIST=3, PLAYLIST=4, SONGS=5, SEARCH=6, COVER=7, STAR=8, SCROBBLE=9, FOLDER=10)
+K = dict(PING=0, SYNC=1, ALBUM=2, ARTIST=3, PLAYLIST=4, SONGS=5, SEARCH=6, COVER=7, STAR=8, SCROBBLE=9, FOLDER=10, ALBUM_LIST=11, GENRES=12, GENRE=13, TOP=14, SIMILAR=15, BIO=16, LYRICS=17)
 ST = dict(NONE=0, LOAD=1, OK=2, FAIL=3)
 KIND = dict(track=1, album=2, artist=3, playlist=4)
 TRACK = '<64s192s192s192s64s64s12s9I2B2x'      # sba_track_t
 ALBUM = '<64s192s192s64s64s4IB3x'             # sba_album_t
 ARTIST = '<64s192s64sIB3x'                    # sba_artist_t
-PLAYLIST = '<64s192s64s2I'                    # sba_playlist_t
+PLAYLIST = '<64s192s64s2I64s'                  # sba_playlist_t
 FMT = dict(track=TRACK, album=ALBUM, artist=ARTIST, playlist=PLAYLIST)
 # the status record's place in the state struct (patch/sbapi.c `sba`): conf 4 + 256 + 64 + 128, 8 slots of 160, seq, stat_next, 48 statuses of 16, busy, net, then gen, cancel
 GEN_OFF, CANCEL_OFF = 2516, 2520
@@ -48,7 +49,7 @@ def row(kind, **kw):
     """A cache row as the payload's struct lays it out (strings and numbers by member name; the rest zero)."""
     names = dict(track=('id', 'title', 'artist', 'album', 'album_id', 'cover', 'suffix', 'seconds', 'track', 'disc', 'year', 'size', 'bitrate', 'sample_rate', 'bit_depth', 'created', 'starred', 'dir'),
                  album=('id', 'name', 'artist', 'artist_id', 'cover', 'year', 'songs', 'seconds', 'created', 'starred'),
-                 artist=('id', 'name', 'cover', 'albums', 'starred'), playlist=('id', 'name', 'cover', 'songs', 'seconds'))[kind]
+                 artist=('id', 'name', 'cover', 'albums', 'starred'), playlist=('id', 'name', 'cover', 'songs', 'seconds', 'owner'))[kind]
     out, i = [], 0
     for count, code in re.findall(r'(\d*)([sIB])', FMT[kind][1:]):
         for _ in range(1 if code == 's' else int(count or 1)):
@@ -253,7 +254,7 @@ def conf(ctx):
     expect(call(m3, 'sba_configured') == 1 and call(m3, 'sba_conf_user_set', 'u') == 0, 'a trailing newline is tolerated and the password is the rest of the line')
     # a changed server drops the cache, the manifest stays; Sign Out drops everything but the music manifest
     m = machine()
-    for p in ('albums.idx', 'songs.idx', 'al/x.idx', 'ar/y.idx', 'pl/z.idx', 'nd/dir/d1.idx', 'covers/00000001-168.jpg', 'sync.txt'):
+    for p in ('albums.idx', 'songs.idx', 'al/x.idx', 'ar/y.idx', 'pl/z.idx', 'nd/dir/d1.idx', 'covers/00000001-320.jpg', 'sync.txt'):
         m.put(f'{ND}/{p}', b'x')
     m.put(f'{ND}/dl.idx', b'manifest')
     call(m, 'sba_conf_password_set', 'other')
@@ -334,7 +335,7 @@ def cache(ctx):
     expect(n == 1 and unrow('artist', bytes(m.u.mem_read(m.word(out + 4), struct.calcsize(ARTIST))))[:2] == ['r1', 'Miles Davis'], 'sba_artists')
     call(m, 'sba_free_artists', out)
     n = call(m, 'sba_playlists', out)
-    expect(n == 1 and unrow('playlist', bytes(m.u.mem_read(m.word(out + 4), struct.calcsize(PLAYLIST))))[3:] == [4, 900], 'sba_playlists')
+    expect(n == 1 and unrow('playlist', bytes(m.u.mem_read(m.word(out + 4), struct.calcsize(PLAYLIST))))[3:5] == [4, 900], 'sba_playlists')
     call(m, 'sba_free_playlists', out)
     expect(call(m, 'sba_album_tracks', 'nope', out) == 0 and m.word(out) == 0 and m.word(out + 4) == 0, 'a list never cached: 0 rows, NULL')
     # album tracks: disc, then track; an id with odd characters gets a hashed file name
@@ -481,8 +482,9 @@ def sync(ctx):
     expect(len(rows) == 620 and rows[0][:2] == ['a0', 'Album 0'] and rows[-1][0] == 'a619', 'albums.idx holds both pages in order')
     expect(m.fs.get(f'{ND}/albcov.idx') == acov_file([dict(id=r[0], cover=r[4]) for r in rows]),
            'albcov.idx is written with it: per album the two hashes of its id, its cover id\'s hash and its row in albums.idx (a track finds its album\'s cover file with it)')
-    expect(read_rows(m, f'{ND}/starred.idx', 'track')[0][:2] == ['s1', 'Fav'] and f'{ND}/starred-al.idx' not in m.fs
-           and read_rows(m, f'{ND}/artists.idx', 'artist') == [] and read_rows(m, f'{ND}/playlists.idx', 'playlist') == [], 'artists, playlists and the favorites list are replaced whole (no starred-al.idx)')
+    expect(read_rows(m, f'{ND}/starred.idx', 'track')[0][:2] == ['s1', 'Fav'] and read_rows(m, f'{ND}/starred-al.idx', 'album')[0][:2] == ['a3', 'Album 3']
+           and read_rows(m, f'{ND}/starred-ar.idx', 'artist') == []
+           and read_rows(m, f'{ND}/artists.idx', 'artist') == [] and read_rows(m, f'{ND}/playlists.idx', 'playlist') == [], 'artists, playlists and the favorites lists (tracks, albums, artists) are replaced whole')
     s, w, t = m.alloc(4), m.alloc(4), m.alloc(4)
     expect(call(m, 'sba_summary', s, w, t) == 1 and (m.word(s), m.word(w), m.word(t)) == (6200, 1800000000, 0), 'sync.txt: time, the sum of the albums\' track counts, not truncated')
     expect(re.fullmatch(rb'1800000000 6200 0 \d+\n', m.fs[f'{ND}/sync.txt']) and int(m.fs[f'{ND}/sync.txt'].split()[3]) % 2 == 1, 'and the library signature (never 0)')
@@ -493,6 +495,10 @@ def sync(ctx):
     expect(r == 0 and th is None and call(m, 'sba_sync_due') == 0, 'a fresh cache (under 15 minutes): the automatic sync queues nothing')
     m.wall += 899
     expect(call(m, 'sba_sync_due') == 0, '899 s later: still fresh')
+    pls = m.fs[f'{ND}/playlists.idx']
+    m.put(f'{ND}/playlists.idx', pls[:8] + struct.pack('<I', struct.unpack('<I', pls[8:12])[0] - 64) + pls[12:])
+    expect(call(m, 'sba_sync_due') == 1, 'playlists with rows of another release: due at once')
+    m.put(f'{ND}/playlists.idx', pls)
     m.wall += 1
     r, th = ask(m, 'sba_sync_auto')
     expect(call(m, 'sba_sync_due') == 1 and r == 0 and th is not None, '900 s later: due, the automatic sync starts')
@@ -824,15 +830,28 @@ def star(ctx):
            'the worker ran both in order: star then unstar, the file is off, the overlay gone')
 
 
+def gray_cover(fmt, side=320):
+    b = io.BytesIO()
+    Image.new('L', (side, side), 90).save(b, fmt)
+    return b.getvalue()
+
+
+def jpeg_of(data):
+    """(mode, size) of a picture's bytes, None if it is none."""
+    try:
+        with Image.open(io.BytesIO(data)) as im: return im.mode, im.size
+    except OSError: return None
+
+
 def cover(ctx):
     expect = ctx.expect
     site = Site(getCoverArt={'body': JPEG})
     m = machine(site=site)
     path = m.alloc(128)
-    expect(call(m, 'sba_cover_path', path, 128, 'al-a1_5f3a') == 0 and m.read_cstr(path) == f'{COVERS}/{fnv("al-a1_5f3a"):08x}-168.jpg', 'the cover file is in Navidrome\'s own folder, named by the cover id')
+    expect(call(m, 'sba_cover_path', path, 128, 'al-a1_5f3a') == 0 and m.read_cstr(path) == f'{COVERS}/{fnv("al-a1_5f3a"):08x}-320.jpg', 'the cover file is in Navidrome\'s own folder, named by the cover id')
     expect(not m.read_cstr(path).startswith('/mnt/mmc/.m1plus/covers/') and call(m, 'sba_cover_path', path, 16, 'x') == -1 and call(m, 'sba_cover_path', path, 128, '') == -1,
            'never Cover Flow\'s folder; a small buffer or an empty id is refused')
-    want = f'{COVERS}/{fnv("al-a1_5f3a"):08x}-168.jpg'
+    want = f'{COVERS}/{fnv("al-a1_5f3a"):08x}-320.jpg'
     expect(call(m, 'sba_cover_have', 'al-a1_5f3a') == 0, 'no file yet')
     r, th = ask(m, 'sba_cover', 'al-a1_5f3a')
     expect(r == 0 and th is not None and state(m, K['COVER'], 'al-a1_5f3a')[0] == ST['LOAD'], 'a missing cover is queued')
@@ -840,7 +859,7 @@ def cover(ctx):
     expect(r2 == 0 and th2 is None, 'the same cover is not queued twice')
     drain(m, th)
     q = site.query(0)
-    expect(site.views() == ['getCoverArt'] and q['id'] == 'al-a1_5f3a' and q['size'] == '168', 'getCoverArt with the id and size 168')
+    expect(site.views() == ['getCoverArt'] and q['id'] == 'al-a1_5f3a' and q['size'] == '320', 'getCoverArt with the id and size 320')
     expect(m.fs.get(want) == JPEG and state(m, K['COVER'], 'al-a1_5f3a') == (ST['OK'], 0) and call(m, 'sba_cover_have', 'al-a1_5f3a') == 1 and not [p for p in m.fs if p.endswith('.tmp')],
            'the picture is written whole and atomically into the covers folder')
     expect(not [p for p in m.fs if p.startswith('/mnt/mmc/.m1plus/covers')], 'nothing under Cover Flow\'s own folder')
@@ -857,6 +876,12 @@ def cover(ctx):
     m = machine(site=Site(getCoverArt={'body': b'\x89PNG\r\n\x1a\n' + bytes(30)}))
     run_one(m, 'sba_cover', 'c4')
     expect(call(m, 'sba_cover_have', 'c4') == 1, 'a PNG is accepted')
+    # Stock's loader takes three or four channels only: a black and white cover is saved again in colour
+    for fmt in ('JPEG', 'PNG'):
+        m = machine(site=Site(getCoverArt={'body': gray_cover(fmt)}))
+        run_one(m, 'sba_cover', 'gray')
+        got = m.fs.get(f'{COVERS}/{fnv("gray"):08x}-320.jpg', b'')
+        expect(jpeg_of(got) == ('RGB', (320, 320)) and not [p for p in m.fs if p.endswith('.tmp')], f'a greyscale {fmt} is saved in colour ({jpeg_of(got)})')
     # the server has none: an empty marker
     m = machine(site=Site(getCoverArt={'rc': 22, 'code': 404}))
     run_one(m, 'sba_cover', 'c5')
@@ -866,7 +891,7 @@ def cover(ctx):
     # Navidrome's stand-in for an artist or album with no art is a WebP served as it is (never resized): no art, the same marker, not a parse error
     m = machine(site=Site(getCoverArt={'body': b'RIFF\x1a\0\0\0WEBPVP8 ' + bytes(40)}))
     run_one(m, 'sba_cover', 'ar-c7')
-    expect(state(m, K['COVER'], 'ar-c7') == (ST['FAIL'], R['NOTFOUND']) and call(m, 'sba_cover_have', 'ar-c7') == -1 and m.fs.get(f'{COVERS}/{fnv("ar-c7"):08x}-168.jpg') == b'', 'a WebP answer is the server\'s stand-in picture: an empty marker, no art')
+    expect(state(m, K['COVER'], 'ar-c7') == (ST['FAIL'], R['NOTFOUND']) and call(m, 'sba_cover_have', 'ar-c7') == -1 and m.fs.get(f'{COVERS}/{fnv("ar-c7"):08x}-320.jpg') == b'', 'a WebP answer is the server\'s stand-in picture: an empty marker, no art')
     m = machine(site=Site(getCoverArt={'rc': 7}))
     run_one(m, 'sba_cover', 'c6')
     expect(state(m, K['COVER'], 'c6') == (ST['FAIL'], R['NET']) and call(m, 'sba_cover_have', 'c6') == 0, 'a network error leaves no marker (it is asked again later)')
@@ -881,7 +906,7 @@ def cover(ctx):
     albums = [dict(id=f'al{i}', cover=f'al-al{i}_5f') for i in range(1, 6)] + [dict(id='nocover', cover='')]   # (written in albums.idx order; the hashes are not in id order)
     seed(m, f'{ND}/albums.idx', 'album', albums)
     buf = m.alloc(128)
-    file = lambda cover: f'{COVERS}/{fnv(cover):08x}-168.jpg'
+    file = lambda cover: f'{COVERS}/{fnv(cover):08x}-320.jpg'
 
     def track_cover(album, own, ask=1): return call(m, 'sba_track_cover', album, own, buf, 128, ask)
 
@@ -926,6 +951,48 @@ def cover(ctx):
            'an albcov.idx row that does not name the album in albums.idx: ignored, the song\'s own cover is asked for')
 
 
+def oldcover(ctx):
+    """The covers of 1.14 (168 px) after an update: shown until the 320 px file is there, removed by it, and only the covers are fetched again."""
+    expect = ctx.expect
+    OLD = gray_cover('JPEG', 168)
+    old = lambda c: f'{COVERS}/{fnv(c):08x}-168.jpg'
+    new = lambda c: f'{COVERS}/{fnv(c):08x}-320.jpg'
+    m = machine(site=Site(getCoverArt={'body': JPEG}))
+    m.put(old('c1'), OLD)
+    p = m.alloc(160)
+    expect(call(m, 'sba_cover_hash_path', fnv('c1'), p, 160) == 0 and m.read_cstr(p) == old('c1') and call(m, 'sba_cover_have', 'c1') == 0, 'a tile reads the old file; it does not count as the cover')
+    r, th = ask(m, 'sba_cover_get', 'c1', p, 160)
+    expect(r == 1 and m.read_cstr(p) == old('c1') and th, 'a row shows the old file and asks for the new one')
+    drain(m, th)
+    expect(m.fs.get(new('c1')) == JPEG and old('c1') not in m.fs and call(m, 'sba_cover_get', 'c1', p, 160) == 1 and m.read_cstr(p) == new('c1'), 'the new file replaces it')
+    expect(call(m, 'sba_cover_hash_path', fnv('c9'), p, 160) == 0 and m.read_cstr(p) == new('c9'), 'neither there: the path of the new one')
+    m = machine(site=Site(getCoverArt={'rc': 7}))
+    m.put(old('c2'), OLD)
+    run_one(m, 'sba_cover', 'c2')
+    r, th = ask(m, 'sba_cover_get', 'c2', p := m.alloc(160), 160)
+    expect(r == 1 and m.read_cstr(p) == old('c2') and not th and old('c2') in m.fs, 'no answer from the server: the old file stays and is shown, not asked again')
+    m = machine(site=Site(getCoverArt={'rc': 22, 'code': 404}))
+    m.put(old('c3'), OLD)
+    run_one(m, 'sba_cover', 'c3')
+    expect(m.fs.get(new('c3')) == b'' and old('c3') not in m.fs and call(m, 'sba_cover_get', 'c3', m.alloc(160), 160) == -1, 'the server has no picture any more: the marker, the old file gone')
+    # a finished fill of 1.14 (four numbers): the next kick fetches the covers, not the songs
+    site, songs, ids = bg_lib()
+    m = bg_machine(site)
+    bg_run(m)
+    sig, stage, cur, when, px = bg_stage(m)
+    expect((stage, px) == (5, 320), 'bg.txt keeps the size of the covers')
+    for a in ids: m.fs.pop(new(f'al-{a}')); m.put(old(f'al-{a}'), OLD)
+    m.put(f'{ND}/bg.txt', f'{sig} 5 0 {when}\n'.encode())
+    n = len(site.urls)
+    r, th = ask(m, 'sba_bg_kick')
+    expect(th is not None, 'a fill made at another size is not finished')
+    drain(m, th)
+    expect(site.views()[n:] == ['getCoverArt'] * len(ids) and bg_stage(m)[1] == 5 and bg_stage(m)[4] == 320 and all(new(f'al-{a}') in m.fs and old(f'al-{a}') not in m.fs for a in ids),
+           f'only the covers are fetched again ({site.views()[n:]})')
+    r, th = ask(m, 'sba_bg_kick')
+    expect(th is None, 'and then it is done')
+
+
 def play(ctx):
     expect = ctx.expect
     m = machine()
@@ -966,11 +1033,11 @@ def play(ctx):
            'sba_rec_track maps a queue record back to its track id, "" for anything else')
     expect([call(m, 'sba_rec_size', rec[i]) for i in range(3)] == [1000, 2000, 3000] and call(m, 'sba_rec_size', -999) == 0 and call(m, 'sba_rec_size', 5) == 0,
            'sba_rec_size: the server size noted with the queue, 0 for an unknown or local record')
-    m.put(f'{COVERS}/{fnv("cv-t1"):08x}-168.jpg', JPEG)
+    m.put(f'{COVERS}/{fnv("cv-t1"):08x}-320.jpg', JPEG)
     record = m.alloc(0x60)
     m.setword(record, rec[1] & 0xffffffff)
     p = call(m, 'sba_now_cover', record)
-    expect(p and m.read_cstr(p) == f'{COVERS}/{fnv("cv-t1"):08x}-168.jpg', 'sba_now_cover: the playing record -> its cover file in the Navidrome folder')
+    expect(p and m.read_cstr(p) == f'{COVERS}/{fnv("cv-t1"):08x}-320.jpg', 'sba_now_cover: the playing record -> its cover file in the Navidrome folder')
     m.setword(record, rec[2] & 0xffffffff)
     r, th = ask(m, 'sba_now_cover', record)
     expect(r == 0 and th and state(m, K['COVER'], 'cv-t2') == (ST['LOAD'], 0), 'no cover file yet: NULL, and the cover is asked for')
@@ -982,14 +1049,14 @@ def play(ctx):
     # sba_rec_cover: the same lookup with its answer kept apart (1 there, 0 on its way, -1 none)
     path = m.alloc(160)
     m.setword(record, rec[1] & 0xffffffff)
-    expect(call(m, 'sba_rec_cover', record, path, 160) == 1 and m.read_cstr(path) == f'{COVERS}/{fnv("cv-t1"):08x}-168.jpg', 'sba_rec_cover: 1 and the path of a cached cover')
+    expect(call(m, 'sba_rec_cover', record, path, 160) == 1 and m.read_cstr(path) == f'{COVERS}/{fnv("cv-t1"):08x}-320.jpg', 'sba_rec_cover: 1 and the path of a cached cover')
     m.setword(record, rec[0] & 0xffffffff)
     r, th = ask(m, 'sba_rec_cover', record, path, 160)
     expect(r == 0 and th, 'sba_rec_cover: a cover not cached yet is asked for and answers 0 (look again)')
     drain(m, th)
     m.setword(record, rec[2] & 0xffffffff)
     expect(call(m, 'sba_rec_cover', record, path, 160) == -1, 'sba_rec_cover: a cover whose ask failed answers -1 (the placeholder), not asked again')
-    m.put(f'{COVERS}/{fnv("cv-t0"):08x}-168.jpg', b'')
+    m.put(f'{COVERS}/{fnv("cv-t0"):08x}-320.jpg', b'')
     m.setword(record, rec[0] & 0xffffffff)
     expect(call(m, 'sba_rec_cover', record, path, 160) == -1, 'sba_rec_cover: the server has no picture (an empty marker file): -1')
     m.setword(record, 7)
@@ -1207,7 +1274,7 @@ def bg(ctx):
     out = m.alloc(8)
     expect(call(m, 'sba_album_tracks', 'a2', out) == 30 and len(site.urls) == n0, 'sba_album_tracks answers from the derived file')
     expect([call(m, 'sba_cover_have', f'al-{a}') for a in ids] == [1, 1, 1], 'every album\'s cover is cached at the list size')
-    expect([site.query(i)['id'] for i in range(7, 10)] == ['al-a0', 'al-a1', 'al-a2'] and site.query(7)['size'] == '168', 'covers in the albums\' order, at SBA_COVER_PX')
+    expect([site.query(i)['id'] for i in range(7, 10)] == ['al-a0', 'al-a1', 'al-a2'] and site.query(7)['size'] == '320', 'covers in the albums\' order, at SBA_COVER_PX')
     expect(bg_stage(m)[1] == 5 and not [p for p in m.fs if p.endswith('.tmp')], 'the cursor file says done; no temp file')
     # a second sync of the same library: A and B do not run again; nothing is requested for them
     n = len(site.urls)
@@ -1353,8 +1420,8 @@ def bg(ctx):
     site.routes['getAlbumList2'] = {'body': ok_json(albumList2={'album': [dict(id=a, name=f'Album {a}', artist='Art', songCount=3, **({} if a == 'a4' else {'coverArt': f'al-{a}'})) for a in ids]})}
     site.routes['getCoverArt'] = lambda url, o: {'rc': 22, 'code': 404} if parse_qs(urlparse(url).query)['id'][0] == 'al-a3' else {'body': JPEG}
     m = bg_machine(site)
-    m.put(f'{COVERS}/{fnv("al-a0"):08x}-168.jpg', JPEG)   # cached
-    m.put(f'{COVERS}/{fnv("al-a2"):08x}-168.jpg', b'')    # known to have no art
+    m.put(f'{COVERS}/{fnv("al-a0"):08x}-320.jpg', JPEG)   # cached
+    m.put(f'{COVERS}/{fnv("al-a2"):08x}-320.jpg', b'')    # known to have no art
     seen = []
     cover_route = site.routes['getCoverArt']
     holder['m'] = m
@@ -1384,13 +1451,13 @@ def bg(ctx):
     m = bg_machine(site)
     seen = []
     art_route(site, m, seen)
-    m.put(f'{COVERS}/{fnv("ar-r0"):08x}-168.jpg', JPEG)
-    m.put(f'{COVERS}/{fnv("ar-r5"):08x}-168.jpg', b'')
+    m.put(f'{COVERS}/{fnv("ar-r0"):08x}-320.jpg', JPEG)
+    m.put(f'{COVERS}/{fnv("ar-r5"):08x}-320.jpg', b'')
     bg_run(m)
     got = [site.query(i)['id'] for i, vname in enumerate(site.views()) if vname == 'getCoverArt']
     expect(got == ['al-a0', 'al-a1', 'ar-r1', 'ar-r2', 'ar-r3'], f'the albums\' covers, then only the artists\' missing pictures in artists.idx order ({got})')
     expect([s for s in seen if s[0].startswith('ar-')] == [('ar-r1', (3, 0, 3)), ('ar-r2', (3, 1, 3)), ('ar-r3', (3, 2, 3))], f'progress kind 3: the total is what was missing when the stage began ({seen})')
-    expect(call(m, 'sba_cover_have', 'ar-r1') == 1 and call(m, 'sba_cover_have', 'ar-r2') == -1 and call(m, 'sba_cover_have', 'ar-r3') == -1 and m.fs[f'{COVERS}/{fnv("ar-r3"):08x}-168.jpg'] == b''
+    expect(call(m, 'sba_cover_have', 'ar-r1') == 1 and call(m, 'sba_cover_have', 'ar-r2') == -1 and call(m, 'sba_cover_have', 'ar-r3') == -1 and m.fs[f'{COVERS}/{fnv("ar-r3"):08x}-320.jpg'] == b''
            and call(m, 'sba_cover_have', 'ar-r4') == 0 and bg_stage(m)[1] == 5 and call(m, 'sba_bg_progress', 0, 0) == 0,
            'a 404 and a WebP leave the empty marker and count as fetched; the artist with no id is left out; the fill is done')
     p, n = m.alloc(256), len(site.urls)
@@ -1399,7 +1466,7 @@ def bg(ctx):
     # a second run (a week later): nothing is fetched again; a picture removed from the card is the only one fetched
     n = len(site.urls)
     m.wall += 7 * 86400
-    m.fs.pop(f'{COVERS}/{fnv("ar-r1"):08x}-168.jpg')
+    m.fs.pop(f'{COVERS}/{fnv("ar-r1"):08x}-320.jpg')
     r, th = ask(m, 'sba_bg_kick')
     drain(m, th)
     got = [site.query(i)['id'] for i in range(n, len(site.urls)) if site.views()[i] == 'getCoverArt']
@@ -1482,7 +1549,7 @@ def bg(ctx):
     m = bg_machine(site)
     seen = []
     art_route(site, m, seen)
-    for i in (0, 1, 2, 3, 5): m.put(f'{COVERS}/{fnv(f"ar-r{i}"):08x}-168.jpg', JPEG)
+    for i in (0, 1, 2, 3, 5): m.put(f'{COVERS}/{fnv(f"ar-r{i}"):08x}-320.jpg', JPEG)
     bg_run(m)
     expect(not [s for s in seen if s[0].startswith('ar-')] and bg_stage(m)[1] == 5 and call(m, 'sba_bg_progress', 0, 0) == 0, 'nothing missing: no request and the fill is done')
 
@@ -1581,7 +1648,7 @@ def bg(ctx):
     site, songs, ids = bg_lib()
     m = bg_machine(site)
     bg_run(m)
-    sig, _, _, when = bg_stage(m)
+    sig, _, _, when, _ = bg_stage(m)
     m.fs.pop(f'{ND}/al/a1.idx'), m.fs.pop(f'{ND}/al/a2.idx')
     m.fs[f'{ND}/al/a0.idx'] = b'stale'
     m.put(f'{ND}/bg.txt', f'{sig} 2 1 {when}\n'.encode())
@@ -1758,7 +1825,202 @@ def hearts(ctx):
            'an unstar cancelled during its request is not reverted (starred.idx stays without the track), the overlay is released and the status cleared')
 
 
-SECTIONS = [conf, guard, cache, trial, worker, sync, songs, folders, star, hearts, cover, play, urls, bg, big]
+def read_heap(m, fn, ident):
+    """sba_lyrics: (text or None, n)."""
+    n = m.alloc(4)
+    p = call(m, fn, ident, n) & 0xffffffff
+    return (bytes(m.u.mem_read(p, m.word(n))).decode() if p else None), m.word(n)
+
+
+def extras(ctx):
+    """The optional lists: album lists, genres, top, similar, biography."""
+    expect = ctx.expect
+    album = {'id': 'al1', 'name': 'One'}
+    song = {'id': 's1', 'title': 'T', 'suffix': 'flac'}
+    genre = 'Progressive ' + '摇滚' * 20
+    site = Site(getAlbumList2={'body': ok_json(albumList2={'album': [album]})}, getGenres={'body': ok_json(genres={'genre': [{'value': genre, 'songCount': 2, 'albumCount': 1}]})},
+                getTopSongs={'body': ok_json(topSongs={'song': [song]})}, getSimilarSongs2={'body': ok_json(similarSongs2={'song': [song]})},
+                getArtistInfo2={'body': ok_json(artistInfo2={'biography': 'Born &amp; raised. <a href="x">Read more on Last.fm</a>'})})
+    m = machine(site=site)
+    seed(m, f'{ND}/starred.idx', 'track', [dict(id='s1', starred=1)])
+    buf = m.alloc(4200)
+    cases = [('ALBUM_LIST', 'recent', ('sba_fetch_album_list', 0), f'{ND}/recent.idx', {'type': 'recent', 'size': '15'}),
+             ('ALBUM_LIST', 'frequent', ('sba_fetch_album_list', 1), f'{ND}/frequent.idx', {'type': 'frequent', 'size': '15'}),
+             ('GENRES', '', ('sba_fetch_genres',), f'{ND}/genres.idx', {}),
+             ('GENRE', genre, ('sba_fetch_genre', genre), f'{ND}/gn/{fnv(genre):08x}.idx', {'type': 'byGenre', 'genre': genre, 'size': '500'}),
+             ('TOP', 'ar1', ('sba_fetch_top', 'ar1', 'A & B'), f'{ND}/top/ar1.idx', {'artist': 'A & B', 'count': '50'}),
+             ('SIMILAR', 's9', ('sba_fetch_similar', 's9'), f'{ND}/sim/s9.idx', {'id': 's9', 'count': '50'}),
+             ('BIO', 'ar1', ('sba_fetch_bio', 'ar1'), f'{ND}/bio/ar1.txt', {'id': 'ar1'})]
+    for kind, ident, args, path, query in cases:
+        g0 = gen(m)
+        r = run_one(m, *args)
+        q = site.query()
+        expect(r == 0 and state(m, K[kind], ident) == (ST['OK'], 0) and gen(m) != g0 and m.fs.get(path) and all(q.get(k) == v for k, v in query.items()),
+               f'{kind} {ident[:12]}: {path} written, state OK, gen moved: {q}')
+    out = m.alloc(8)
+    for fn, args in (('sba_album_list', (0,)), ('sba_genre_albums', (genre,))):
+        expect(call(m, fn, *args, out) == 1 and m.word(out) == 1, f'{fn} reads its file')
+    for fn, ident in (('sba_top_tracks', 'ar1'), ('sba_similar_tracks', 's9')):
+        n = call(m, fn, ident, out)
+        rows = unrow('track', bytes(m.u.mem_read(m.word(out + 4), struct.calcsize(TRACK)))) if n == 1 else []
+        expect(n == 1 and rows[0] == 's1' and rows[-2] == 1, f'{fn}: the row, its heart applied')
+    expect(call(m, 'sba_genres', out) == 1 and bytes(m.u.mem_read(m.word(out + 4), 192)).split(b'\0')[0].decode() == genre, 'sba_genres reads the names')
+    n = call(m, 'sba_bio', 'ar1', buf, 4096)
+    expect(n == 14 and bytes(m.u.mem_read(buf, 15)) == b'Born & raised.\0' and call(m, 'sba_bio', 'zz', buf, 4096) == 0, 'sba_bio: plain text, 0 for none')
+
+    # a repeat while one waits is one request
+    m = machine(site=Site())
+    r, th = ask(m, 'sba_fetch_genre', genre)
+    expect(ask(m, 'sba_fetch_genre', genre)[0] == 0 and state(m, K['GENRE'], genre)[0] == ST['LOAD'], 'a long genre name has its own status')
+    drain(m, th)
+    expect(len(m.curl_site.urls) == 1, 'and is asked once')
+    call(m, 'sba_fetch_top', 'ar1', 'x'), call(m, 'sba_cancel')
+    expect(state(m, K['TOP'], 'ar1')[0] == ST['NONE'], 'cancel drops a waiting one')
+
+    # refused: an empty answer that is final, not a failure
+    for why, reply in (('code 70', {'body': err_json(70)}), ('unknown method', {'rc': 22, 'code': 404}), ('another error', {'body': err_json(0)})):
+        bad = Site()
+        bad.default = reply
+        m = machine(site=bad)
+        ok = True
+        for kind, ident, args, path, _ in cases:
+            run_one(m, *args)
+            data = m.fs.get(path)
+            ok &= state(m, K[kind], ident) == (ST['OK'], 0) and data is not None and (data == b'' if kind == 'BIO' else len(data) == 16)
+        expect(ok, f'{why}: every optional list is an empty file, state OK')
+    expect(bad.views().count('getRandomSongs') == 1, 'similar falls back to random songs')
+    m = machine(site=Site(getSimilarSongs2={'body': ok_json(similarSongs2={})}, getRandomSongs={'body': ok_json(randomSongs={'song': [song]})}))
+    run_one(m, 'sba_fetch_similar', 's9')
+    expect([r[0] for r in read_rows(m, f'{ND}/sim/s9.idx', 'track')] == ['s1'] and m.curl_site.query()['size'] == '50', 'an empty similar answer: random songs in the same job')
+    # a real failure keeps the file from before
+    m = machine(site=Site(getTopSongs={'rc': 7}))
+    seed(m, f'{ND}/top/ar1.idx', 'track', [dict(id='old')])
+    run_one(m, 'sba_fetch_top', 'ar1', 'x')
+    expect(state(m, K['TOP'], 'ar1') == (ST['FAIL'], R['NET']) and read_rows(m, f'{ND}/top/ar1.idx', 'track')[0][0] == 'old', 'no network: FAIL, the old file stays')
+    m.curl_site = Site(getTopSongs={'body': err_json(70)})
+    run_one(m, 'sba_fetch_top', 'ar1', 'x')
+    expect(read_rows(m, f'{ND}/top/ar1.idx', 'track')[0][0] == 'old', 'a refusal keeps it too')
+    # Sign Out removes them
+    m = machine(site=site)
+    for _, _, args, _, _ in cases:
+        run_one(m, *args)
+    run_one(m, 'sba_fetch_lyrics', 's1', 'a', 't')
+    call(m, 'sba_conf_clear')
+    left = [p for p in m.fs if p.startswith(ND + '/')]
+    expect(not left, f'Sign Out removes every optional file: {left}')
+
+
+def lyrics(ctx):
+    expect = ctx.expect
+    body = ok_json(lyricsList={'structuredLyrics': [{'synced': True, 'line': [{'start': 1000, 'value': 'hi'}]}]})
+    site = Site(getLyricsBySongId={'body': body})
+    m = machine(site=site)
+    g0, l0 = gen(m), call(m, 'sba_lyrics_gen')
+    r, th = ask(m, 'sba_fetch_lyrics', 's1', 'A', 'T')
+    expect(r == 0 and state(m, K['LYRICS'], 's1')[0] == ST['LOAD'] and gen(m) == g0, 'asking for lyrics leaves sba_gen alone')
+    drain(m, th)
+    expect(state(m, K['LYRICS'], 's1') == (ST['OK'], 0) and call(m, 'sba_lyrics_gen') != l0 and gen(m) == g0, 'the answer moves sba_lyrics_gen only')
+    q = site.query()
+    expect(q['id'] == 's1' and q['enhanced'] == 'true' and read_heap(m, 'sba_lyrics', 's1') == ('[00:01.00]hi\n', 13), 'getLyricsBySongId, cached as LRC')
+    r, th = ask(m, 'sba_fetch_lyrics', 's1', 'A', 'T')
+    expect(r == 0 and th is None and len(site.urls) == 1, 'a cached file is not asked again')
+    # an account is a server and a user, not their letters in a row
+    ids = []
+    for url, user in (('http://nd.example:45', '33alice'), ('http://nd.example:4533', 'alice')):
+        m = machine()
+        call(m, 'sba_conf_url_set', url); call(m, 'sba_conf_user_set', user)
+        ids.append(call(m, 'sba_account'))
+    expect(ids[0] != ids[1], f'the end of an address is no part of the user name ({ids})')
+    # another account: the same id is another song, whose lyrics are asked for
+    for fn, v in (('sba_conf_user_set', 'bob'), ('sba_conf_url_set', 'http://other.example'), ('sba_conf_clear', None)):
+        m = machine(site=Site(getLyricsBySongId={'body': body}))
+        run_one(m, 'sba_fetch_lyrics', 's1', 'A', 'T')
+        was = state(m, K['LYRICS'], 's1')[0]
+        call(m, fn, *([v] if v else []))
+        expect(was == ST['OK'] and state(m, K['LYRICS'], 's1') == (ST['NONE'], 0), f'{fn}: what was asked of the last account counts no more')
+    # an older server: getLyrics by name
+    old = Site(getLyricsBySongId={'rc': 22, 'code': 404}, getLyrics={'body': ok_json(lyrics={'value': 'la\nla'})})
+    m = machine(site=old)
+    run_one(m, 'sba_fetch_lyrics', 's2', 'A & B', 'T 1')
+    expect(old.views() == ['getLyricsBySongId', 'getLyrics'] and old.query()['artist'] == 'A & B' and old.query()['title'] == 'T 1'
+           and read_heap(m, 'sba_lyrics', 's2')[0] == 'la\nla', 'no such method: getLyrics with artist and title')
+    # none anywhere: an empty file, final
+    m = machine(site=Site(getLyricsBySongId={'body': err_json(70)}, getLyrics={'body': err_json(0)}))
+    run_one(m, 'sba_fetch_lyrics', 's3', 'A', 'T')
+    expect(state(m, K['LYRICS'], 's3') == (ST['OK'], 0) and m.fs.get(f'{ND}/lyrics/s3.lrc') == b'' and read_heap(m, 'sba_lyrics', 's3') == (None, 0)
+           and ask(m, 'sba_fetch_lyrics', 's3', 'A', 'T')[1] is None, 'refused: an empty file, never asked again')
+    m = machine(site=Site(getLyricsBySongId={'body': b'<html>portal</html>'}))
+    l0 = call(m, 'sba_lyrics_gen')
+    run_one(m, 'sba_fetch_lyrics', 's4', 'A', 'T')
+    expect(state(m, K['LYRICS'], 's4') == (ST['FAIL'], R['PARSE']) and f'{ND}/lyrics/s4.lrc' not in m.fs and call(m, 'sba_lyrics_gen') != l0,
+           'a web page is a failure, nothing cached, the lyrics gen still moves')
+
+
+def library(ctx):
+    """Album and artist stars, and playlist edits: the requests, the lists, the revert of a refusal."""
+    expect = ctx.expect
+    ALB, ART = 1, 2
+    site = Site(star={'body': ok_json()}, unstar={'body': ok_json()})
+    m = machine(site=site)
+    seed(m, f'{ND}/starred-al.idx', 'album', [dict(id='a9', starred=1)])
+    ids = lambda name, kind: [r[0] for r in (read_rows(m, f'{ND}/{name}', kind) or [])]
+    has = lambda what, ident, row=0: call(m, 'sba_item_starred', what, ident, row)
+    expect(has(ALB, 'a9') == 0 and has(ALB, 'a9', 1) == 1, 'before the lists are loaded a row keeps its own flag')
+    call(m, 'sba_items_load')
+    expect(has(ALB, 'a9') == 1 and has(ALB, 'a1', 1) == 0 and has(ART, 'r1', 1) == 1, 'loaded: the list is the truth; no artist list, the row stands')
+    r, th = ask(m, 'sba_star_item', ALB, 'a1', 1)
+    expect(r == 0 and has(ALB, 'a1') == 1 and call(m, 'sba_star_pending', 'a1') == -1, 'an album star shows at once and is no track star')
+    drain(m, th)
+    q = site.query()
+    expect(site.views() == ['star'] and q.get('albumId') == 'a1' and 'id' not in q and ids('starred-al.idx', 'album') == ['a9', 'a1'], f'star?albumId= and the list gains it: {q}')
+    call(m, 'sba_items_load')
+    expect(has(ALB, 'a1') == 1, 'still starred from the file')
+    run_one(m, 'sba_star_item', ART, 'r1', 1)
+    expect(site.query().get('artistId') == 'r1' and ids('starred-ar.idx', 'artist') == ['r1'], 'star?artistId=')
+    m.curl_site = Site(unstar={'body': err_json(50)})
+    run_one(m, 'sba_star_item', ALB, 'a1', 0)
+    call(m, 'sba_items_load')
+    expect(ids('starred-al.idx', 'album') == ['a9', 'a1'] and has(ALB, 'a1') == 1, 'a refused unstar puts the album back')
+
+    # playlists
+    lists = {'body': ok_json(playlists={'playlist': [{'id': 'p1', 'name': 'Mix', 'owner': 'alice'}]})}
+    entries = lambda *ids_: {'body': ok_json(playlist={'entry': [{'id': i, 'title': i} for i in ids_]})}
+
+    def edit(op, ident, text='', add='', index=0, **routes):
+        site = Site(getPlaylists=lists, **{'getPlaylist': entries('s1', 's2'), **routes})
+        run_one(m, 'sba_playlist_edit', op, ident, text, add, index, site=site)
+        o = [m.alloc(4) for _ in range(3)]
+        got = call(m, 'sba_playlist_result', *o)
+        return site, (got, m.word(o[1]), m.word(o[2]))
+    m.dirs.update({ND, f'{ND}/pl'})
+    CREATE, RENAME, DELETE, ADD, REMOVE = range(5)
+    s, res = edit(CREATE, '', 'New & Old', 's1')
+    expect(s.views() == ['createPlaylist', 'getPlaylists'] and s.query(0)['name'] == 'New & Old' and s.query(0)['songId'] == 's1' and res == (1, 0, 0), f'create: {s.views()} {res}')
+    s, res = edit(RENAME, 'p1', 'Road')
+    expect(s.views() == ['updatePlaylist', 'getPlaylist', 'getPlaylists'] and s.query(0)['playlistId'] == 'p1' and s.query(0)['name'] == 'Road' and res[:2] == (1, 0), f'rename: {s.views()}')
+    s, res = edit(ADD, 'p1', add='s2\ns3')
+    sent = [s.query(i).get('songIdToAdd') for i, v in enumerate(s.views()) if v == 'updatePlaylist']
+    expect(sent == ['s3'] and s.views()[-2:] == ['getPlaylist', 'getPlaylists'] and res[:2] == (1, 0), f'add: a track already there is skipped: {sent} {res}')
+    s, res = edit(REMOVE, 'p1', 's2', index=1)
+    expect('updatePlaylist' in s.views() and s.query(s.views().index('updatePlaylist'))['songIndexToRemove'] == '1' and res[:2] == (1, 0)
+           and s.views() == ['getPlaylist', 'updatePlaylist', 'getPlaylist', 'getPlaylists'], f'remove by index: {s.views()}')
+    s, res = edit(ADD, 'p1', add='a,b')
+    sent = [s.query(i).get('songIdToAdd') for i, v in enumerate(s.views()) if v == 'updatePlaylist']
+    expect(sent == ['a,b'], f'an id with a comma is one song: {sent}')
+    odd = {'body': ok_json(playlist={'entry': [{'id': 'L' * 70, 'title': 'Long'}, None, {'title': 'No id'}, {'id': 's1'}, {'id': 's2'}]})}
+    s, res = edit(REMOVE, 'p1', 's2', index=1, getPlaylist=odd)
+    sent = [s.query(i).get('songIndexToRemove') for i, v in enumerate(s.views()) if v == 'updatePlaylist']
+    expect(sent == ['4'] and res[:2] == (1, 0), f'entries the list leaves out count in the server\'s index: {sent} {res}')
+    s, res = edit(REMOVE, 'p1', 's2', index=0)
+    expect('updatePlaylist' not in s.views() and res[:2] == (1, R['NOTFOUND']), f'another track at that index: nothing removed: {s.views()} {res}')
+    s, res = edit(DELETE, 'p1', deletePlaylist={'body': err_json(50)})
+    expect(s.views() == ['deletePlaylist', 'getPlaylist', 'getPlaylists'] and res[0] == 1 and res[1] != 0 and f'{ND}/pl/p1.idx' in m.fs, f'a refused delete keeps the playlist: {res}')
+    s, res = edit(DELETE, 'p1')
+    expect(s.views() == ['deletePlaylist', 'getPlaylists'] and s.query(0)['id'] == 'p1' and f'{ND}/pl/p1.idx' not in m.fs and res[:2] == (1, 0), f'delete: {s.views()}')
+    expect(call(m, 'sba_playlist_busy') == 0, 'nothing left to tell')
+
+
+SECTIONS = [library, conf, guard, cache, trial, worker, sync, songs, folders, star, hearts, cover, oldcover, play, urls, bg, big, extras, lyrics]
 
 
 def run(ctx):

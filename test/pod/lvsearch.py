@@ -419,7 +419,7 @@ def search_flow_tests(ctx):
     for _ in range(34): m.us += 16000; m.tick(1)
     m.point('up', 150, 84 + 30); m.tick(4)
     expect('Add to Playlist' in L.menu(m), f'long-press on song opens LVGL sheet ({L.menu(m)})')
-    m.tap_at(160, 100); m.settle()   # close sheet
+    m.tap_at(160, 66); m.settle()   # close sheet
     # Tap first song row -> opens LVGL Now Playing right over Search
     m.tap_at(150, 84 + 30); m.settle()
     expect(m.call(PSYMS['lvp_on'], count=1000) == 1, 'tapping a song opens LVGL Now Playing over Search')
@@ -448,6 +448,44 @@ def search_flow_tests(ctx):
     ms.destroy()
     expect('== LVGL Search,' in ms.fs.get(L.LOG, b'').decode(), 'Search closes and logs cleanly with NULL page->log')
     expect(not ms.bitmaps, f'Search close frees bitmaps ({ms.bitmaps})')
+
+    # Stationary burst cover decode + round mask cache (m1_corner_tab): interleaved artist (r=22) and album/song (r=5)
+    # decode multiple visible tiles in a single stationary tick and compute m1_corner_fill at most once per radius.
+    mb = open_search(
+        artists=['BurstOne', 'BurstTwo'],
+        albums=[('BurstAlb1', 'BurstOne'), ('BurstAlb2', 'BurstTwo')],
+        songs=[('BurstSong1', 'BurstOne', 'BurstAlb1'), ('BurstSong2', 'BurstTwo', 'BurstAlb2')],
+    )
+    for nm in ('BurstOne', 'BurstTwo'):
+        ak = mb.call(PSYMS['ap_key'], a0=mb.cstr(nm), count=10000)
+        ap = f'/mnt/mmc/.m1plus/artists/a{ak:08x}-44.jpg'
+        mb.present.add(ap); mb.files[ap] = 1024; mb.fs[ap] = b'\xff\xd8' * 64
+        mb.images['file://' + ap] = (44, 44, L.art(1))
+    for i, rec in enumerate(list(mb.class_lists[O['CLASS_ALBUMS']]) + list(mb.songs)):
+        k = mb.call(PSYMS['cc_album_key'], a0=rec, count=100000)
+        cp = art_file(k)
+        mb.present.add(cp); mb.files[cp] = 1024; mb.images['file://' + cp] = (44, 44, L.art(i + 2))
+    fills = []
+    orig_b = mb._hook
+    cf_addr = PSYMS['m1_corner_fill']
+    def cf_hook(u, address, size, data):
+        if address == cf_addr: fills.append(u.reg_read(MC.UC_MIPS_REG_A1))
+        return orig_b(u, address, size, data)
+    mb._hook = cf_hook
+    mb.watch[cf_addr] = 'cf'
+    mb.call(PSYMS['lvkb_set_text'], a0=mb.cstr('Burst'), count=BIG)
+    mb.call(PSYMS['lvse_act'], a0=160, a1=0, count=BIG)
+    mb.wait_debounce()
+    mb.tap_key('go', page='abc'); mb.settle()
+    # Reset slots via lvse_sync_model and run one stationary lvse_work() tick to verify burst decoding + zero extra m1_corner_fill
+    mb.call(PSYMS['lvse_sync_model'], a0=0, count=BIG)
+    fills.clear(); mb.calls = []
+    mb.call(PSYMS['lvse_work'], count=BIG)
+    burst_loads = [c for c in mb.calls if c[0] == 'widget_load_image']
+    expect(len(burst_loads) >= 4, f'stationary Search bursts multiple visible covers in one tick ({len(burst_loads)})')
+    expect(not fills, f'm1_corner_tab caches interleaved r=22 and r=5 masks with zero recomputes ({fills})')
+    mb._hook = orig_b
+    mb.destroy()
 
 
 def spoken_np_tests(ctx):
@@ -651,4 +689,89 @@ def regression_tests(ctx):
                f'{tag} Tinted keyboard backdrop shifts warmer than non-tinted ({px_tint:#x} vs {px_plain:#x})')
 
 
-SECTIONS = [keyboard_tests, caps_tests, pinyin_tests, search_flow_tests, spoken_np_tests, regression_tests]
+def prewarm_tests(ctx):
+    """LVGL Search staged idle prewarm: frame 0 paints before any query, busy ticks defer warming, first key runs 0 queries."""
+    expect = ctx.expect
+    m = LVSearchMachine(
+        songs=[('So What', 'Miles Davis', 'Kind of Blue')],
+        artists=['Miles Davis'],
+        albums=[('Kind of Blue', 'Miles Davis')],
+        playlists=['Jazz'],
+    )
+    SE.install_pinyin(m, SE.PINYIN)
+    # Accumulate loadLocalClassList calls across m.call() invocations (Machine.call resets m.calls on every entry).
+    qlog = []
+    orig_hook = m._hook
+    def spy_hook(u, address, size, data):
+        if m.handlers.get(address) == 'loadLocalClassList':
+            qlog.append(u.reg_read(MC.UC_MIPS_REG_A0))
+        return orig_hook(u, address, size, data)
+    m._hook = spy_hook
+    want_order = [O['CLASS_ARTISTS'], O['CLASS_ALBUMS'], O['CLASS_PLAYLISTS'], O['CLASS_ALL_SONGS']]
+
+    qlog.clear()
+    assert m.call(PSYMS['search_open'], count=BIG) == 0
+    expect(not qlog and m.call(PSYMS['se_eng_loaded'], count=10000) == 0,
+           f'search_open runs no SQLite queries synchronously ({qlog})')
+    # Tick 1 paints frame 0 with keyboard up and runs no SQLite queries
+    qlog.clear()
+    m.tick(1)
+    expect(not qlog and m.kb_shown() == 1 and m.call(PSYMS['se_eng_loaded'], count=10000) == 0,
+           f'opening frame paints keyboard before any warm query ({qlog})')
+    # While finger is down (lvh_busy), prewarm defers across all ticks
+    qlog.clear()
+    m.point('down', 160, 120); m.tick(3)
+    expect(not qlog, f'prewarm defers while lvh_busy() is true ({qlog})')
+    qlog.clear()
+    m.point('up', 160, 120); m.tick(1)
+    per_tick = [list(qlog)] if qlog else []
+    # Subsequent idle ticks warm at most one table per tick until loaded
+    for _ in range(12):
+        qlog.clear()
+        m.tick(1)
+        if qlog: per_tick.append(list(qlog))
+        if m.call(PSYMS['se_eng_loaded'], count=10000) == 1: break
+    expect(m.call(PSYMS['se_eng_loaded'], count=10000) == 1 and all(len(q) == 1 for q in per_tick)
+           and [q[0] for q in per_tick] == want_order,
+           f'idle ticks warm one table per tick in order ({per_tick})')
+    # First keystroke + full debounce runs zero SQLite queries across every tick
+    qlog.clear()
+    m.tap_key('M', page='ABC')
+    m.wait_debounce()
+    expect(not qlog and m.nrows() == 3,
+           f'first keystroke after prewarm runs zero SQLite queries ({qlog}, nrows={m.nrows()})')
+    # Clear search, then open Control Center BEFORE 200 ms debounce fires while *PDEQ_SHOWLIST is invalidated:
+    # front() must drop stale rows & pending debounce without synchronous queries, then re-warm one table per idle tick.
+    m.tap_at(244, 26); m.tick(2)
+    expect(m.kb_text() == '' and m.nrows() == 3, 'clear button emptied input with debounce still pending')
+    cc_win = m.alloc(0x80)
+    m.u.mem_write(cc_win, bytes(0x80))
+    m.setword(cc_win + 8, 320); m.setword(cc_win + 12, 450)
+    m.windows['m1plus_lvgl'] = cc_win
+    assert m.call(PSYMS['pd_open_dialog'], a0=m.cstr('dialog/dropdown_dialog'), count=BIG) == 0
+    m.top_main = cc_win
+    m.settle()
+    m.setword(pod.DATA['PDEQ_SHOWLIST'][0], m.new_deque([]))
+    qlog.clear()
+    m.call(PSYMS['lvh_on_destroy'], a0=cc_win, a1=0, count=20000000)
+    m.window = m.top_main = WIN
+    # Tick 1 wakes Search and runs front(): clears stale rows & pending debounce, runs zero SQLite queries
+    m.tick(1)
+    expect(not qlog and m.kb_text() == '' and m.nrows() == 0 and m.call(PSYMS['se_eng_loaded'], count=10000) == 0,
+           f'return on cleared input drops stale rows and runs zero queries on front ({qlog}, nrows={m.nrows()})')
+    # Step idle ticks: each tick loads at most one table, and cancelled debounce never triggers a multi-table burst
+    re_tick = []
+    for _ in range(30):
+        qlog.clear()
+        m.us += 16000
+        m.tick(1)
+        if qlog: re_tick.append(list(qlog))
+        if m.call(PSYMS['se_eng_loaded'], count=10000) == 1: break
+    expect(m.call(PSYMS['se_eng_loaded'], count=10000) == 1 and m.nrows() == 0
+           and all(len(q) == 1 for q in re_tick) and [q[0] for q in re_tick] == want_order,
+           f'return re-warms one table per idle tick with no stale debounce burst ({re_tick})')
+    m._hook = orig_hook
+    m.destroy()
+
+
+SECTIONS = [keyboard_tests, caps_tests, pinyin_tests, search_flow_tests, spoken_np_tests, regression_tests, prewarm_tests]

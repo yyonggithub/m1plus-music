@@ -1652,8 +1652,8 @@ def flow_tests(ctx):
                cached_covers={art71: COVER}, cached_lyrics={'77': '[00:01.00]Full'})
     p77 = f'{root}/Full Artist/Full Album/Full Card.mp3'
     m.fail.add(('write', p77 + '.m1tmp'))
+    m.fail_errno[('write', p77 + '.m1tmp')] = 28
     arm(m, ['77']); ok, cb = begin(m); expect(ok == 1 and cb is not None, 'ENOSPC session starts')
-    m.set_errno(28)
     run(m, cb)
     expect(row(m, 0)['state'] == 3 and row(m, 0)['err'] == XE_CARD
            and err_key(m, row(m, 0)['err']) == 'Card is full'

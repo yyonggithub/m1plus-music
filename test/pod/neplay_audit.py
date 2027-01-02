@@ -674,10 +674,10 @@ def queue_lookup_tests(ctx):
     m.tap_at(288, 420); m.settle(); m.tick(60)
     m.point('down', 120, L.qrow(0)); m.tick(45); m.point('up', 120, L.qrow(0)); m.tick(20)
     words = L.menu(m)
-    expect('player_albuminfo' in words and 'player_songerinfo' in words
+    expect('Go to Album' in words and 'Go to Artist' in words
            and 'Favorite' not in words and 'Add to Playlist' not in words,
            f'a NetEase Queue row menu offers Look up Album/Artist without local write actions ({words})')
-    L.pick(m, 'player_albuminfo'); m.tick(6)
+    L.pick(m, 'Go to Album'); m.tick(6)
     expect(calls['look'] == [('3000', 0, 'NE Album')],
            f'Look up Album on a NetEase Queue row opens the NetEase lookup ({calls["look"]})')
     m.destroy()
@@ -780,8 +780,8 @@ def shared_playback_ui_tests(ctx):
         expect(m.up() == 1 and look == [want],
                f'Look up {row} on a NetEase Now Playing track calls NetEase lookup and keeps the page ({m.up()}, {look})')
         m.destroy()
-    lookup_case('player_albuminfo', ('3000', 0, 'D03'), 0x60000410)
-    lookup_case('player_songerinfo', ('3000', 1, 'Artist 96'), 0x60000411)
+    lookup_case('Go to Album', ('3000', 0, 'D03'), 0x60000410)
+    lookup_case('Go to Artist', ('3000', 1, 'Artist 96'), 0x60000411)
 
     # 3. Read-only NetEase star: hidden until likes are ready (-1), then liked/unliked display with the translated hint.
     m = L.LVN(); m.install_libcstl(); m.album(); m.tap_at(120, L.NP_ROW); m.settle(); m.reports(1); m.tick(80); m.settle()

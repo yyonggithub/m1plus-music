@@ -10,7 +10,8 @@ enum { LSRC_SAME, LSRC_PAINT, LSRC_READ };
 
 typedef struct {
     const lib_src_t *src; /* NULL: the library */
-    int which; /* LS_*: LS_DOWNLOADED also watches dl_rows */
+    int which; /* LS_*: LS_DOWNLOADED and LS_DOWNLOADING also watch dl_rows */
+    int dls; /* so does this list: a downloaded album's */
     unsigned gen, rows, dl, look;
     ls_cpoll_t covers;
     void *dsd; /* the list a play answered -2 for, to be asked about; the page keeps it */
@@ -20,6 +21,7 @@ typedef struct {
 
 void lsrc_mark(lsrc_t *s); /* before the list is read */
 int lsrc_poll(lsrc_t *s); /* once a tick: LSRC_*; READ waits while the user is at the page */
+void lsrc_front(lsrc_t *s, lvs_t *art); /* in front again: poll gen on next tick and re-check missing covers */
 /* The record's cover: 1 with its "file://..." in url, 0 asked for (ls_cover_due says when to look again), -1 none. */
 int lsrc_cover(lsrc_t *s, void *rec, unsigned key, char url[80]);
 int lsrc_tile(lsrc_t *s, lvs_t *t, void *rec, unsigned key, unsigned *px); /* as lvs_t.make */

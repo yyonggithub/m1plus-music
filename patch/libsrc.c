@@ -11,7 +11,12 @@
 #include "i18n.h"
 #include "songops.h"
 #include "libsrc.h"
+#include "lvconfirm.h"
 #include "sbapi.h"
+#include "sbcache.h"
+#include "sbsrc.h"
+#include "tdapi.h"
+#include "tdsrc.h"
 #include "palette.h"
 #include "neplay.h"
 
@@ -273,22 +278,96 @@ int ls_cover_due(ls_cpoll_t *p) {
     return 1;
 }
 
-int ls_rec_server(void *rec) {
-    return rec && (ne_rec_ours(rec) || sba_rec_track(*(int *)((char *)rec + REC_ID))[0] != 0);
+const lib_src_t *ls_rec_source(void *rec) {
+    int rid;
+    if (!rec) return (const lib_src_t *)0;
+    if (td_is_path(cc_str(rec, REC_PATH))) return &lib_td;
+    if (sbc_is_path(cc_str(rec, REC_PATH))) return &lib_nd;
+    rid = *(int *)((char *)rec + REC_ID);
+    if (tda_rec_track(rid)[0]) return &lib_td;
+    if (sba_rec_track(rid)[0]) return &lib_nd;
+    return (const lib_src_t *)0;
 }
 
+static int ls_td_queued(int r) {
+    if (r != TD_OK) pod_toast(TR(r == TD_NOWIFI ? "Connect to Wi-Fi first" : "Failed"));
+    return r == TD_OK ? 0 : -1;
+}
+static int ls_td_list(ls_plrow_t **out) {
+    td_playlists_t pls;
+    ls_plrow_t *v;
+    int i, n;
+    memset(&pls, 0, sizeof pls);
+    tda_own_playlists(&pls);
+    v = pls.n ? calloc((unsigned)pls.n, sizeof *v) : (ls_plrow_t *)0;
+    n = v ? pls.n : 0;
+    for (i = 0; i < n; ++i) {
+        td_str_copy(v[i].id, sizeof v[i].id, pls.v[i].id);
+        td_str_copy(v[i].name, sizeof v[i].name, pls.v[i].title);
+        v[i].songs = pls.v[i].tracks;
+    }
+    tda_free_playlists(&pls);
+    *out = v;
+    return n;
+}
+static int ls_td_create(const char *name, const char *ids) { return ls_td_queued(tda_playlist_create(name, ids)); }
+static int ls_td_add(const char *id, const char *ids) { return ls_td_queued(tda_playlist_add_tracks(id, ids)); }
+static int ls_td_rename(const char *id, const char *name) { return ls_td_queued(tda_playlist_rename(id, name)); }
+static int ls_td_del(const char *id) { return ls_td_queued(tda_playlist_delete(id)); }
+static int ls_td_remove(void *scope, void *rec, unsigned ver) {
+    const char *pl = scope ? lib_td.rec_id(&lib_td, scope) : "";
+    const char *track = rec ? lib_td.rec_id(&lib_td, rec) : "";
+    if (!pl[0] || !track[0]) return -1;
+    return ls_td_queued(tda_playlist_remove_track(pl, tds_track_place(rec), track, ver));
+}
+static const ls_pl_t ls_td_pl = {tds_is_own_playlist, ls_td_list, ls_td_create, ls_td_add,
+                                 ls_td_rename,        ls_td_del,  ls_td_remove};
+
+const ls_pl_t *ls_pl(const lib_src_t *src) {
+    return src == &lib_td ? &ls_td_pl : src == &lib_nd ? &sbs_pl : (const ls_pl_t *)0;
+}
+int ls_pl_own(const lib_src_t *src, void *scope) {
+    const ls_pl_t *pl = ls_pl(src);
+    return pl && scope && pl->own(scope);
+}
+
+int ls_rec_server(void *rec) { return ne_rec_ours(rec) || ls_rec_source(rec) != (const lib_src_t *)0; }
+
 int ls_rec_cover(void *rec, char *url, unsigned cap, int *server) {
+    const lib_src_t *src;
     if (ne_rec_ours(rec)) {
         *server = 1;
         if (cap <= 8) return -1;
         memcpy(url, "file://", 8);
         return ne_rec_cover(rec, url + 7, cap - 7);
     }
-    *server = ls_rec_server(rec);
-    if (!*server) return -1;
-    if (cap <= 8) return -1;
+    src = ls_rec_source(rec);
+    *server = src != (const lib_src_t *)0;
+    if (!src) return -1;
     memcpy(url, "file://", 8);
+    if (src == &lib_td) return tda_rec_cover(rec, url + 7, cap - 7);
     return sba_rec_cover(rec, url + 7, cap - 7);
+}
+
+const char *ls_now_cover(void *rec) {
+    static char td_path[128] __attribute__((section(".scratch")));
+    if (!rec) return (const char *)0;
+    if (ne_rec_ours(rec)) return ne_now_cover(rec);
+    if (ls_rec_source(rec) == &lib_td)
+        return tda_rec_cover(rec, td_path, sizeof td_path) == 1 ? td_path : (const char *)0;
+    return sba_now_cover(rec);
+}
+
+const char *ls_song_key(const lib_src_t *src, const char *key) {
+    static const char *const word[][2] = {{"Song", "Track"},
+                                          {"Songs", "Tracks"},
+                                          {"No songs", "No tracks"},
+                                          {"%d song", "%d track"},
+                                          {"%d songs", "%d tracks"}};
+    unsigned k;
+    for (k = 0; src == &lib_td && k < sizeof word / sizeof *word; ++k)
+        if (!strcmp(key, word[k][0])) return word[k][1];
+    return key;
 }
 
 const char *ls_empty_key(int st, const char *empty) {
@@ -305,6 +384,40 @@ unsigned ls_caps(const lib_src_t *src) { return !src || src == &lib_stock ? LS_C
 /* Favorite / Undo Favorite through the source (LS_ACT_FAVORITE): the source toasts a refusal, a success toasts "Added to Favorites" or "Removed from Favorites" by `was` (the state the caller showed). The row sheet and Now Playing's star share it. The act result: 0 done. */
 int ls_favorite(const lib_src_t *src, void *rec, int was) {
     int r = src->act(src, rec, was ? LS_ACT_UNFAVORITE : LS_ACT_FAVORITE);
-    if (r == 0) pod_toast(TR(was ? "Removed from Favorites" : "Added to Favorites"));
+    if (r == 0)
+        pod_toast(TR(src == &lib_td ? (was ? "Removed from Collection" : "Added to Collection")
+                                    : (was ? "Removed from Favorites" : "Added to Favorites")));
+    return r;
+}
+
+const char *ls_fav_word(const lib_src_t *src, int on) {
+    if (src == &lib_td) return on ? "Remove from Collection" : "Add to Collection";
+    return on ? "Undo Favorite" : "Favorite";
+}
+
+const char *ls_fav_swipe_word(const lib_src_t *src, int on) {
+    if (src == &lib_td) return on ? "Remove" : "Add";
+    return ls_fav_word(src, on);
+}
+
+int ls_pl_pick_rec(void *rec) {
+    const lib_src_t *src = ls_rec_source(rec);
+    return src ? ls_pl_pick(src, src == &lib_td ? lib_td.rec_id(&lib_td, rec) : sbs_queue_id(rec), "") : -1;
+}
+
+void *ls_queue_list(const lib_src_t *src, void *list) {
+    return src == &lib_td ? tds_queue_list(list) : src == &lib_nd ? sbs_queue_list(list) : (void *)0;
+}
+
+int ls_remove_dl(const lib_src_t *src, void *rec) {
+    int album = (src == &lib_td && tds_is_dl_album(rec)) || (src == &lib_nd && sbs_is_dl_album(rec)), r = -1;
+    void *one = _create_deque("stSongInfo"); /* the page may read its list again while the question is up */
+    if (!one) return -1;
+    deque_init(one);
+    _deque_push_back(one, rec);
+    if (deque_size(one) == 1 &&
+        lvconfirm_ask(TR(album ? "Remove this album's downloads?" : "Remove this download?"), TR("Remove")))
+        r = src->act(src, deque_at(one, 0), LS_ACT_DELETE_DL);
+    deque_destroy(one);
     return r;
 }

@@ -148,6 +148,27 @@ def shelf_tests(ctx):
     me.open_cf()
     expect(me.cur_album() == 0, 'empty library opens safely')
     me.destroy(); expect(not me.bitmaps, 'empty destroy frees bitmaps')
+    # Stationary burst decode & 12-slot cache pool: first stationary tick decodes multiple covers (LCF_BURST=3),
+    # and stepping forward 5 albums and back 5 albums (exceeding old 9-slot capacity) reuses cached slots.
+    mb = LVCF(albums=14)
+    mb.calls = []
+    assert mb.call(PSYMS['coverflow_open'], count=BIG) == 0
+    loads_open = [c[1] for c in mb.calls if c[0] == 'widget_load_image' and str(c[1]).startswith('file://')]
+    mb.calls = []
+    mb.tick(1)
+    loads_t1 = [c[1] for c in mb.calls if c[0] == 'widget_load_image' and str(c[1]).startswith('file://')]
+    expect(len(loads_open) == 1 and len(loads_t1) == 3,
+           f'Cover Flow decodes centre on open (1) and bursts 3 neighbours on first stationary tick ({len(loads_open)}, {len(loads_t1)})')
+    mb.settle()
+    for _ in range(5):
+        mb.tap_at(270, 200); mb.settle()
+    before_back = len([u for u in mb.loads if str(u).startswith('file://')])
+    for _ in range(5):
+        mb.tap_at(50, 200); mb.settle()
+    after_back = len([u for u in mb.loads if str(u).startswith('file://')])
+    expect(after_back == before_back,
+           f'12-slot texture ring retains albums 0..9 across 5-step round trip ({after_back - before_back} reloads)')
+    mb.destroy(); expect(not mb.bitmaps, 'burst test frees bitmaps')
 
 
 def menu_scrubber_volkey_tests(ctx):
@@ -271,7 +292,51 @@ def scrub_sort_tests(ctx):
     expect(ord('A') not in frame0_glyphs and model_bub() == 'N',
            f'after sort flip, frame 0 never flashes old A and scrub shows N (frame0={frame0_glyphs}, bub={model_bub()!r})')
     m.point('up', 20, O['CF_SCRUB_Y'] + 30); m.settle()
+    # 4. Scrub bubble uses 2x2 blur (never full-res lv_draw_sw_blur) and caches while album is stationary at full bloom
+    m.watch[PSYMS['lvu_blur_2x']] = 'lvu_blur_2x'
+    m.watch[PSYMS['lv_draw_sw_blur']] = 'lv_draw_sw_blur'
+    scrub_2x = scrub_full = 0
+    m.point('down', 40, O['CF_SCRUB_Y'] + 30)
+    for _ in range(15):   # bloom to scrub_pop == 256
+        m.tick(1)
+        scrub_2x += sum(1 for c in m.calls if c[0] == 'lvu_blur_2x')
+        scrub_full += sum(1 for c in m.calls if c[0] == 'lv_draw_sw_blur')
+    for x in (100, 180, 260):
+        m.point('move', x, O['CF_SCRUB_Y'] + 30); m.tick(2)
+        scrub_2x += sum(1 for c in m.calls if c[0] == 'lvu_blur_2x')
+        scrub_full += sum(1 for c in m.calls if c[0] == 'lv_draw_sw_blur')
+    expect(scrub_2x > 0 and scrub_full == 0,
+           f'portrait scrub bubble uses lvu_blur_2x with zero full-res blur (2x={scrub_2x}, full={scrub_full})')
+    # Small move within the same album reuses the cached bubble backdrop (zero blur)
+    cur = m.cur_album()
+    m.tick(4)
+    same_2x = same_full = 0
+    m.point('move', 262, O['CF_SCRUB_Y'] + 30)
+    for _ in range(4):
+        m.tick(1)
+        same_2x += sum(1 for c in m.calls if c[0] == 'lvu_blur_2x')
+        same_full += sum(1 for c in m.calls if c[0] == 'lv_draw_sw_blur')
+    expect(m.cur_album() == cur and same_2x == 0 and same_full == 0,
+           f'stationary album scrub reuses cached bubble glass (cur={cur}/{m.cur_album()}, 2x={same_2x}, full={same_full})')
+    m.point('up', 262, O['CF_SCRUB_Y'] + 30)
+    for _ in range(3):   # partial fade-out overwrites bub_buf with uncomposited blur
+        m.tick(1)
+        scrub_full += sum(1 for c in m.calls if c[0] == 'lv_draw_sw_blur')
+    # Re-pressing on the same album must NOT reuse the uncomposited fade-out blur once pop reaches 256
+    m.point('down', 262, O['CF_SCRUB_Y'] + 30)
+    for _ in range(15):
+        m.tick(1)
+        scrub_full += sum(1 for c in m.calls if c[0] == 'lv_draw_sw_blur')
+    re_bloom = m.frame()
+    m.call(PSYMS['lvcf_redraw'], count=BIG); m.tick(1)
+    expect(re_bloom == m.frame(), 're-pressing scrubber on same album keeps composited bubble glass (not raw blur)')
+    m.point('up', 262, O['CF_SCRUB_Y'] + 30)
+    for _ in range(20):
+        m.tick(1)
+        scrub_full += sum(1 for c in m.calls if c[0] == 'lv_draw_sw_blur')
+    expect(scrub_full == 0, f'scrub bubble fade-out uses zero full-res blur (full={scrub_full})')
     m.destroy()
+    expect(not m.owned, f'closing Cover Flow frees scrub bubble glass buffer ({list(m.owned.values())})')
 
 
 SECTIONS = [shelf_tests, menu_scrubber_volkey_tests, landscape_and_artist_tests, scrub_sort_tests]

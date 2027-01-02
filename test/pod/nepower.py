@@ -1,7 +1,8 @@
 """Power and performance checks (patch/net.c, necover.c, lvp/neplay, timers, cache/list I/O): curl easy-handle reuse, cover poll caching, adaptive timers, cached cache-mode, queue/likes scan avoidance, low-risk I/O."""
-import importlib.util, os
+import importlib.util, os, struct
 from harness import *  # noqa: F401,F403
 import pod
+from unicorn import mips_const as MC
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 _CACHE = {}
@@ -132,9 +133,9 @@ def curl_owner_tests(ctx):
     def perform(owner):
         m.thread_id = owner
         m.u.mem_write(req, bytes(128))
-        m.setword(req + 0, url)
-        m.setword(req + 4, 0)
-        m.setword(req + 80, 256)   # NET_KEEP
+        m.setword(req + 4, url)
+        m.setword(req + 8, 0)
+        m.setword(req + 96, 256)   # NET_KEEP
         m.calls = []
         rc = m.call(PSYMS['net_perform'], a0=req, count=20_000_000)
         return rc, list(m.calls)
@@ -381,7 +382,7 @@ def cover_poll_tests(ctx):
     # Changing track resets the cache and rechecks even with the same generation/token.
     m.setword(rec + O['REC_PATH'], m.cstr('https://m7.music.126.net/neww.json'))
     m.play([rec], 0)
-    m.tick(1, us=250000)
+    m.settle()
     expect(state['now_calls'] == 3, f'a track change rechecks the cover ({state["now_calls"]})')
     m.destroy()
 
@@ -393,11 +394,11 @@ def timer_tests(ctx):
     L = LV()
     LNE_ = LNE()
 
-    # LVGL dark timer is 1 s rather than 250 ms; foreground restores the fast tick.
+    # LVGL idle dark timer is 4 s rather than 250 ms; foreground restores the fast tick.
     m = L.LVM(); assert m.open() == 0
     m.settle()
     m.screen(False); m.tick()
-    expect(m.timers[-1][1] == 1000, f'LVGL dark timer slows to 1 s ({m.timers[-1][1]})')
+    expect(m.timers[-1][1] == 4000, f'LVGL idle dark timer slows to 4 s ({m.timers[-1][1]})')
     m.screen(True); m.top_main = L.WIN
     m.tick()
     expect(m.timers[-1][1] in (8, 20), f'LVGL lit tick restores the fast timer ({m.timers[-1][1]})')
@@ -548,7 +549,15 @@ def timer_tests(ctx):
     lm.destroy()
 
     class LVWake(L.LVM, NE_.PlayMachine):
-        pass
+        info = dict(br=912000, rate=44100, fmt='FLAC', bits=16)
+
+        def _hook(self, u, address, size, _):
+            if address == pod.FUNCTIONS['mclGetInfo'][2]:
+                a0 = u.reg_read(MC.UC_MIPS_REG_A0)
+                i = self.info
+                self.u.mem_write(a0, struct.pack('<iiii32si', i['br'], i['rate'], 0, 0, i['fmt'].encode(), i['bits']))
+                u.reg_write(MC.UC_MIPS_REG_V0, 1); u.reg_write(MC.UC_MIPS_REG_PC, u.reg_read(MC.UC_MIPS_REG_RA)); return
+            return super()._hook(u, address, size, _)
     m = LVWake()
     m.install_libcstl()
     m.site = NE_.ApiSite(m, [])
@@ -588,17 +597,17 @@ def timer_tests(ctx):
     expect(any(c[0] == 'timer_modify' and c[2] == 500 for c in m.calls),
            'the first lit LVGL tick retimes playback after an early wake snap')
 
-    # A failed lvh_retime keeps the real period so the next tick retries 1 s.
+    # A failed lvh_retime keeps the real period so the next tick retries 4 s.
     m = L.LVM(); assert m.open() == 0
     m.settle()
     m.timer_modify_fail = True
     m.screen(False); m.calls = []
     m.tick()
-    expect(any(c[0] == 'timer_modify' and c[2] == 1000 for c in m.calls),
-           'dark LVGL tick attempts to slow the timer to 1 s')
+    expect(any(c[0] == 'timer_modify' and c[2] == 4000 for c in m.calls),
+           'dark LVGL idle tick attempts to slow the timer to 4 s')
     m.timer_modify_fail = False; m.calls = []
     m.tick()
-    expect(any(c[0] == 'timer_modify' and c[2] == 1000 for c in m.calls),
+    expect(any(c[0] == 'timer_modify' and c[2] == 4000 for c in m.calls),
            'a failed LVGL timer_modify is retried on the next tick')
     m.destroy()
 

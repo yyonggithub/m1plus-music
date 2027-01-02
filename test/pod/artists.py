@@ -218,7 +218,7 @@ def order_tests(ctx):
 
 
 def find_tests(ctx):
-    """artists_find: one row for a name (Look up artist, a pin, a Listening Stats row), the caller's own deque of it."""
+    """artists_find: one row for a name (Go to Artist, a pin, a Listening Stats row), the caller's own deque of it."""
     expect = ctx.expect
     m = artists_machine()
     for name, want in (('miles davis', 'Miles Davis'), ('Nina Simone', 'Nina Simone'), ('Nobody', None), ('', None), ('Unknown Artist', None)):
@@ -350,11 +350,18 @@ def split_tests(ctx):
     # an album tap: the library album's own page (class 0xf003 and its row), not a browsing record keyed on the name
     m = split_machine()
     row = row_of(m, 'John Coltrane')
-    dq = m.new_deque([row])
+    out, outk = m.alloc(4), m.alloc(4); m.setword(out, 0); m.setword(outk, 0)
+    m.call(PSYMS['as_albums'], a0=row, a1=0, a2=out, a3=outk, count=400000000)
+    albs = m.deques[m.word(out)]
     m.calls = []
-    m.call(PSYMS['cc_open_album'], a0=dq, a1=O['CLASS_ARTISTS'], a2=1, count=400000000)
+    m.call(PSYMS['as_open_album'], a0=albs[1], count=400000000)
     nav = [c for c in m.calls if c[0] == 'navigator_to_with_context' and c[1] == 'albuminfo_page']
     expect(nav and nav[0][2:] == (0xf003, 2), f"the second of Coltrane's albums (Blue Train) opens as library album 2 ({nav})")
+    expect(not [c for c in m.calls if c[0] == 'loadLocalClassList' and c[1] == 0xf001], 'and the songs are not read again for it')
+    tries = [c[0] for c in m.calls if c[0] in ('album_open', 'loadAlbumList')]
+    expect(tries == ['album_open', 'loadAlbumList'], f'our page that will not open is tried once, then the albums are read once for the stock page ({tries})')
+    m.calls = []
+    expect(m.call(PSYMS['as_open_album'], a0=albs[2], count=400000000) == 0xffffffff and not [c for c in m.calls if c[0].startswith('navigator')], 'the All Songs record is not an album')
 
     # Cover Flow's and the Albums page's list (coverflow_artist_albums asks as_albums): the library album rows holding his songs, the All Songs card last with their cache keys
     m = split_machine()
@@ -493,7 +500,7 @@ def gsplit_tests(ctx):
 
 
 def split_lookup_tests(ctx):
-    """The split's other entry points (docs/modules/artist-split.md "Split index"): Now Playing's Look up artist gets the first name's row (as_first_row), the Home photo pass keys an album by its first name (as_session, as_lead)."""
+    """The split's other entry points (docs/modules/artist-split.md "Split index"): Now Playing's Go to Artist gets the first name's row (as_first_row), the Home photo pass keys an album by its first name (as_session, as_lead)."""
     expect = ctx.expect
     def u8(t): return t.encode('latin-1').decode('utf-8')
     def first(m, field):
@@ -503,10 +510,10 @@ def split_lookup_tests(ctx):
         return (u8(m.read_cstr(m.word(r + O['REC_TITLE']))), u8(m.read_cstr(m.word(r + O['REC_ARTIST']))), m.word(r + O['REC_ID']), m.word(r + O['REC_CLASS']), len(m.deques[d]))
     m = split_machine()
     expect(first(m, 'Miles Davis feat. John Coltrane') == ('Miles Davis', 'Miles Davis', 1, 0x41535031, 1) and first(m, '周杰伦/蔡依林')[0] == '周杰伦' and first(m, 'Simon & Garfunkel')[0] == 'Simon & Garfunkel'
-           and first(m, 'Beyoncé')[0] == 'Beyoncé' and first(m, '') is None, 'Look up artist: the first name as a marked one-row deque (a name that is one stays; an exception stays whole; no name: none)')
+           and first(m, 'Beyoncé')[0] == 'Beyoncé' and first(m, '') is None, 'Go to Artist: the first name as a marked one-row deque (a name that is one stays; an exception stays whole; no name: none)')
     expect(first(split_machine(b'm1\n'), 'A & B; C') [0] == 'A & B' and first(split_machine(b'm4\n'), 'A & B; C')[0] == 'A', 'the mask decides what the first name is')
     for off in (None, b'0\n', b'o23\n', b'm0\n'):
-        expect(first(split_machine(off), 'A feat. B') is None, f'setting {off!r}: Look up artist keeps the stock lookup (no row)')
+        expect(first(split_machine(off), 'A feat. B') is None, f'setting {off!r}: Go to Artist keeps the stock lookup (no row)')
     m = split_machine(exceptions=b'Custom & Band\n')
     buf = m.malloc(256)
     expect(m.call(PSYMS['as_lead'], a0=m.cstr('A feat. B'), a1=buf, a2=256, count=4000000) == 0, 'no session: no lead name')

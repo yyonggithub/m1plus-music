@@ -16,7 +16,7 @@ class PM(Machine):
     def __init__(self):
         super().__init__()
         self.handlers[INIT + 12] = 'stock_playmore_resume'
-        for n in ('sba_rec_track', 'sbs_playing_album', 'sbs_playing_artist',
+        for n in ('sba_rec_track', 'sbs_queue_album', 'sbs_queue_artist',
                   'album_open_src', 'albums_open_src', 'albums_open_artist', 'coverflow_artist',
                   'ne_rec_ours', 'ne_rec_song_id', 'nemusic_open_lookup'):
             self.handlers[PSYMS[n]] = n
@@ -52,7 +52,7 @@ class PM(Machine):
         'stock_playmore_resume', 'navigator_window_is_exist', 'navigator_close',
         'window_manager_get_top_window', 'navigator_to_with_context',
         'albums_open_artist', 'coverflow_artist', 'sba_rec_track',
-        'sbs_playing_album', 'sbs_playing_artist', 'album_open_src', 'albums_open_src',
+        'sbs_queue_album', 'sbs_queue_artist', 'album_open_src', 'albums_open_src',
         'ne_rec_ours', 'ne_rec_song_id', 'nemusic_open_lookup',
     ))
 
@@ -94,8 +94,8 @@ class PM(Machine):
         elif name == 'sba_rec_track':
             rid = a0 - (1 << 32) if a0 >= 1 << 31 else a0
             ret = self.cstr(self.sbtrack.get(rid, ''))
-        elif name in ('sbs_playing_album', 'sbs_playing_artist'):
-            r = self.src_rec[name[12:]]
+        elif name in ('sbs_queue_album', 'sbs_queue_artist'):
+            r = self.src_rec[name[10:]]
             self.calls.append((name,))
             ret = self.new_deque([r]) if r else 0
         elif name in ('album_open_src', 'albums_open_src'):

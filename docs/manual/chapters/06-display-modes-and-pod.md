@@ -9,7 +9,7 @@ Open **Now Playing → … → Display Mode** to launch **Cassette**, **Vinyl**,
 To launch a display mode automatically after 10 seconds of inactivity on Now Playing:
 
 1. Open **Settings → Now Playing → Idle Display**.
-2. Choose **Off**, **Album Cover**, **Cassette**, **Vinyl**, **Lyrics** or **VU Meter**.
+2. Choose **Off**, **Album Cover**, **Cassette**, **Vinyl**, **Lyrics** or **VU Meter**. Album Cover shows the title and artist below the cover.
 3. Optionally enable **Settings → Now Playing → Display Mode → Keep Screen On** to prevent the screen from timing out while music plays in a display mode.
 
 > **Note:** Scrolling lyrics on Now Playing counts as activity; the 10-second idle countdown begins only after lyrics return to the current line. If a track has no lyrics and Idle Display is set to Lyrics, it falls back to **Album Cover**.
@@ -32,7 +32,7 @@ Vinyl Mode turns your screen into a turntable using the album's artwork as the s
 <!-- shots: vinyl | Vinyl Mode: the album's cover as the record label. -->
 
 - Tap the spinning record or the large centre key to pause or resume; use the side keys to skip tracks.
-- Tap the top-left chevron to close Vinyl Mode.
+- Pull the page down or tap the top-left chevron to close Vinyl Mode.
 - Customize the **Record** and **Base** appearance under **Settings → Now Playing → Display Mode → Vinyl Mode**.
 
 ## VU Meter Mode
@@ -42,7 +42,7 @@ VU Meter Mode displays two responsive analog needle meters that track the live a
 <!-- shots: vu-meter | VU Meter Mode: two needle meters with PEAK lamps. -->
 
 - Use the on-screen keys to pause, resume or skip, or tap above the keys to pause/resume (when opened automatically by Idle Display, tapping above the keys closes VU Meter Mode instead).
-- Tap the top-left chevron to close.
+- Pull the page down or tap the top-left chevron to close.
 - The needles rest while paused and do not move during DSD playback.
 
 ## Lyrics Mode
@@ -63,9 +63,13 @@ Open **Extras → Pod** for a faithful virtual click-wheel interface, modelled o
 
 <!-- shots: pod-cf, pod-coverflow, pod-now | From left: Cover Flow, an album flipped over to its tracks, and Now Playing. -->
 
-- **Navigate:** Slide your finger around the wheel to scroll menus and tap the centre button to select.
+- **Navigate:** Slide your finger around the wheel to scroll menus and tap the centre button to select. Keep turning quickly through a long list and it speeds up; in Artists, Albums, Songs (sorted by title), Genres and Composers a large letter in the middle of the screen shows where you are in the alphabet.
 - **Main menu:** Mirrors a classic click-wheel player's menu—**Music** (Cover Flow, Playlists, Artists, Albums, Songs, Genres, Composers), **Cover Flow**, **Podcasts**, **Settings**, **Shuffle Songs**, and **Now Playing** when audio is active.
 - **Cover Flow in Pod:** Turn the wheel to flip through albums (using Cover Flow's sort order and **Start At** setting). Tap the centre to flip an album over and view its tracks; tap a song to play it, or tap **MENU** to flip back. Press the bottom play/pause button on any album to play from track 1 (the first track whose file is on the card).
+- **Theme:** In Pod's **Settings**, press the centre button on **Theme** to choose **Light** (silver case, white screen), **Dark** (black case, black screen) or **System**, which follows **Settings → Appearance → Background**, **Auto** included.
+
+<!-- shots: pod-music-dark, pod-cf-dark, pod-now-dark | The Dark theme, from left: the Music menu, Cover Flow, and Now Playing. -->
+
 - **Go back or exit:** Tap **MENU** to go back one screen. Hold **MENU** to jump to Pod's main menu, then tap **MENU** to exit Pod.
 - **Transport & scrubbing:** Use the bottom button to play/pause and the side buttons to skip tracks. On Pod's Now Playing screen, hold a side button to rewind or fast-forward, then release to resume playback.
 - **Volume & Now Playing modes:** Turn the wheel on Now Playing to adjust volume (the level bar stays visible for 2 seconds). Tap the centre button to cycle through extra screens before returning to the progress bar:

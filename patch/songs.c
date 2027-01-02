@@ -23,6 +23,7 @@
 #include "lift.h"
 #include "keyboard.h"
 #include "plmeta.h"
+#include "sorttags.h"
 #include "songs.h"
 
 /* The text of a record: its title, else its file name. */
@@ -45,15 +46,199 @@ unsigned char songs_rank(void *rec, int flipped) {
     return (unsigned char)k;
 }
 
+unsigned char songs_title_rank(void *rec, int flipped) {
+    int k = az_rank_of(cc_name_initial(st_title(sg_name(rec))));
+    if (flipped) k = az_flip_rank(k);
+    return (unsigned char)k;
+}
+
 /* The stock list in the other order, in place: the records (REC_SIZE bytes, as the queue reversal of so_play_dir and the shuffle's swaps) are exchanged. */
-void songs_reverse(void *list) {
-    unsigned n = deque_size(list), i;
+void songs_reverse_from(void *list, unsigned from) {
+    unsigned n = list ? deque_size(list) : 0, i;
     char tmp[REC_SIZE];
-    for (i = 0; i < n / 2; ++i) {
-        void *a = deque_at(list, i), *b = deque_at(list, n - 1 - i);
+    if (from >= n) return;
+    for (i = 0; i < (n - from) / 2; ++i) {
+        void *a = deque_at(list, from + i), *b = deque_at(list, n - 1 - i);
         memcpy(tmp, a, REC_SIZE), memcpy(a, b, REC_SIZE), memcpy(b, tmp, REC_SIZE);
     }
 }
+
+void songs_reverse(void *list) { songs_reverse_from(list, 0); }
+
+/* The songs being sorted, their name keys (Title: one a song; else the artist's, then the album's), optional per-row
+ * disc numbers (local playlists store the playlist id in REC_DISC), and the order. */
+static void **sg_rec __attribute__((section(".scratch")));
+static const char **sg_key __attribute__((section(".scratch")));
+static int *sg_disc __attribute__((section(".scratch")));
+static unsigned sg_n __attribute__((section(".scratch")));
+static int sg_asc __attribute__((section(".scratch")));
+static int sg_by __attribute__((section(".scratch"))), sg_rev __attribute__((section(".scratch")));
+static int sg_tags __attribute__((section(".scratch")));
+
+static int sg_disc_row(void *arg, int argc, char **argv, char **names) {
+    int id, disc;
+    (void)arg, (void)names;
+    if (argc != 2 || !sg_disc || !sg_rec || !argv[0] || !argv[1]) return 0;
+    id = atoi(argv[0]), disc = atoi(argv[1]);
+    if (disc <= 0) return 0;
+    if (sg_asc) {
+        unsigned lo = 0, hi = sg_n;
+        while (lo < hi) {
+            unsigned mid = lo + (hi - lo) / 2;
+            int mid_id = I(sg_rec[mid], REC_ID);
+            if (mid_id < id)
+                lo = mid + 1;
+            else if (mid_id > id)
+                hi = mid;
+            else {
+                sg_disc[mid] = disc;
+                break;
+            }
+        }
+    } else {
+        unsigned i;
+        for (i = 0; i < sg_n; ++i)
+            if (I(sg_rec[i], REC_ID) == id) {
+                sg_disc[i] = disc;
+                break;
+            }
+    }
+    return 0;
+}
+
+/* Real disc numbers for a local playlist's rows: stock stores the playlist id in playlist.cd_num (REC_DISC), so read
+ * songtable.cd_num in one join without touching *pdeq_showlist or mutating REC_DISC. CROSS JOIN puts songtable on the
+ * outer loop so SQLite builds the transient index over this playlist's rows instead of all of songtable; qualifying
+ * main.songtable keeps pq_filter from adding per-row LIKE checks across the whole library. */
+static void sg_load_discs(int pl_id, unsigned n) {
+    char sql[224];
+    unsigned i;
+    sg_disc = calloc(n, sizeof *sg_disc);
+    if (!sg_disc) return;
+    sg_n = n, sg_asc = 1;
+    for (i = 1; i < n; ++i)
+        if (I(sg_rec[i], REC_ID) <= I(sg_rec[i - 1], REC_ID)) {
+            sg_asc = 0;
+            break;
+        }
+    snprintf(sql, sizeof sql,
+             "select p.id,s.cd_num from main.songtable s cross join playlist p on s.fileurl=p.fileurl and "
+             "s.time=p.time and s.time_end=p.time_end where p.cd_num=%d and p.id<>p.cd_num and s.cd_num>0",
+             pl_id);
+    if (toolsQueryDbTable(STOCK_DB_PATH, sql, (void *)sg_disc_row, 0) < 0) {
+        free(sg_disc);
+        sg_disc = (int *)0;
+    }
+}
+
+static const char *sg_text(const void *ctx, unsigned i) {
+    void *const *rec = (void *const *)ctx;
+    if (sg_by == SONGS_BY_TITLE) {
+        const char *t = sg_name(rec[i]);
+        return sg_tags ? st_title(t) : t;
+    }
+    if (i & 1) {
+        const char *al = cc_str(rec[i / 2], REC_ALBUM);
+        return sg_tags ? st_album(al) : al;
+    }
+    {
+        const char *ar = cc_str(rec[i / 2], REC_ARTIST);
+        return sg_tags ? st_person(ar) : ar;
+    }
+}
+
+/* Names a and b by their keys, one that is not there last in either direction. */
+static int sg_names(const char *a, const char *b, int rev) {
+    int d;
+    if (!*a || !*b) return !*a - !*b;
+    d = cc_key_cmp(a, b);
+    return rev ? -d : d;
+}
+
+static int sg_year(void *rec) {
+    int y = I(rec, REC_YEAR);
+    return y >= 1000 && y <= 2999 ? y : 0;
+}
+
+static int sg_cmp(unsigned a, unsigned b) {
+    void *ra = sg_rec[a], *rb = sg_rec[b];
+    int d;
+    if (sg_by == SONGS_BY_CREATED) {
+        unsigned ca = (unsigned)I(ra, REC_TIME_CREATE), cb = (unsigned)I(rb, REC_TIME_CREATE);
+        if (!ca || !cb)
+            d = !ca - !cb;
+        else
+            d = sg_rev ? (ca > cb) - (ca < cb) : (cb > ca) - (cb < ca);
+    } else if (sg_by == SONGS_BY_YEAR) {
+        int ya = sg_year(ra), yb = sg_year(rb);
+        if (!ya || !yb)
+            d = !ya - !yb; /* songs without a valid year stay last in both directions */
+        else
+            d = sg_rev ? ya - yb : yb - ya;
+    } else if (sg_by == SONGS_BY_TITLE)
+        d = sg_names(sg_key[a], sg_key[b], sg_rev);
+    else {
+        d = sg_by == SONGS_BY_ARTIST ? sg_names(sg_key[2 * a], sg_key[2 * b], sg_rev) : 0;
+        if (!d) d = sg_names(sg_key[2 * a + 1], sg_key[2 * b + 1], sg_by == SONGS_BY_ALBUM && sg_rev);
+        if (!d) d = cc_nocase(cc_str(ra, REC_ALBUM), cc_str(rb, REC_ALBUM)); /* ("Wall" and "The Wall") */
+        if (!d) {
+            int da = sg_disc ? sg_disc[a] : I(ra, REC_DISC), db = sg_disc ? sg_disc[b] : I(rb, REC_DISC);
+            d = (da > db) - (da < db);
+        }
+        if (!d) d = I(ra, REC_TRACK) - I(rb, REC_TRACK);
+    }
+    return d ? d : a < b ? -1 : a > b;
+}
+
+static int sg_sort(void *list, unsigned from, int by, int rev, int pl_id, int tags) {
+    unsigned total = list ? deque_size(list) : 0, n = from < total ? total - from : 0, i, *v;
+    char tmp[REC_SIZE];
+    int need_keys = by != SONGS_BY_YEAR && by != SONGS_BY_CREATED;
+    int need_discs = pl_id >= 0 && (by == SONGS_BY_ARTIST || by == SONGS_BY_ALBUM);
+    int st_ok = 1, ok;
+    if (n < 2) return 1;
+    v = calloc(n, sizeof *v);
+    sg_rec = calloc(n, sizeof *sg_rec);
+    sg_key = (const char **)0;
+    sg_disc = (int *)0;
+    sg_by = by, sg_rev = rev, sg_tags = tags;
+    if (v && sg_rec) {
+        for (i = 0; i < n; ++i) v[i] = i, sg_rec[i] = deque_at(list, from + i);
+        if (need_keys) {
+            if (tags) st_ok = st_begin();
+            sg_key = cc_name_keys(by == SONGS_BY_TITLE ? n : 2 * n, sg_text, sg_rec);
+        }
+        if (need_discs && (!need_keys || sg_key)) sg_load_discs(pl_id, n);
+    }
+    ok = st_ok && v != (unsigned *)0 && sg_rec != (void **)0 && (!need_keys || sg_key != (const char **)0) &&
+         (!need_discs || sg_disc != (int *)0);
+    if (v && sg_rec && (!need_keys || sg_key)) {
+        cc_heapsort(v, n, sg_cmp);
+        for (i = 0; i < n; ++i) { /* place i gets record v[i], a cycle at a time; a place that is done names itself */
+            unsigned at = i;
+            if (v[i] == i) continue;
+            memcpy(tmp, sg_rec[i], REC_SIZE);
+            while (v[at] != i) {
+                unsigned from = v[at];
+                memcpy(sg_rec[at], sg_rec[from], REC_SIZE);
+                v[at] = at, at = from;
+            }
+            memcpy(sg_rec[at], tmp, REC_SIZE);
+            v[at] = at;
+        }
+    }
+    free(v);
+    free(sg_rec);
+    free((void *)sg_key);
+    free(sg_disc);
+    sg_rec = (void **)0, sg_key = (const char **)0, sg_disc = (int *)0, sg_n = 0;
+    return ok;
+}
+
+int songs_sort(void *list, int by, int rev) { return sg_sort(list, 0, by, rev, -1, 1); }
+int songs_sort_src(void *list, int by, int rev) { return sg_sort(list, 0, by, rev, -1, 0); }
+int songs_sort_src_from(void *list, unsigned from, int by, int rev) { return sg_sort(list, from, by, rev, -1, 0); }
+int songs_sort_playlist(void *list, int by, int rev, int pl_id) { return sg_sort(list, 0, by, rev, pl_id, 1); }
 
 /* What a genre's stock row tap leaves in the browsing record (@0x53784c): classinfo[0] = 0xff09, the name (0x80 bytes, cut as snprintf cuts it) at + 0x30d, the byte + 0xc. */
 static void sg_genre_info(const char *name, int unknown) { songs_genre_record(name, unknown); }
@@ -114,19 +299,72 @@ const char *songs_sub(void *rec, int cls, char *buf, unsigned size) {
 /* sort_flag of "Time added (descending)": getAllMusic runs sort_time_desc, `select * from songtable ORDER BY time_create desc` */
 #define RV_SORT_TIME_DESC 3
 
+typedef struct {
+    unsigned hash, row; /* top bit of row marks an album already emitted into rows[] */
+} sg_rv_t;
+
+static int sg_rv_less(const sg_rv_t *a, const sg_rv_t *b) {
+    return a->hash != b->hash ? a->hash < b->hash : a->row < b->row;
+}
+
 /* The albums of the newest songs: the full `time_create desc` query (stock's "Time added (descending)" order, sort_flag 3 of getAllMusic, the flag put back at once),
  * each song resolved to the library album row of its album name (getAllAlbum groups by album COLLATE NOCASE, so a compilation's tracks all find the row of the album, and
- * so does its cover key), the first RV_MAX distinct rows in order; a song with no album is skipped. The query replaces *pdeq_showlist: the songs view reads its list again
- * when it comes back. 1 when done (rn may be 0), 0 when there was no memory (nothing was queried). */
+ * so does its cover key), the first SONGS_RV_MAX distinct rows in order; a song with no album is skipped. Uses a hash-sorted index over albums for O((M + N) log M) matching
+ * (exact cc_nocase verification on hash hits, linear fallback on OOM). The query replaces *pdeq_showlist: the songs view reads its list again when it comes back. */
 unsigned songs_recent_albums(void *albums, int cls, unsigned *rows) {
+    static const unsigned gap[] = {3937, 1750, 701, 301, 132, 57, 23, 10, 4, 1};
     void *list;
-    unsigned i, j, n, rn = 0, nlib = albums ? deque_size(albums) : 0;
+    unsigned i, j, g, n, m = 0, rn = 0, nlib = albums ? deque_size(albums) : 0;
     int flag = *(int *)SORT_FLAG;
+    sg_rv_t *idx;
     *(int *)SORT_FLAG = RV_SORT_TIME_DESC;
     list = loadLocalClassList(CLASS_ALL_SONGS) > 0 ? *(void **)PDEQ_SHOWLIST : (void *)0;
     *(int *)SORT_FLAG = flag;
     *(int *)G_CLASS_TYPE = cls;
     n = list && nlib ? deque_size(list) : 0;
+    if (!n) return 0;
+    idx = calloc(nlib, sizeof *idx);
+    if (idx) {
+        for (i = 0; i < nlib; ++i) {
+            void *r = deque_at(albums, i);
+            const char *a = cc_str(r, REC_ALBUM);
+            if (I(r, REC_ID) == -1 || !*a) continue;
+            idx[m].hash = m1_fnv_fold(FNV_SEED, a);
+            idx[m].row = i;
+            ++m;
+        }
+        for (g = 0; m > 1 && g < sizeof gap / sizeof gap[0]; ++g)
+            for (i = gap[g]; i < m; ++i) {
+                sg_rv_t x = idx[i];
+                for (j = i; j >= gap[g] && sg_rv_less(&x, &idx[j - gap[g]]); j -= gap[g]) idx[j] = idx[j - gap[g]];
+                idx[j] = x;
+            }
+        for (i = 0; m && i < n && rn < SONGS_RV_MAX; ++i) {
+            const char *album = cc_str(deque_at(list, i), REC_ALBUM);
+            unsigned h, lo = 0, hi = m;
+            if (!*album) continue;
+            h = m1_fnv_fold(FNV_SEED, album);
+            while (lo < hi) {
+                unsigned mid = (lo + hi) / 2;
+                if (idx[mid].hash < h)
+                    lo = mid + 1;
+                else
+                    hi = mid;
+            }
+            for (; lo < m && idx[lo].hash == h; ++lo) {
+                unsigned r = idx[lo].row & 0x7fffffffu;
+                if (!cc_nocase(cc_str(deque_at(albums, r), REC_ALBUM), album)) {
+                    if (!(idx[lo].row & 0x80000000u)) {
+                        idx[lo].row |= 0x80000000u;
+                        rows[rn++] = r;
+                    }
+                    break;
+                }
+            }
+        }
+        free(idx);
+        return rn;
+    }
     for (i = 0; i < n && rn < SONGS_RV_MAX; ++i) {
         const char *album = cc_str(deque_at(list, i), REC_ALBUM);
         if (!*album) continue;
@@ -151,12 +389,11 @@ int songs_play(const songs_list_t *l, void *list, int at, int how, void (*open)(
                int flipped) {
     int r;
     songs_classinfo(l);
-    if (l->split ||
-        l->gsplit) { /* a split's songs are the queue as they are (patch/songops.c so_play_own); the stock genre query on a split name finds nothing */
-        so_play_own(list, at, how, open);
-        return 0;
-    }
-    r = so_play_dir(l->cls, list, at, how, open, flipped);
+    if (l->split || l->gsplit ||
+        l->own) /* a split's songs and a list the page has sorted are the queue as they are (patch/songops.c so_play_own); the stock genre query on a split name finds nothing */
+        r = so_play_own(list, at, how, open);
+    else
+        r = so_play_dir(l->cls, list, at, how, open, flipped);
     if (r == 0 && l->cls == CLASS_PLAYLIST_SONGS) plm_played(l->pl_id, l->name); /* (nothing started: no Last Played) */
     return r;
 }
@@ -381,7 +618,8 @@ static int gs_split_next
 
 /* The page of a local list (patch/lvsongs.c); home: the tile whose stock page opens where it cannot, or -1. */
 static int sg_open(int cls, int pl_id, const char *key, const char *name, int home) {
-    songs_list_t l = {cls, pl_id, sg_split_next, gs_split_next, name, (const unsigned char *)CLASSINFO, (void *)0, 0};
+    songs_list_t l = {cls, pl_id, sg_split_next, gs_split_next, name, (const unsigned char *)CLASSINFO, (void *)0,
+                      0,   0};
     int r = lvsongs_open(&l, key);
     sg_split_next = gs_split_next = 0;
     return r && home >= 0 ? pod_home_open(home) : r;
@@ -492,7 +730,9 @@ int songs_open_src_in(const lib_src_t *src, int which, void *scope, const char *
         if (which == LS_SONGS) return songs_open();
         return which == LS_FAVORITES ? songs_open_list(HOME_FAV) : -1;
     }
-    if (which != LS_SONGS && which != LS_FAVORITES && which != LS_DOWNLOADED && which != LS_PLAYLISTS) return -1;
+    if (which != LS_SONGS && which != LS_FAVORITES && which != LS_DOWNLOADED && which != LS_DOWNLOADING &&
+        which != LS_PLAYLISTS)
+        return -1;
     if (which == LS_PLAYLISTS && !scope) return -1;
     return lvsongs_open_src(src, which, scope, title ? title : "");
 }

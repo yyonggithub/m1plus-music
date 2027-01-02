@@ -112,7 +112,7 @@ static int lbk_kind(int i, int *b) {
 }
 
 /* The model. */
-static void lbk_heading(int sec, char out[32]) { snprintf(out, 32, "%s", lbk.head[sec]); }
+static void lbk_heading(int sec, char out[LVL_HDR_MAX]) { snprintf(out, LVL_HDR_MAX, "%s", lbk.head[sec]); }
 
 static void lbk_shelf_reset(void) {
     if (!lbk.shelf_pic) return;
@@ -960,6 +960,7 @@ static void lbk_play(int from, int again, int item) {
     if (lbk.s->sel >= 0 && lbk.s->sel < lbk.s->nbooks &&
         bk_cover_url(lbk.s, &lbk.s->books[lbk.s->sel], url, sizeof url))
         lvp_lend(url);
+    lbk_art_stop();
     if (!lvp_play(lbk.win, (void *)0, item, lbk_play_start, from, again)) bk_play(lbk.s, from, again);
 }
 
@@ -1082,6 +1083,7 @@ static void lbk_act(int what, int arg) {
         lbk_lv_search();
         break;
     case LVL_PLAYER:
+        lbk_art_stop();
         lvs_player(lbk.win, -1);
         break;
     case LVL_MORE:

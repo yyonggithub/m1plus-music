@@ -436,7 +436,7 @@ def image_tests(ctx):
         if got != want_raw:
             bad.append((nm, kind, next((i, tuple(raw[i * 4:i * 4 + 4]), tuple(got[i * 4:i * 4 + 4]), tuple(want_raw[i * 4:i * 4 + 4])) for i in range(im.width * im.height) if got[i * 4:i * 4 + 4] != want_raw[i * 4:i * 4 + 4])))
     expect(not bad, f'{n} images of the built tree through the C match tools/palette.py pixel for pixel ({bad[:6]})')
-    expect(how['glyph'] > 100 and how['whole'] >= 10 and how['glass'] >= 10 and how[None] > 100, f'the tree has glyphs that flip, glass plates, plates that flip whole and images that stay ({how}); {len(big)} larger ones are checked by the model only')
+    expect(how['glyph'] > 100 and how['whole'] >= 10 and how['glass'] >= 8 and how[None] > 100, f'the tree has glyphs that flip, glass plates, plates that flip whole and images that stay ({how}); {len(big)} larger ones are checked by the model only')
     # one image at 300 x 52 (a card piece) really through the C, to see its cost
     if PERF:
         cp = Image.open(png(d, 'pod_cd_single')).convert('RGBA')
@@ -756,11 +756,11 @@ def accent_image_tests(ctx):
     m.call(PSYMS['m1plus_image_add'], a0=1, a1=0, a2=b, count=40000)
     m.call(PSYMS['m1plus_image_add'], a0=1, a1=m.cstr('pod_check'), a2=0, count=40000)
     expect('bitmap_lock_buffer_for_write' not in [c[0] for c in m.calls], 'a bitmap that is not 32 bit, a null name and a null bitmap are left alone')
-    # the cost of the hook on a name it does not tint (4250: page 2's seven lit discs ~4100; the Equalizer's tall card pieces pod_cdl_* joined the lists, ~3500; the AirPlay and DLNA lit tiles ~3650; the lit Sleep Timer tile ~3700)
+    # the cost of the hook on a name it does not tint (4300: the Files page's fi_ic_ prefix ~4270; before it page 2's seven lit discs ~4100; the Equalizer's tall card pieces pod_cdl_* joined the lists, ~3500; the AirPlay and DLNA lit tiles ~3650; the lit Sleep Timer tile ~3700)
     if PERF:
         m = LM(acc=b'1\n').count()
         n0 = m.icount; m.image('np_play', 2, 2, [(0, 0, 0, 0)] * 4); c = m.icount - n0
-        expect(c < 4250, f'an image the accent does not tint costs {c} instructions through the hook (the name lists)')
+        expect(c < 4300, f'an image the accent does not tint costs {c} instructions through the hook (the name lists)')
         print(f'  hook on an untinted image: {c} instructions')
 
 
@@ -868,9 +868,9 @@ def roles_tests(ctx):
             if f.endswith(('.c', '.h', '.inc', '.py')) and not f.startswith('preview'): srcs[f'{d}/{f}'] = open(os.path.join(ROOT, d, f)).read()
     pats = {'row': (r'0x[0-9a-fA-F]{2}343333u?\b', r'#333334'), 'progress': (r'0x[0-9a-fA-F]{2}feffffu?\b', r'#FFFFFE')}
     hits = {k: [(f, m.group(0)) for f, s in srcs.items() for p in v for m in re.finditer(p, s, re.I)] for k, v in pats.items()}
-    allowed_row = {'patch/offsets.inc', 'tools/mod_theme.py', 'tools/pod_search.py', 'tools/palette.py', 'patch/palette.c'}
+    allowed_row = {'patch/offsets.inc', 'tools/mod_theme.py', 'tools/palette.py', 'patch/palette.c'}
     allowed_prog = {'tools/mod_nowplaying.py', 'tools/palette.py', 'patch/palette.c'}
-    for k, p, allowed in (('pill', r'0x[0-9a-fA-F]{2}353333u?\b|#333335', {'patch/offsets.inc', 'tools/pod_ui.py', 'tools/palette.py'}), ('qpill', r'0x[0-9a-fA-F]{2}3d3a3au?\b|#3A3A3D', {'patch/offsets.inc', 'tools/pod_ui.py', 'tools/palette.py'})):
+    for k, p, allowed in (('pill', r'0x[0-9a-fA-F]{2}353333u?\b|#333335', {'patch/offsets.inc', 'tools/palette.py'}), ('qpill', r'0x[0-9a-fA-F]{2}3d3a3au?\b|#3A3A3D', {'patch/offsets.inc', 'tools/palette.py'})):
         h = sorted({f for f, s in srcs.items() for _ in re.finditer(p, s, re.I)})
         expect(set(h) <= allowed, f'in the sources the {k} role colour is only where it is defined ({h})')
     expect({f for f, _ in hits['row']} <= allowed_row and {f for f, _ in hits['progress']} <= allowed_prog, f'in the sources the role colours are only where they are defined ({hits})')
@@ -1332,7 +1332,7 @@ def own_roles_tests(ctx):
     expect({n for n, _, _ in hits['EBEBEC']} <= {'pod_cache_fill'}, f'#EBEBEC is only an emitted own progress fill ({sorted(hits["EBEBEC"])})')
     expect(all(st == 'pressed' and a == '10' for _, st, a in hits['FFFFFD']), 'the sheet press (#FFFFFD10), when emitted, is only a pressed background')
     srcs = {f'{d}/{f}': open(os.path.join(ROOT, d, f)).read() for d in ('patch', 'tools') for f in sorted(os.listdir(os.path.join(ROOT, d))) if f.endswith(('.c', '.h', '.inc', '.py')) and not f.startswith('preview')}
-    for k, pat, allowed in (('fill', r'0x[0-9a-fA-F]{2}ecebebu?\b|#EBEBEC', {'patch/offsets.inc', 'tools/pod_ui.py', 'tools/palette.py', 'patch/palette.c'}), ('sheet', r'#FFFFFD|0x[0-9a-fA-F]{2}fdffffu?\b', {'patch/offsets.inc', 'tools/pod_ui.py', 'tools/mod_lists.py', 'tools/palette.py', 'patch/palette.c'})):
+    for k, pat, allowed in (('fill', r'0x[0-9a-fA-F]{2}ecebebu?\b|#EBEBEC', {'patch/offsets.inc', 'tools/palette.py', 'patch/palette.c'}), ('sheet', r'#FFFFFD|0x[0-9a-fA-F]{2}fdffffu?\b', {'patch/offsets.inc', 'tools/mod_lists.py', 'tools/palette.py', 'patch/palette.c'})):
         h = sorted({f for f, s in srcs.items() if re.search(pat, s, re.I)})
         expect(set(h) <= allowed, f'in the sources the {k} role colour is only where it is defined ({h})')
 

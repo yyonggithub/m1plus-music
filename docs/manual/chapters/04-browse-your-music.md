@@ -20,7 +20,7 @@ Open **Albums** from Home to view your collection as a dense artwork grid or a d
 <!-- shots: albums-grid, albums-wall, albums-list | From left: Albums in the 2-column grid, the 4-column wall of covers, and the list view. -->
 
 1. Tap an album to open its track list.
-2. Tap a song to start there, tap **Play** to play from track 1, or tap the **Shuffle** button beside it.
+2. Tap a song to start there in the current [play mode](03-playback-and-queue.md#playback-transitions-continue-playing-and-sleep-timer), tap **Play** to play in order from track 1, or tap the **Shuffle** button beside it.
 3. Below the last track, a footer shows the number of tracks and the total length, such as `13 tracks, 49 minutes`. The length is measured in the background, so the footer appears once every track's duration is known.
 
 Tap **…** on the Albums page to customize the view (choices are remembered):
@@ -60,10 +60,21 @@ If one of the two services is down, you see the other's results. Your chosen pho
 ## Songs, Recently Added and Composers
 
 - **Songs:** Lists every track on your card with an **A–Z** jump rail on the right. Favourite songs show a subtle grey star right after their title (also on album pages, Up Next, Folders and Search). Tap **…** to change the sort order or enter multi-select mode.
-- **Recently Added:** Lists your newest tracks so freshly copied music is easy to find; tap **…** to switch to the **Recently Added** album grid.
+- **Recently Added:** Lists your newest tracks so freshly copied music is easy to find; tap **…** and choose **Albums** to see the newest albums instead.
 - **Composers:** Available under **Extras** for classical and soundtrack libraries.
 
 <!-- shots: songs, recent-songs, recent-albums | From left: Songs with A–Z rail, Recently Added songs, and Recently Added albums. -->
+
+### Albums or songs in a genre
+
+A genre, **Hi-Res** and **Recently Added** can show whole albums or single songs. Tap **…** and choose **Albums** or **Songs**; the rows below change with the view:
+
+- **Albums:** Choose **Grid** (tap it again for 3 or 4 columns) or **List**, and order by **Title**, **Artist**, **Recently Added** or **Year**. Tap an album to open it.
+- **Songs:** Order by **Title**, **Artist** or **Album**, or choose **Select**. By album, each album stays together in track order. By artist, each artist's songs are grouped by album, so an album by several artists is split up. Songs play in the order shown.
+
+<!-- shots: genre-albums:Genre albums, genre-albums-card:Albums … menu, genre-songs-card:Songs … menu | From left: a genre as albums, the … menu in the Albums view, and in the Songs view. -->
+
+Tap the ticked order again to reverse it. Genres, Hi-Res and Recently Added each remember their own view. Recently Added always shows the newest first.
 
 > **Tip:** Toggle **Index Rail** and **Section Headers** under **Settings → Library** (both are on by default).
 
@@ -73,9 +84,10 @@ Open **Extras → Folders** to browse the microSD card's directory structure dir
 
 <!-- shots: folders-browser:Folders Browser | Browse the microSD card's directory tree with Folder Album Covers. -->
 
-- Tap a song to play the folder in order from that track (even when Shuffle is on; playlist files keep Shuffle).
-- Touch and hold a song for the usual song menu, or a folder to **Play**, **Shuffle**, **Add to Playlist**, **Play Next**, **Play After** or **Pin Folder**. **Play** and **Shuffle** open the folder and use its direct songs; **Add to Playlist**, **Play Next** and **Play After** include songs in subfolders too, in the current display order, skipping hidden files and folders. The same applies when you select folders in **Select** mode and add them to a playlist.
+- Tap a song to play the folder from that track in the current [play mode](03-playback-and-queue.md#playback-transitions-continue-playing-and-sleep-timer). Tapping a podcast episode or audiobook chapter starts there in folder order, turns off Shuffle and Repeat Track, and keeps Repeat All if it is on.
+- Touch and hold a song for the usual song menu, or a folder to **Play**, **Shuffle**, **Add to Playlist**, **Play Next**, **Play After** or **Pin Folder**. **Play** and **Shuffle** open the folder and use its direct songs; **Add to Playlist**, **Play Next** and **Play After** apply to songs in subfolders too, in the current display order, skipping hidden files and folders. The same applies when you select folders in **Select** mode and add them to a playlist.
 - **Folder Album Cover:** Enabled by default under **Settings → Library → Folder Album Cover**, showing cached album art on folders (using the first library song inside, including subfolders) and audio files (their album's cover). Rows without a cached cover keep their icon.
+- To see every file on the card, not only music, use [Storage and files](11-settings-and-reference.md#storage-and-files).
 
 ## Search and the on-screen keyboard
 
@@ -104,7 +116,7 @@ Songs tagged with multiple artists or genres can appear under every individual n
 
 Enable **Settings → Library → Split Artists** and choose which separators to split on (defaults: `;`, `/`, `&` and `feat.`; word separators require spaces around them).
 
-- Search, **Look up Artist** (the first name) and playback from an artist page use the split names too.
+- Search, **Go to Artist** (the first name) and playback from an artist page use the split names too.
 - Built-in exceptions protect names such as `AC/DC` and `Simon & Garfunkel`.
 - Add your own protected names (one per line; `#` comments and blank lines ignored) in `artist-exceptions.txt` at the card root.
 - After changing the switch, reopen the Artists page and run **Rebuild Artist Photos**. A name that only appears after another needs an online photo; a combined name without its own photo can use the first artist's. Album Artist view, Genres, Composers, Subsonic, Pod and Continue Playing order are not split.
@@ -121,13 +133,13 @@ Enable **Settings → Library → Split Genres** to list multi-genre tags such a
 
 ## Sort tags
 
-Artists and albums written in Chinese characters are filed by their Chinese reading, so 米津玄師 is under M. If your files carry sort tags, turn on **Settings → Library → Use Sort Tags** (off by default) to order them by those tags instead.
+Artists, albums and song titles written in Chinese characters are filed by their Chinese reading, so 米津玄師 is under M. If your files carry sort tags, turn on **Settings → Library → Use Sort Tags** (off by default) to order them by those tags instead.
 
 1. Run **Extras → Update Library → Update Now** once, so the player reads the tags.
 2. Turn on **Use Sort Tags** and reopen the page: an artist tagged `Yonezu Kenshi` or `よねづけんし` moves to Y.
 
-- The tags are `ARTISTSORT`, `ALBUMARTISTSORT` and `ALBUMSORT` (`TSOP`, `TSO2` and `TSOA` in MP3 files). They set the order and section letters in Artists, Album Artists, Albums and Cover Flow; the names you see stay the same.
-- Names without a sort tag keep their place, and `Bowie, David` files under B. Songs, Genres, Composers and Subsonic libraries do not use sort tags.
+- The tags are `ARTISTSORT`, `ALBUMARTISTSORT`, `ALBUMSORT` and `TITLESORT` (`TSOP`, `TSO2`, `TSOA` and `TSOT` in MP3 files). They set the order and section letters in Artists, Album Artists, Albums, Cover Flow and Songs, as well as songs inside a genre, Hi-Res and local playlists; the names you see stay the same.
+- Turning **Use Sort Tags** on also switches Songs' Title order to the same name order as Artists and Albums (ignoring a leading "The", filing Japanese kana under their romaji letters and sorting numbers by value), so untagged songs follow that order too. Names without a sort tag in Artists and Albums keep their place, and `Bowie, David` files under B. The Genres and Composers lists, Search and server libraries do not use sort tags.
 - After editing tags, run **Update Library** and reopen the page.
 
 ## Multi-select mode

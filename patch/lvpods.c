@@ -25,6 +25,7 @@
 #include "pcregion.h"
 #include "pcdetail.h"
 #include "lvlists.h"
+#include "lvconfirm.h"
 
 int lvu_text_w(const char *text, unsigned px); /* patch/lvgl/lvcore.c: only while LVGL is up */
 
@@ -411,16 +412,16 @@ static void lpc_find_item(int i, lvl_item *out) {
     if (pg_ep_state(lpc.root, lpc_show()->dir, e) == PC_DONE) out->flags |= LVL_ROW_DIM;
 }
 
-static void lpc_show_heading(int s, char out[32]) {
+static void lpc_show_heading(int s, char out[LVL_HDR_MAX]) {
     out[0] = 0;
-    if (!s && lpc.level == LPL_SHOW && lpc.nshown) snprintf(out, 32, "%s", TR("Episodes"));
+    if (!s && lpc.level == LPL_SHOW && lpc.nshown) snprintf(out, LVL_HDR_MAX, "%s", TR("Episodes"));
 }
 
-static void lpc_heading(int s, char out[32]) {
+static void lpc_heading(int s, char out[LVL_HDR_MAX]) {
     int k = s + (LPC_NSEC - lpc.m.nsec);
     out[0] = 0;
-    if (k == LPC_SHELF) snprintf(out, 32, "%s", TR("Continue Listening"));
-    if (k == LPC_SHOWS && lpc.nshows) snprintf(out, 32, "%s", TR("Shows"));
+    if (k == LPC_SHELF) snprintf(out, LVL_HDR_MAX, "%s", TR("Continue Listening"));
+    if (k == LPC_SHOWS && lpc.nshows) snprintf(out, LVL_HDR_MAX, "%s", TR("Shows"));
 }
 
 static void lpc_pill_look(int kind) {
@@ -455,9 +456,9 @@ static void lpc_navbar(int more, int globe, int search) {
 }
 
 /* The heading of Downloaded's first section; the second has none, only its room. */
-static void lpc_dl_heading(int s, char out[32]) {
+static void lpc_dl_heading(int s, char out[LVL_HDR_MAX]) {
     out[0] = 0;
-    if (!s) snprintf(out, 32, "%s", TR("In Progress"));
+    if (!s) snprintf(out, LVL_HDR_MAX, "%s", TR("In Progress"));
 }
 
 static void lpc_tint(void) {
@@ -1798,7 +1799,9 @@ static void lpc_sel_bar(void) {
     }
     if (lpc.level == LPL_DLS) {
         for (i = lpc.dl ? lpc.dl->nip : 0; lpc.dl && i < lpc.dl->nip + lpc.dl->nd; ++i) files |= m1_sel_is(&lpc.ms, i);
-        if (!pod_confirm(files ? TR("Delete the selected episodes?") : TR("Remove the selected downloads?"))) return;
+        if (!(files ? lvconfirm_ask(TR("Delete the selected episodes?"), TR("Delete"))
+                    : lvconfirm_ask(TR("Remove the selected downloads?"), TR("Remove"))))
+            return;
         if (!lpc.selecting || !lpc.ms.nsel || lpc.level != LPL_DLS) return;
         for (i = 0; lpc.dl && i < lpc.dl->nip + lpc.dl->nd; ++i) {
             const lpc_dl_t *d = lpc_dl(i);
@@ -1815,7 +1818,7 @@ static void lpc_sel_bar(void) {
             if (dld && d->hash) pc_mark(d->hash, 0);
         }
     } else if (lpc.level == LPL_SHOW || lpc.level == LPL_ALLEPS) {
-        if (!pod_confirm(TR("Delete the selected episodes?"))) return;
+        if (!lvconfirm_ask(TR("Delete the selected episodes?"), TR("Delete"))) return;
         if (!lpc.selecting || !lpc.ms.nsel || (lpc.level != LPL_SHOW && lpc.level != LPL_ALLEPS)) return;
         for (i = 0; i < lpc.nshown; ++i) {
             const pc_ep_t *e = lpc_ep(i);
@@ -1980,7 +1983,7 @@ static int lpc_fill_sheet(const int *rows, int n, int off, const pc_show_t *s, c
     static const char *const glyph[SR_PIN + 1] = {
         [SR_SPEED] = "pc_ic_speed",      [SR_REFRESH] = "pc_ic_refresh", [SR_SELECT] = "pc_ic_select",
         [SR_MARKALL] = "pc_ic_check",    [SR_UNSUB] = "pc_ic_unsub",     [SR_DL] = "pc_ic_down",
-        [SR_RM] = "pc_ic_trash",         [SR_MARK] = "pc_ic_check",      [SR_UNMARK] = "pc_ic_undo",
+        [SR_RM] = "pod_ic_trash_red",    [SR_MARK] = "pc_ic_check",      [SR_UNMARK] = "pc_ic_undo",
         [SR_IMPORT] = "pc_ic_import",    [SR_SAVE] = "pod_ic_save",      [SR_ORDER] = "pod_ic_order",
         [SR_FILTER] = "pod_ic_filter",   [SR_PLAY] = "pod_ic_play",      [SR_GOSHOW] = "pod_ic_podcasts",
         [SR_PLAYLATEST] = "pod_ic_play", [SR_PIN] = "rm_ic_pin",         [SR_DELPLAYED] = "pod_ic_trash_red",
@@ -1993,7 +1996,7 @@ static int lpc_fill_sheet(const int *rows, int n, int off, const pc_show_t *s, c
         char *value = lpc.value[off + i];
         memset(c, 0, sizeof *c);
         value[0] = 0;
-        c->id = (short)id, c->icon = glyph[id], c->red = id == SR_UNSUB || id == SR_DELPLAYED;
+        c->id = (short)id, c->icon = glyph[id], c->red = id == SR_UNSUB || id == SR_DELPLAYED || id == SR_RM;
         c->label = word[id] ? TR(word[id]) : "";
         if (id == SR_SELECT && lpc.level == LPL_DLS) c->label = TR("Select");
         if (id == SR_SELECT && lpc.level == LPL_SUBS) c->label = TR("Select Shows");
@@ -2020,7 +2023,7 @@ static int lpc_fill_sheet(const int *rows, int n, int off, const pc_show_t *s, c
                     snprintf(value, 48, "%s", TR("Never refreshed"));
             }
         }
-        if (id == SR_UNSUB) c->hair = 1;
+        if (id == SR_UNSUB || id == SR_RM) c->hair = i > 0;
         if (id == SR_DL) pg_dl_label(e, value, 48), c->label = value, value = (char *)"";
         if (id == SR_SAVE) c->label = TR(saved ? "Unsave Episode" : "Save Episode");
         if (id == SR_PIN) {
@@ -2091,7 +2094,7 @@ static void lpc_home_card(void) {
     lpc_fill_sheet(rows, n, 0, (const pc_show_t *)0, (const pc_ep_t *)0, 0);
     for (i = 0; i < n; ++i)
         lpc.choice[i].icon = rows[i] == SR_IMPORT ? "pod_ic_vsimport"
-                             : pn_busy()          ? "pod_ic_cancel"
+                             : pn_busy()          ? "pod_ic_vscancel"
                                                   : "pod_ic_vsrefresh";
     for (i = 0; i < 3 && lpc.nshows > 1; ++i) {
         lvl_choice *c = &lpc.choice[n];
@@ -2217,6 +2220,12 @@ static void lpc_delete_played(void) {
     pg_deleted_toast(n, kept, freed, lpc_toast_fits);
 }
 
+/* pg_remove_ep keeps the playing episode and says so: nothing to ask then. */
+static int lpc_ep_plays(const char *dir, const pc_ep_t *e) {
+    char path[PC_FILE * 3 + 24];
+    return e->state == PC_LOCAL && pg_join_in(lpc.root, path, sizeof path, dir, e->file) && pg_playing(path);
+}
+
 /* A row of an episode's sheet: the episode is found again by its key. */
 static void lpc_ep_act(int id, int si) {
     const pc_show_t *s = &lpc.shows[si];
@@ -2253,8 +2262,16 @@ static void lpc_ep_act(int id, int si) {
     } else if (id == SR_DL)
         pg_dl_toggle(lpc.root, s->dir, e->file);
     else if (id == SR_RM) {
-        if (lpc.level == LPL_DLS) lvl_removing(lpc.held_row);
-        pg_remove_ep(lpc.root, s->dir, e);
+        char dir[PC_FILE];
+        const lpc_dl_t *d;
+        memcpy(dir, s->dir, sizeof dir); /* the shows and the rows are read again while the question is up */
+        if (!lpc_ep_plays(dir, e) && !lvconfirm_ask(TR("Remove this download?"), TR("Remove"))) {
+            free(all);
+            return;
+        }
+        if (pg_remove_ep(lpc.root, dir, e) && lpc.level == LPL_DLS && (d = lpc_dl(lpc.held_row)) != 0 &&
+            d->hash == e->hash)
+            lvl_removing(lpc.held_row);
     } else if (id == SR_SAVE) {
         if (lpc.level == LPL_SAVED) lvl_removing(lpc.held_row);
         pg_save_toggle(lpc.root, s, e);

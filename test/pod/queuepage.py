@@ -355,7 +355,7 @@ def collab_tests(ctx):
            f'past the cap ({cap}): inside resolves, beyond keeps own key')
     free_art(m, a)
 
-    # folder playback untagged records: fold=1 resolves via fo_album_of(path), fold=0 does not
+    # folder playback untagged records: fold=1 resolves via fo_album_of(path), fold=0 skips tagged-title tracks
     paths = [f'{FOLDER}/{i + 1:02d}.flac' for i in range(3)]
     m = queue_machine(n=3, pos=0, paths=paths, tracks=[('', ''), ('', ''), ('', '')], library=[('Lib Artist', 'Lib Album', True)])
     m.class_lists[0xf001] = [m.record(album='Lib Album', artist='Lib Artist', path=paths[0], name='01.flac')]
@@ -365,6 +365,13 @@ def collab_tests(ctx):
     k_miss = m.call(PSYMS['qp_key'], a0=a, a1=m.songs[1], a2=1, count=900000000)
     expect(k_nofold == album_key('', '') and k_fold == album_key('Lib Artist', 'Lib Album') and k_miss == album_key('', ''),
            f'fold=1 looks up untagged folder track by path in DB; fold=0 or missing path keeps own key ({k_nofold:#x}, {k_fold:#x}, {k_miss:#x})')
+    # bare toolsLoadDirectory records (Browse Files / folder Play Next): empty title/artist/album resolve even when fold=0
+    bare_hit = m.record(album='', artist='', title='', path=paths[0], name='01.flac', rid=0)
+    bare_miss = m.record(album='', artist='', title='', path=paths[1], name='02.flac', rid=0)
+    k_bare_hit = m.call(PSYMS['qp_key'], a0=a, a1=bare_hit, a2=0, count=900000000)
+    k_bare_miss = m.call(PSYMS['qp_key'], a0=a, a1=bare_miss, a2=0, count=900000000)
+    expect(k_bare_hit == album_key('Lib Artist', 'Lib Album') and k_bare_miss == album_key('', ''),
+           f'bare untagged record with fold=0 looks up by path in DB; missing path keeps own key ({k_bare_hit:#x}, {k_bare_miss:#x})')
     free_art(m, a)
 
     # qp_hkey: own ckey file -> no query; missing file with album -> cover map; empty album -> ckey
@@ -387,24 +394,25 @@ def cmap_tests(ctx):
     expect = ctx.expect
     ALB = 'WHAT HAPPENED TO THE STREETS?'
     path = lambda a, b: art_file(album_key(a, b))
-    probes = lambda m, p: fopens(m).count(p)
+    probes = lambda m, p: m.__dict__.get('xstats', []).count(p)
 
     lib = [(f'Artist {i}', f'Album {i:02d}', i % 3 != 1) for i in range(23)] + [('21 Savage', ALB, True), ('Dup', 'Same', True)]
     m = queue_machine(n=1, tracks=[('X', 'Y')], library=lib)
-    st, before = m.alloc(16), len(fopens(m))
+    st, before = m.alloc(16), len(m.__dict__.get('xstats', []))
     mp = m.call(PSYMS['cc_cmap_build'], a0=st, count=900000000)
     stat = [m.word(st + 4 * k) for k in range(3)]
-    expect(mp and stat == [len(lib), len(lib), 0] and len(fopens(m)) == before and not any(c[0] in ('fopen', 'fseek', 'ftell') for c in m.calls),
-           f'cc_cmap_build: {len(lib)} albums kept, none ambiguous, NO cover file opened ({stat})')
+    expect(mp and stat == [len(lib), len(lib), 0] and len(m.__dict__.get('xstats', [])) == before and not any(c[0] in ('fopen', 'fseek', 'ftell', '__xstat') for c in m.calls),
+           f'cc_cmap_build: {len(lib)} albums kept, none ambiguous, NO cover file probed ({stat})')
     ask = lambda album: m.call(PSYMS['cc_cmap_key'], a0=mp, a1=m.cstr(album), count=900000000)
     want = {b: (album_key(a, b) if c else 0) for a, b, c in lib}
-    mark = len(fopens(m))
+    mark, open_mark = len(m.__dict__.get('xstats', [])), len(fopens(m))
     got = {b: ask(b) for b in want}
-    expect(got == want and len(fopens(m)) - mark == len(lib), f'every album asked once: one file probe each ({len(fopens(m)) - mark} opens)')
-    mark = len(fopens(m))
+    expect(got == want and len(m.__dict__.get('xstats', [])) - mark == len(lib) and len(fopens(m)) == open_mark,
+           f'every album asked once: one stat probe each, zero fopens ({len(m.__dict__.get("xstats", [])) - mark} stats, {len(fopens(m)) - open_mark} opens)')
+    mark = len(m.__dict__.get('xstats', []))
     again = {b: ask(b.upper() if k % 2 else b) for k, b in enumerate(reversed(list(want)))}
-    expect(again == want and len(fopens(m)) == mark, 'asked again (reverse order, mixed case): cached in 2-bit states, no file opened')
-    expect(ask('No Such Album') == 0 and ask('') == 0 and len(fopens(m)) == mark, 'missing or empty album: 0, no file opened')
+    expect(again == want and len(m.__dict__.get('xstats', [])) == mark, 'asked again (reverse order, mixed case): cached in 2-bit states, no file probed')
+    expect(ask('No Such Album') == 0 and ask('') == 0 and len(m.__dict__.get('xstats', [])) == mark, 'missing or empty album: 0, no file probed')
     m.call(PSYMS['cc_cmap_free'], a0=mp)
     expect(m.call(PSYMS['cc_cmap_key'], a0=0, a1=m.cstr(ALB)) == 0, 'null map: 0')
 

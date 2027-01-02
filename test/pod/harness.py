@@ -22,7 +22,6 @@ import paths  # noqa: E402
 import pod  # noqa: E402
 import pod_i18n  # noqa: E402
 import pod_pages  # noqa: E402
-import pod_ui  # noqa: E402
 import awtk_ui  # noqa: E402
 
 WORK = DEMO = BUILD = MANIFEST = PSYMS = None   # set by init()
@@ -204,14 +203,24 @@ class Ctx:
         else: self.failed += 1; print('  FAIL:', msg)
 
 
+@functools.cache
+def _tree_font():
+    from awtk_text import Ttf
+    return Ttf(os.path.join(WORK, 'rootfs', 'release', 'assets', 'default', 'raw', 'fonts', 'default.ttf'))
+
+
+def font_width(text, px):
+    """The width of text at px in the built tree's font, as AWTK and our LVGL labels measure it."""
+    from awtk_text import awtk_width
+    return round(awtk_width(_tree_font(), text, px)) if text else 0
+
+
 O = cdefs.defines(os.path.join(ROOT, 'patch', 'offsets.inc'))   # the constants the payload is built with, so the mocks cannot drift from it
-# Cover Flow's page layout as tools/pod_ui.py builds ui/m1plus_cover.bin
-CF_FRAME_Y, CF_ALBUM_Y, CF_ALBUM_H, CF_ARTIST_Y, CF_ARTIST_H = pod_ui.cover_layout()
 
 
 def art_file(key):
-    """The thumbnail cache file of an album key: r<key>-168.jpg (the size is in the name, the letter the sampling: patch/covercache.c cc_path)."""
-    return f'/mnt/mmc/.m1plus/covers/r{key:08x}-{O["ART_SIZE"]}.jpg'
+    """The thumbnail cache file of an album key: s<key>-168.jpg (the size is in the name, the letter says how it was made: patch/covercache.c cc_path)."""
+    return f'/mnt/mmc/.m1plus/covers/s{key:08x}-{O["ART_SIZE"]}.jpg'
 REC_SIZE = 0x58
 
 
@@ -618,6 +627,9 @@ class _UcSlot:
         def tracked_hook_add(*args, **kwargs):
             hh = slot._orig_hook_add(*args, **kwargs)
             slot.extra_hooks.append(hh)
+            if slot.dirty_tb and hasattr(u, 'ctl_flush_tb'):   # blocks a machine before this one translated would run without it
+                u.ctl_flush_tb()
+                slot.dirty_tb = False
             return hh
 
         def tracked_emu_start(*args, **kwargs):
@@ -729,6 +741,7 @@ class Machine:
         self.next = SCRATCH
         self.heap = HEAP
         self.calls = []
+        self.db = {}                # __xstat: path -> [mtime, nsec, size]; never a class attribute: a worker's next sections would see it
         self.py_log = []            # the engine's calls over the machine's life (call() clears calls): im_open_decoder, im_close_decoder, py_lemma_id (char), py_splids (char)
         self.strings = {}           # the language's table for the mocked locale_info_tr: key -> text (none: English, the key itself)
         self.bound = {}             # (widget, event) -> (handler, ctx): the latest widget_on, whatever call it was in
@@ -781,6 +794,8 @@ class Machine:
         self.extern_cover = 0
         self.durations = {}           # path -> seconds TagLib reads (patch/durations.c dur_probe); 0: the file opens but has no audio properties; a path not here: taglib_file_new fails
         self.tag_objs = {}          # taglib_file_new's handles -> path
+        self.file_tags = {}         # path -> {TAGINFO_* offset: text or number} toolsGetMusicInfo reads; none: the record stays as it was
+        self.tag_props, self.tag_lists, self.tag_code = {}, set(), 0   # tag_file: path -> (property map, audio properties, handle)
         self.tag_len_fn = self.alloc(16)   # where the vtable's slot 3 (AudioProperties::length) points: trapped (always SCRATCH)
         self.load_image = 1         # widget_load_image: 0 = success
         self.images = {}            # url -> (w, h, RGBA bytes) widget_load_image decodes when it succeeds
@@ -794,6 +809,7 @@ class Machine:
         dict.update(self.watch, base_watch)
         # the Home guard's world (patch/home.c): flash/SD files, file descriptors, the window stack
         self.fs, self.fds, self.next_fd, self.fail = {}, {}, 3, set()
+        self.fail_errno = {}            # optional errno set when an injected failure in fail is hit
         self.dirs = {'/mnt/data', '/mnt/data/m1plus'}
         self.timers = []            # (callback, ms) of every timer_add
         self.timer_arg = {}         # callback -> the arg of its last timer_add
@@ -814,15 +830,30 @@ class Machine:
         self.destroyed, self.loads = 0, []   # bitmaps destroyed / images loaded, over the machine's life
         self.locked, self.load_into = 0, []  # the bitmap last locked for writing / (url, that bitmap) per image load: which bitmap a decode was for
         self.tm_buf = 0                     # the struct tm localtime answers with (patch/dailymix.c)
+        self.total_mb = 0           # the size of the file systems statfs answers with (free_mb: what is left)
         self.mtimes = None          # path -> mtime seconds answered to statx (set by a test; None: statx is not answered here)
         self.sys = []               # syscalls the payload made itself (the cover worker's setpriority 4097, patch/covercache.c): (number, a0, a1, a2); answered 0
         if self.COUNT: self.count()
+
+    def tag_file(self, path, tags=(), props=(), audio=None):
+        """A file toolsGetMusicInfo reads to its end (st_tag_close): tags as in file_tags, props {key: [values]}, audio (seconds, kbps, Hz, channels, bits) or None."""
+        if not self.tag_code:
+            lib = self.alloc(0x10200); self.tag_code = self.tag_close = lib + 0x10000   # (the heap: a mapping of its own would keep this engine out of the pool)
+            self.u.mem_write(lib, open(os.path.join(WORK, 'rootfs', pod.LIBTAGC), 'rb').read()[:0x10000])
+            for stem, fn in (('KEYS', 'tag_keys'), ('GET', 'tag_get'), ('FREE', 'tag_free')): self.handlers[lib + pod.TAGC[stem][1]] = fn
+            for i in range(5): self.handlers[self.tag_code + 0x100 + 16 * i] = f'tag_audio{i}'; self.setword(self.tag_code + 0x100 + 16 * i, 0x03e00008)   # (jr ra: a long run of empty words crashes the engine)
+            slot = cdefs.defines(os.path.join(BUILD, 'stock.h'), ['GOT_TAGLIB_FILE_NEW'])['GOT_TAGLIB_FILE_NEW']; self.setword(slot, lib + pod.TAGC['NEW'][1])
+            close = PSYMS['st_tag_close']
+            for i, w in enumerate((0x27bdfeb0, 0xafbf014c, 0x3c190000 | close >> 16, 0x37390000 | close & 0xffff, 0x0320f809, 0, 0x8fbf014c, 0x03e00008, 0x27bd0150)): self.setword(self.tag_code + 4 * i, w)
+        h = self.alloc(8); self.file_tags[path], self.tag_props[path], self.tag_objs[h] = dict(tags), (dict(props), audio, h), path
 
     def _sys(self, u, intno, _):
         if u.reg_read(UC_MIPS_REG_V0) == 4366 and self.mtimes is not None:   # statx(AT_FDCWD, path, 0, STATX_MTIME, buf): the mtime of a path in self.mtimes (patch/cardrun.c)
             path, buf = self.read_cstr(u.reg_read(UC_MIPS_REG_A1)), self.word(u.reg_read(UC_MIPS_REG_SP) + 16)
             if path not in self.mtimes: u.reg_write(UC_MIPS_REG_A3, 1); u.reg_write(UC_MIPS_REG_V0, 2); return
-            u.mem_write(buf, bytes(256)); u.mem_write(buf, struct.pack('<I', 0x40)); u.mem_write(buf + 112, struct.pack('<Q', self.mtimes[path]))
+            at = self.mtimes[path]; mtime, size, is_dir = at if isinstance(at, tuple) else (at, 0, 0)   # (the mtime alone, or with the size and whether it is a directory; 32 KB clusters)
+            u.mem_write(buf, bytes(256)); u.mem_write(buf, struct.pack('<I', 0x643)); u.mem_write(buf + 112, struct.pack('<Q', mtime))
+            u.mem_write(buf + 28, struct.pack('<H', 0x4000 if is_dir else 0x8000)); u.mem_write(buf + 40, struct.pack('<QQ', size, -(-size // 32768) * 64))
             u.reg_write(UC_MIPS_REG_A3, 0); u.reg_write(UC_MIPS_REG_V0, 0); return
         if u.reg_read(UC_MIPS_REG_V0) != 4097: return   # (only setpriority: a test with its own syscall, test/pod/filetime.py, answers the rest)
         self.sys.append((4097,) + tuple(u.reg_read(r) for r in (UC_MIPS_REG_A0, UC_MIPS_REG_A1, UC_MIPS_REG_A2)))
@@ -1118,12 +1149,23 @@ class Machine:
             self.calls.append(('atoi', s))
         elif name == 'access':
             p = self.fsname(self.read_cstr(a0)); ret = 0 if p in self.present or p in self.fs else -1
+            if ret: self.set_errno(2)
             self.calls.append(('access', p))
-        elif name == '__xstat':   # a file's state, for the callers that keep a signature (the Home cache check: patch/homecover.c hc_dbsig): path -> [mtime, nsec, size] in self.db; anything else is missing
+        elif name == '__xstat':   # a file's state: self.db takes precedence, then self.stat_fs, then self.files / self.fs / self.blobs
             p = self.read_cstr(a1); self.calls.append(('__xstat', p)); ret = 0xffffffff
+            self.__dict__.setdefault('xstats', []).append(p)
             st = self.db.get(p)
-            if st is None and p in self.stat_fs and p in self.fs and (self.card_mounted or not p.startswith('/mnt/mmc/')):   # a file whose state follows its text in fs: the text's CRC as the mtime, its length as the size
-                st = [zlib.crc32(bytes(self.fs[p])), 0, len(self.fs[p])]
+            if st is None and p in self.stat_fs:
+                if p in self.fs and (self.card_mounted or not p.startswith('/mnt/mmc/')):   # a file whose state follows its text in fs: the text's CRC as the mtime, its length as the size
+                    st = [zlib.crc32(bytes(self.fs[p])), 0, len(self.fs[p])]
+            elif st is None and (self.card_mounted or not p.startswith('/mnt/mmc/')):
+                blobs = getattr(self, 'blobs', None)
+                if p in self.files:
+                    st = [0, 0, self.files[p]]
+                elif p in self.fs:
+                    st = [0, 0, len(self.fs[p])]
+                elif blobs and p in blobs:
+                    st = [0, 0, len(blobs[p])]
             if st is not None:
                 self.u.mem_write(a2, bytes(144)); mt, ns, sz = st
                 self.setword(a2 + 0x40, mt); self.setword(a2 + 0x44, ns); self.setword(a2 + 0x30, sz); ret = 0
@@ -1456,6 +1498,7 @@ class Machine:
                 return
             if a0 == O['CLASS_PLAYLIST_SONGS']:   # getMusicByPlayList(classinfo[1]), assigned to *pdeq_showlist
                 items = self.playlist_songs.get(self.word(pod.DATA['CLASSINFO'][0] + 4), [])
+                if self.__dict__.get('fresh_rows'): items = [self.u.mem_write(c, bytes(self.u.mem_read(r, REC_SIZE))) or c for r in items for c in (self.alloc(REC_SIZE),)]
                 self.setword(pod.DATA['PDEQ_SHOWLIST'][0], self.new_deque(items))
                 u.reg_write(UC_MIPS_REG_V0, len(items)); u.reg_write(UC_MIPS_REG_PC, u.reg_read(UC_MIPS_REG_RA))
                 return
@@ -1463,6 +1506,7 @@ class Machine:
                 ci = pod.DATA['CLASSINFO'][0]
                 key = (self.read_cstr(ci + O['CLASSINFO_GENRE']), self.u.mem_read(ci + O['CLASSINFO_GENRE_UNKNOWN'], 1)[0])
                 items = self.genre_songs.get(key, []) if self.word(ci) == O['CLASS_GENRE_SONGS'] else []
+                if self.__dict__.get('fresh_rows'): items = [self.u.mem_write(c, bytes(self.u.mem_read(r, REC_SIZE))) or c for r in items for c in (self.alloc(REC_SIZE),)]
                 ex = self.word(PSYMS['pc_genre_exact']); self.calls.append(('genre_exact', self.read_cstr(ex) if ex else None))
                 self.setword(pod.DATA['PDEQ_SHOWLIST'][0], self.new_deque(items))
                 u.reg_write(UC_MIPS_REG_V0, len(items)); u.reg_write(UC_MIPS_REG_PC, u.reg_read(UC_MIPS_REG_RA))
@@ -1531,6 +1575,8 @@ class Machine:
             g_ = re.fullmatch(r"select \* from songtable where (?:style like '((?:[^']|'')*)'|(ifnull\(style,''\)='')) group by (songer|album) COLLATE NOCASE", sql)   # a Pod genre row's artists or albums (patch/ipod.c ip_genre_count): the genre's songs (self.genre_songs), one row per group, ASCII case folded   # the library's rows with those file names (Clean Up Playlist's repair, patch/songops.c so_relink_chunk)
             u_ = sql == pod.UNTAGGED_SQL and a2 == 0x4e9698   # patch/covercache.c cc_drop_unknown_album: the library's (class_lists[0xf001], else the shown list) first track without an album tag
             pk_ = sql == "select cd_num,min(id),max(id) from playlist where id<>cd_num group by cd_num" and a2 not in (0x4e9698, 0x4e9a08) and a3 == 0   # the Playlists page's date-order keys (payload pl_keys): our own row callback, one row per playlist that has songs: (cd_num, lowest, highest song row id) from self.pl_rowids
+            pd_ = re.fullmatch(r"select p\.id,s\.cd_num from main\.songtable s cross join playlist p on s\.fileurl=p\.fileurl and s\.time=p\.time and s\.time_end=p\.time_end where p\.cd_num=(\d+) and p\.id<>p\.cd_num and s\.cd_num>0", sql) if a2 not in (0x4e9698, 0x4e9a08) and a3 == 0 else None   # local playlist sort's real disc numbers from songtable (payload songs.c sg_disc_row)
+            fb_ = re.fullmatch(r"select fileurl,album from songtable where fileurl>='((?:[^']|'')*)/' and fileurl<'((?:[^']|'')*)0' order by fileurl", sql) if a2 not in (0x4e9698, 0x4e9a08) and a3 == 0 else None   # Folders batch cover query (patch/folders.c fol_dir_covers): one prefix scan per directory level
             fav_ = sql == 'select * from myfav' and a2 not in (0x4e9698, 0x4e9a08) and a3 == 0   # the favourites set (payload favset.c fs_load): stock's getAllFav text with our own row callback, 18 columns a row from self.fav_rows (music only, as the Library filter: the Podcasts and Audiobooks rows are not sent)
             if fav_:
                 ret = -1 if self.__dict__.get('fav_fail') else 0
@@ -1545,6 +1591,27 @@ class Machine:
                     for r2, v2 in ((UC_MIPS_REG_SP, sp - 0x400), (UC_MIPS_REG_RA, RET), (UC_MIPS_REG_T9, a2), (UC_MIPS_REG_A0, 0), (UC_MIPS_REG_A1, len(cols)), (UC_MIPS_REG_A2, arr), (UC_MIPS_REG_A3, 0)): self.u.reg_write(r2, v2)
                     self.u.emu_start(a2, RET)
                     for r2, v2 in saved.items(): self.u.reg_write(r2, v2)
+            elif pd_:
+                ret = -1 if self.__dict__.get('pl_discs_fail') else 0
+                pid_ = int(pd_.group(1))
+                key_of = lambda r_: (self.read_cstr(self.word(r_ + O['REC_PATH'])), self.s32(r_ + O['REC_CUE_START']), self.s32(r_ + O['REC_CUE_END']))
+                discs = {}
+                for lr in self.class_lists.get(0xf001, self.showlist):
+                    dc = self.s32(lr + O['REC_DISC'])
+                    if dc > 0: discs[key_of(lr)] = dc
+                for pr in self.playlist_songs.get(pid_, []):
+                    if ret: break
+                    rid_ = self.s32(pr + O['REC_ID'])
+                    if rid_ == pid_: continue
+                    dc = discs.get(key_of(pr), 0)
+                    if dc <= 0: continue
+                    cols = [self.cstr(str(rid_)), self.cstr(str(dc))]
+                    arr = self.alloc(8)
+                    for k, c_ in enumerate(cols): self.setword(arr + 4 * k, c_)
+                    saved = {r_: self.u.reg_read(r_) for r_ in (UC_MIPS_REG_SP, UC_MIPS_REG_RA, UC_MIPS_REG_T9, UC_MIPS_REG_GP, UC_MIPS_REG_A0, UC_MIPS_REG_A1, UC_MIPS_REG_A2, UC_MIPS_REG_A3)}
+                    for r_, v_ in ((UC_MIPS_REG_SP, sp - 0x400), (UC_MIPS_REG_RA, RET), (UC_MIPS_REG_T9, a2), (UC_MIPS_REG_A0, 0), (UC_MIPS_REG_A1, 2), (UC_MIPS_REG_A2, arr), (UC_MIPS_REG_A3, 0)): self.u.reg_write(r_, v_)
+                    self.u.emu_start(a2, RET)
+                    for r_, v_ in saved.items(): self.u.reg_write(r_, v_)
             elif pk_:
                 ret = -1 if self.__dict__.get('pl_keys_fail') else 0
                 self.__dict__.setdefault('pl_key_cbs', []).append(a2)
@@ -1557,6 +1624,23 @@ class Machine:
                     for r_, v_ in ((UC_MIPS_REG_SP, sp - 0x400), (UC_MIPS_REG_RA, RET), (UC_MIPS_REG_T9, a2), (UC_MIPS_REG_A0, 0), (UC_MIPS_REG_A1, 3), (UC_MIPS_REG_A2, arr), (UC_MIPS_REG_A3, 0)): self.u.reg_write(r_, v_)
                     self.u.emu_start(a2, RET)
                     for r_, v_ in saved.items(): self.u.reg_write(r_, v_)
+            elif fb_:
+                if fb_.group(1) != fb_.group(2):
+                    ret = -1
+                else:
+                    base = fb_.group(1).replace("''", "'")
+                    lib = self.class_lists.get(0xf001, self.showlist)
+                    path_of = lambda r: self.read_cstr(self.word(r + O['REC_PATH']))
+                    rows = sorted((r for r in lib if (base + '/').encode() <= path_of(r).encode() < (base + '0').encode()), key=lambda r: path_of(r).encode())
+                    ret = 0
+                    for r_ in rows:
+                        cols = [self.word(r_ + O['REC_PATH']), self.word(r_ + O['REC_ALBUM'])]
+                        arr = self.alloc(8)
+                        for k, c_ in enumerate(cols): self.setword(arr + 4 * k, c_)
+                        saved = {r2: self.u.reg_read(r2) for r2 in (UC_MIPS_REG_SP, UC_MIPS_REG_RA, UC_MIPS_REG_T9, UC_MIPS_REG_GP, UC_MIPS_REG_A0, UC_MIPS_REG_A1, UC_MIPS_REG_A2, UC_MIPS_REG_A3)}
+                        for r2, v2 in ((UC_MIPS_REG_SP, sp - 0x400), (UC_MIPS_REG_RA, RET), (UC_MIPS_REG_T9, a2), (UC_MIPS_REG_A0, 0), (UC_MIPS_REG_A1, 2), (UC_MIPS_REG_A2, arr), (UC_MIPS_REG_A3, 0)): self.u.reg_write(r2, v2)
+                        self.u.emu_start(a2, RET)
+                        for r2, v2 in saved.items(): self.u.reg_write(r2, v2)
             elif (album_sql or a_ or ag_) and self.__dict__.get('album_query_fails') or u_ and self.__dict__.get('untagged_fails'):
                 ret = -1
             elif not m_ and not a_ and not ag_ and not album_sql and not f_ and not d_ and not n_ and not u_ and not g_:
@@ -1781,6 +1865,8 @@ class Machine:
         elif name == 'stock_reboot':
             self.calls.append(('stock_reboot',))
             ret = 1
+        elif name == 'mclNextSong':
+            self.calls.append(('mclNextSong', a0)); ret = 1
         elif name == 'mclSetStartSeekTime':
             self.calls.append(('mclSetStartSeekTime', a0))
             self.start_seek = a0
@@ -1808,6 +1894,23 @@ class Machine:
         elif name == 'write_int_config':
             self.calls.append(('write_int_config', a0, self.read_cstr(a1), self.read_cstr(a2)))
             ret = getattr(self, 'config_ret', 0)   # toolsWriteConfig's: 0 done, -1 config.ini could not be opened (a test sets m.config_ret)
+        elif name == 'toolsReadConfig':
+            path, sec, key = self.read_cstr(a0), self.read_cstr(a1), self.read_cstr(a2)
+            val = getattr(self, 'config_vals', {}).get((path, sec, key))
+            if val is not None and a3:
+                cap = self.word(u.reg_read(UC_MIPS_REG_SP) + 16)
+                b = val.encode() + b'\0'
+                self.u.mem_write(a3, b[:max(1, cap)])
+                ret = 0
+            else:
+                ret = -1
+            self.calls.append(('toolsReadConfig', path, sec, key))
+        elif name == 'toolsWriteConfig':
+            path, sec, key, val = self.read_cstr(a0), self.read_cstr(a1), self.read_cstr(a2), self.read_cstr(a3)
+            self.config_vals = getattr(self, 'config_vals', {})
+            self.config_vals[(path, sec, key)] = val
+            self.calls.append(('toolsWriteConfig', path, sec, key, val))
+            ret = getattr(self, 'config_ret', 0)
         elif name == 'toolsRandnum':
             ret = self.seed % a0 if a0 else 0
         elif name == 'time_now_ms':
@@ -1827,13 +1930,32 @@ class Machine:
             self.calls.append(('taglib_album_picture', self.read_cstr(a0), self.read_cstr(a1), a2, a3))
             ret = self.taglib_kind if self.taglib_kind is not None else 2 if self.album_cover else 0
             if ret and self.taglib_data is not None: self.fs['/tmp/.tmp_picture'] = self.taglib_data
+        elif name == 'toolsIconvConvertNew':   # (text, to, from), in place
+            self.u.mem_write(a0, self.read_cstr(a0).encode('latin-1').decode(self.read_cstr(a2)).encode(self.read_cstr(a1)) + b'\0'); ret = 1
+        elif name == 'toolsGetMusicInfo':
+            p = self.read_cstr(a2); self.calls.append(('toolsGetMusicInfo', p, a0)); ret = 1
+            for at, v in self.file_tags.get(p, {}).items(): self.u.mem_write(a1 + at, struct.pack('<I', v) if isinstance(v, int) else v.encode() + b'\0')
+            if p in self.tag_props:   # its end: a 0x150 byte frame and the close with the open file (tag_file)
+                u.reg_write(UC_MIPS_REG_A0, self.tag_props[p][2]); u.reg_write(UC_MIPS_REG_PC, self.tag_close); return
+        elif name in ('tag_keys', 'tag_get'):
+            props = self.tag_props[self.tag_objs[a0]][0]; vals = sorted(props) if name == 'tag_keys' else props.get(self.read_cstr(a1), [])
+            self.calls.append((name,) if name == 'tag_keys' else (name, self.read_cstr(a1))); ret = 0
+            if vals:
+                ret = self.alloc(4 * (len(vals) + 1)); self.tag_lists.add(ret)
+                for i, v in enumerate(vals): self.setword(ret + 4 * i, self.cstr(v))
+                self.setword(ret + 4 * len(vals), 0)
+        elif name == 'tag_free': assert a0 in self.tag_lists, 'freed twice'; self.tag_lists.discard(a0)
+        elif name.startswith('tag_audio'): ret = self.word(a0 + 4 + 4 * int(name[9:]))
         elif name == 'taglib_file_new':   # libtag_c (patch/durations.c dur_probe): a handle for the file, or NULL
             p = self.read_cstr(a0); self.calls.append(('taglib_file_new', p, a1))
             ret = 0
             if p in self.durations: ret = self.alloc(8); self.tag_objs[ret] = p
         elif name == 'taglib_file_audioproperties':   # the AudioProperties object: its vtable word 3 is the (trapped) length()
             self.calls.append(('taglib_file_audioproperties',)); ret = 0
-            sec = self.durations.get(self.tag_objs.get(a0), 0)
+            sec = self.durations.get(self.tag_objs.get(a0), 0); audio = self.tag_props.get(self.tag_objs.get(a0), (0, 0))[1]
+            if audio:   # (seconds, kbps, Hz, channels, bits), behind the vtable words libtag_c's getters read
+                vt, ret, sec = self.alloc(36), self.alloc(24), 0; self.setword(ret, vt)
+                for i, (at, v) in enumerate(zip((12, 20, 24, 28, 32), audio)): self.setword(vt + at, self.tag_code + 0x100 + 16 * i); self.setword(ret + 4 + 4 * i, v)
             if sec:
                 vt = self.alloc(32); self.setword(vt + 12, self.tag_len_fn)
                 ret = self.alloc(8); self.setword(ret, vt); self.setword(ret + 4, sec)
@@ -1845,6 +1967,7 @@ class Machine:
             p = self.read_cstr(a0); self.calls.append(('opendir', p)); ret = 0
             if p in self.listing and ('opendir', p) not in self.fail:
                 ret = self.alloc(4); self.open_dirs[ret] = list(self.listing[p])[:self.dir_stop.get(p)]
+            else: self.set_errno(5 if ('opendir', p) in self.fail else 2)
         elif name == 'readdir':   # struct dirent (32-bit): d_type at 10, d_name at 11
             ret = 0
             if self.open_dirs.get(a0):
@@ -1876,10 +1999,16 @@ class Machine:
             x, y = self.read_cstr(a0).lower(), self.read_cstr(a1).lower(); ret = (x > y) - (x < y)
         elif name == '_deque_push_back':
             pq = self.word(pod.DATA['PLAY_QUEUE'][0])
-            if pq and a0 != pq and a1 in self.deques.get(pq, ()):
+            if (pq and a0 != pq and a1 in self.deques.get(pq, ())) or self.__dict__.get('fresh_rows'):
                 dup = self.alloc(0x58)
                 self.u.mem_write(dup, bytes(self.u.mem_read(a1, 0x58)))
                 a1 = dup
+            if getattr(self, 'own_records', 0):   # as stock's: the deque owns a copy of the record and its strings
+                dup = self.alloc(0x58); self.u.mem_write(dup, bytes(self.u.mem_read(a1, 0x58))); a1 = dup
+                for off in range(4, 0x30, 4):
+                    if self.word(a1 + off):
+                        t = self.read_cstr(self.word(a1 + off)).encode('latin-1') + b'\0'; p = self.alloc(len(t))
+                        self.u.mem_write(p, t); self.setword(a1 + off, p)
             self.deques.setdefault(a0, []).append(a1); self.calls.append(('_deque_push_back', a0, a1))
         elif name == 'strdup':
             s = self.read_cstr(a0); a = self.malloc(len(s) + 1)
@@ -1894,14 +2023,19 @@ class Machine:
         elif name == 'fclose':
             self.calls.append(('fclose',))
         elif name == 'fseek':
-            self.calls.append(('fseek',)); self.fread_at = 0
+            self.calls.append(('fseek',))
+            if a2 == 0: self.fread_at = a1
+            elif a2 == 1: self.fread_at = self.__dict__.get('fread_at', 0) + (a1 if a1 < 0x80000000 else a1 - 0x100000000)
+            else: self.fread_at = 0
         elif name == 'ftell':
             ret = self.files.get(self.fh[1], len(self.fs.get(self.fh[1], b'')))
         elif name == 'fread':
             data = getattr(self, 'contents', {}).get(self.fh[1])
-            if data is not None:   # a file with real bytes (a test's JPEG header): size * count of them, from the start
-                chunk = data[:a1 * a2]; self.u.mem_write(a0, chunk) if chunk else None
+            if data is not None:   # a file with real bytes (a test's JPEG header): sequential read from fread_at
+                at = self.__dict__.get('fread_at', 0)
+                chunk = data[at:at + a1 * a2]; self.u.mem_write(a0, chunk) if chunk else None
                 ret = len(chunk) // a1 if a1 else 0
+                self.fread_at = at + a1 * ret
             else:
                 self.u.mem_write(a0, b'\0' * 4)   # a file with a size only: one zero item a call, until the size is read (a read loop ends as it does at the end of a real file)
                 at = self.__dict__.get('fread_at', 0); ret = 1 if at < self.files.get(self.fh[1], 0) else 0
@@ -1920,12 +2054,12 @@ class Machine:
             else: ret = -1
         elif name == 'unlink':
             p = self.fsname(self.read_cstr(a0))
-            if ('unlink', p) in self.fail: ret = -1
+            if ('unlink', p) in self.fail: ret = -1; self.set_errno(5)
             else:
                 self.files.pop(p, None); self.present.discard(p)
                 ret = 0 if self.fs.pop(p, None) is not None else ret
             parent = p.rsplit('/', 1)[0]
-            if parent in self.listing:   # the directory forgets what was unlinked
+            if parent in self.listing and ('unlink', p) not in self.fail:   # the directory forgets what was unlinked
                 self.listing[parent] = [e for e in self.listing[parent] if f'{parent}/{e[0]}' != p]
             self.calls.append(('unlink', p))
         elif name == 'mkdir':
@@ -1936,7 +2070,7 @@ class Machine:
             # o32 struct statfs: f_type, f_bsize, .., f_bavail (word 7), f_fsid (words 8, 9). The card is its own file system
             # (type, fsid) unless a test unmounts it; everything else is the root file system.
             p = self.read_cstr(a0); on_card = p.startswith('/mnt/mmc') and self.card_mounted
-            self.u.mem_write(a1, struct.pack('<10I', 0x4d44 if on_card else 0x73717368, 4096, 0, 0, 0, 0, 0,
+            self.u.mem_write(a1, struct.pack('<10I', 0x4d44 if on_card else 0x73717368, 4096, 0, self.total_mb * 256, 0, 0, 0,
                                              self.free_mb * 256, 0x1234 if on_card else 0x5678, 0) + bytes(88))
             self.calls.append(('statfs', p))
             if getattr(self, 'on_statfs', None): self.on_statfs(p)   # a test's way to act between a transfer's end and the worker's handling of it (the download worker asks for the free space there)
@@ -2000,6 +2134,7 @@ class Machine:
                 ret = -1; self.set_errno(17)   # O_EXCL on an existing path (EEXIST; MIPS Linux 0x400)
             elif fl & 0x100 and p.startswith('/mnt/mmc/.m1plus/') and p.rsplit('/', 1)[0] not in self.dirs: ret = -1   # no such directory (the Daily Mix's folder, or the card folder above it)
             elif p in self.dirs: ret = self.next_fd; self.fds[ret] = [p, fl, 0]; self.next_fd += 1
+            elif fl & 0x400 and p in self.fs: ret = -1; self.set_errno(17)   # O_EXCL: EEXIST
             elif p in self.fs or fl & 0x100:
                 if fl & 0x200 or p not in self.fs: self.fs[p] = b''
                 ret = self.next_fd; self.fds[ret] = [p, fl, 0]; self.next_fd += 1
@@ -2023,7 +2158,9 @@ class Machine:
         elif name == 'write':
             p = self.fds[a0][0]; data = bytes(self.u.mem_read(a1, a2))
             self.calls.append(('write', p, data))
-            if ('write', p) in self.fail: ret = -1
+            if ('write', p) in self.fail:
+                ret = -1
+                if ('write', p) in self.fail_errno: self.set_errno(self.fail_errno[('write', p)])
             elif self.fds[a0][1] & 3 == 2:   # O_RDWR: written at the descriptor's position (lseek), as the device does (the Subsonic cache patches a starred flag in place)
                 old = self.fs.get(p, b''); pos = self.fds[a0][2]
                 self.fs[p] = old[:pos] + data + old[pos + len(data):]; self.fds[a0][2] = pos + len(data); ret = a2
@@ -2048,7 +2185,7 @@ class Machine:
             if a0: self.setword(a0, ret)
         elif name == 'localtime':
             import time as _t
-            tm = _t.gmtime(self.u.mem_read(a0, 4) and (lambda t: t + (self.tz(t) if callable(self.tz) else self.tz))(struct.unpack('<I', bytes(self.u.mem_read(a0, 4)))[0]))
+            tm = _t.gmtime(self.u.mem_read(a0, 4) and (lambda t: t + (self.tz(t) if callable(self.tz) else self.tz))(struct.unpack('<i', bytes(self.u.mem_read(a0, 4)))[0]))
             if not self.tm_buf: self.tm_buf = self.alloc(0x40)
             self.u.mem_write(self.tm_buf, struct.pack('<9i', tm.tm_sec, tm.tm_min, tm.tm_hour, tm.tm_mday, tm.tm_mon - 1, tm.tm_year - 1900, (tm.tm_wday + 1) % 7, tm.tm_yday - 1, 0))
             ret = self.tm_buf
@@ -2084,7 +2221,7 @@ class Machine:
         elif name == 'curl_easy_init':
             ret = self.alloc(8); self.curl[ret] = {}; self.calls.append(('curl_easy_init',))
         elif name == 'curl_easy_setopt':
-            self.curl[a0][a1] = (self.read_cstr(a2) if a2 else None) if a1 in (10002, 10007, 10018, 10065, 10102) else a2   # URL, RANGE, USERAGENT, CAINFO, ACCEPT_ENCODING: strings (NULL: None)
+            self.curl[a0][a1] = (self.read_cstr(a2) if a2 else None) if a1 in (10002, 10007, 10018, 10036, 10065, 10102) else a2   # URL, RANGE, USERAGENT, CUSTOMREQUEST, CAINFO, ACCEPT_ENCODING: strings (NULL: None)
         elif name == 'curl_easy_perform':
             ret = self.curl_perform(a0)
         elif name == 'curl_easy_getinfo':
@@ -2154,6 +2291,58 @@ class Machine:
             if num:
                 self.u.mem_write(a2, struct.pack('<d', float(num.group(0)))); self.setword(a3, num.end()); ret = 1
             else: ret = 0xffffffff if not s.strip() else 0
+        elif name == 'jpeg_std_error':
+            self.setword(a0, 0x11111111); ret = a0
+        elif name == '_setjmp':
+            self.__dict__.setdefault('_jjb', {})[a0] = {
+                r: u.reg_read(r) for r in [UC_MIPS_REG_0 + i for i in (16, 17, 18, 19, 20, 21, 22, 23, 28, 29, 30, 31)]
+            }
+            ret = 0
+        elif name == 'jpeg_CreateDecompress':
+            assert (a1, a2) == (70, 0x1d8), 'libjpeg 7 and its decompress struct size'
+            self.__dict__.setdefault('_jdec', {})[a0] = {}; ret = 0
+        elif name == 'jpeg_stdio_src':
+            fp = getattr(self, 'fp', None)
+            path = fp[a1][0] if fp and a1 in fp else getattr(self, 'fh', (0, ''))[1]
+            self._jdec[a0]['path'] = path; ret = 0
+        elif name == 'jpeg_read_header':
+            import io
+            from PIL import Image
+            st = self._jdec[a0]; path = st.get('path', '')
+            raw = self.fs.get(path)
+            if raw is None: raw = getattr(self, 'contents', {}).get(path)
+            im = None
+            if raw:
+                try:
+                    cand = Image.open(io.BytesIO(raw))
+                    if cand.format == 'JPEG': cand.load(); im = cand
+                except Exception: im = None
+            if im is None or im.mode not in ('L', 'RGB', 'CMYK'):
+                err = self.word(a0)
+                assert self.word(err) == 0x5de7d0
+                regs = self._jjb[err + 0x88]
+                for r, v in regs.items(): u.reg_write(r, v)
+                u.reg_write(UC_MIPS_REG_V0, 1); u.reg_write(UC_MIPS_REG_PC, regs[UC_MIPS_REG_RA])
+                return
+            st['im'] = im; n = {'L': 1, 'RGB': 3, 'CMYK': 4}[im.mode]
+            self.setword(a0 + 0x1c, im.size[0]); self.setword(a0 + 0x20, im.size[1]); self.setword(a0 + 0x24, n)
+            ret = 1
+        elif name == 'jpeg_start_decompress':
+            st = self._jdec[a0]; im = st['im']
+            num, den = self.word(a0 + 0x30), self.word(a0 + 0x34)
+            assert num == 1 and den in (1, 2, 4, 8), f'scale {num}/{den}'
+            if den > 1: im = im.reduce(den)
+            st['y'], st['data'], st['row'] = 0, im.tobytes(), im.size[0] * self.word(a0 + 0x24)
+            self.setword(a0 + 0x70, im.size[0]); self.setword(a0 + 0x74, im.size[1])
+            ret = 1
+        elif name == 'jpeg_read_scanlines':
+            st = self._jdec[a0]
+            if (st['y'] + 1) * st['row'] > len(st['data']): ret = 0
+            else:
+                u.mem_write(self.word(a1), st['data'][st['y'] * st['row']:(st['y'] + 1) * st['row']]); st['y'] += 1
+                ret = 1
+        elif name == 'jpeg_destroy_decompress':
+            self._jdec.pop(a0, None); ret = 0
         else:
             raise AssertionError(f'unmocked call {name} at {address:#x}')
         if fuc:
@@ -2275,7 +2464,6 @@ class Machine:
     confirm_answer = None     # what the stock confirm dialog returns when a test wants a value other than Yes / No (the Songs delete's 0x14)
     mem_geometry = False      # widget_move / widget_resize also write the widget_t (stock widget_to_local reads it)
     COUNT = False             # count from the start (count()); otherwise call() has no step limit
-    nav_asset = None          # a page's built ui/*.bin: every call() then ends with its navbar's glass capsule whole (capsule_breaks)
 
     def call(self, addr, a0=0, a1=0, count=20000, a2=0, a3=0):
         self.calls = []
@@ -2289,9 +2477,6 @@ class Machine:
         self.limit = count   # enforced by _block: emu_start's own count hooks every instruction (~10x slower)
         self.u.emu_start(addr, RET)   # uncounted: no step limit; a runaway is check.py's per-test timeout
         assert self.u.reg_read(UC_MIPS_REG_PC) == RET, 'did not return to sentinel'
-        if self.nav_asset:
-            broken = capsule_breaks(self, self.nav_asset)
-            assert not broken, f'a glass capsule piece with a cut side and no piece beside it (a "|)" pill): {broken}'
         return self.u.reg_read(UC_MIPS_REG_V0)
 
     FIRE_WIN = None   # fire()'s default widget (None: the machine's window)
@@ -2648,152 +2833,12 @@ def _fsname(self, p):
 Machine.fsname = _fsname
 
 
-def live_tree(m, asset):
-    """The built page (the path of its ui/*.bin) as the window manager sees it now: every named widget with the place (widget_move / widget_resize) and the visibility / sensitivity the payload's calls left.
-    For stock_target: where does a touch go on the page as it stands?"""
-    root = asset_tree(asset)
-    def sync(n):
-        h = m.widgets.get(n.name)
-        if h is not None:
-            n.x, n.y, n.w, n.h = (m.props.get((h, k), v) for k, v in zip('xywh', (n.x, n.y, n.w, n.h)))
-            for key, bit in (('visible', F_VISIBLE), ('sensitive', F_SENSITIVE)):
-                if (h, key) in m.props: n.flags = n.flags & ~bit | (bit if m.props[(h, key)] else 0)
-        for c in n.children: sync(c)
-    for c in root.children: sync(c)
-    return root
-
-
-def touch(m, root, x, y):
-    """The name of the widget a touch at the window point (x, y) is delivered to (demo's own hit test on a live_tree)."""
-    return stock_target(m, root, x, y)[-1]
-
-
-def touch_misses(m, asset, names):
-    """[(name, what took the touch)] for the controls of `names` whose centre does not reach them on the page as it stands (live_tree): a control drawn where another widget takes the touch,
-    or inside an insensitive parent, is a button that does nothing on the device."""
-    root = live_tree(m, asset)
-    def find(n, ox, oy):
-        for c in n.children:
-            if c.name in want: where[c.name] = (ox + c.x + c.w // 2, oy + c.y + c.h // 2)
-            find(c, ox + c.x, oy + c.y)
-    want, where = set(names), {}
-    find(root, 0, 0)
-    out = [(n, None) for n in names if n not in where]
-    for n in names:
-        if n in where:
-            path = stock_target(m, root, *where[n])
-            if n not in path: out.append((n, path[-1]))
-    return out
-
-
-# The glass navbar pieces (tools/mod_icons.py, docs/modules/navbar.md) by image: which sides are cut (a slice of one capsule) and need a piece beside them.
-# A lone disc (ah_nav_np, ah_nav_back, ...) has none and is not listed.
-CAPSULE_CUT = {'left': (False, True), 'middle': (True, True), 'right': (True, False)}
-
-
-@functools.lru_cache(maxsize=None)
-def _navbar_buttons(path):
-    import mod_icons
-    pos = {**mod_icons.NAV_VIEW_POS, mod_icons.AH_NAV_RIGHT: 'right'}
-    nb = awtk_ui.parse(open(path, 'rb').read()).find('navigationbar_view')
-    return pos, tuple((c.name, c.x, c.w, c.get('visible') != 'false', c.get('style:normal:icon')) for c in (nb.children if nb else ()) if c.name)
-
-
-def ui_asset(name):
-    """The built ui/<name>.bin path, for Machine.nav_asset (None before init())."""
-    return os.path.join(WORK, 'rootfs', 'release/assets/default/raw/ui', name + '.bin') if WORK else None
-
-
-def capsule_breaks(m, asset):
-    """[(button, icon, side)] for the visible navbar buttons of the page (its built ui/*.bin) whose glass piece is cut on `side` with no visible piece flush against it that is cut
-    on the facing side: a capsule shown in part (a lone right cap is a "|)" pill). Placement, visibility and icon are the payload's (widget_move, widget_set_visible, grid_icons)."""
-    if not asset or not os.path.exists(asset): return []
-    pos, buttons = _navbar_buttons(asset)
-    shown = []
-    for name, x, w, vis, icon in buttons:
-        h = m.widgets.get(name)
-        if h is not None:
-            x, w = m.props.get((h, 'x'), x), m.props.get((h, 'w'), w)
-            vis, icon = bool(m.props.get((h, 'visible'), vis)), m.props.get((h, 'style:normal:icon'), icon)
-        if vis and icon in pos: shown.append((name, icon, x, w, CAPSULE_CUT[pos[icon]]))
-    out = []
-    for name, icon, x, w, (cut_l, cut_r) in shown:
-        if cut_l and not any(o[2] + o[3] == x and o[4][1] for o in shown): out.append((name, icon, 'left'))
-        if cut_r and not any(o[2] == x + w and o[4][0] for o in shown): out.append((name, icon, 'right'))
-    return out
-
-
-def cover_page_tree(m, asset, runtime=True):
-    """The Cover Flow page as the window manager sees it: the built asset, the runtime
-    slide_menu and touch layer in view_covers, and every visibility/sensitivity the payload set."""
-    root = asset_tree(asset)
-    for n in COVER_WIDGETS:
-        nd, h = node(root, n), m.widgets.get(n)
-        if not nd or h is None: continue
-        if (h, 'visible') in m.props:
-            nd.flags = nd.flags & ~F_VISIBLE | (F_VISIBLE if m.props[(h, 'visible')] else 0)
-        if (h, 'sensitive') in m.props:
-            nd.flags = nd.flags & ~F_SENSITIVE | (F_SENSITIVE if m.props[(h, 'sensitive')] else 0)
-    if runtime:   # and the geometry the payload's widget_move / widget_resize calls left
-        covers = node(root, 'view_covers')
-        def geo(h, d): return tuple(m.props.get((h, k), v) for k, v in zip('xywh', d)) if h else d
-        covers.x, covers.y, covers.w, covers.h = geo(m.widgets.get('view_covers'), (covers.x, covers.y, covers.w, covers.h))
-        slide = m.widgets.get('slide_menu')
-        sf = F_ENABLE | F_VISIBLE | F_SENSITIVE
-        if slide and m.props.get((slide, 'sensitive')) == 0: sf &= ~F_SENSITIVE
-        covers.children.append(Node('slide_menu', *geo(slide, (0, 0, 320, O['CF_VIEW_H'])), sf))
-        if m.widgets.get('view'):
-            covers.children.append(Node('touch_layer', *geo(m.widgets['view'], (0, 0, 320, O['CF_VIEW_H']))))
-    return root
-
-
-# Repaint, as AWTK does it: only the dirty rectangles are painted, the canvas clipped to them (canvas_begin_frame
-# 0x6489b4 -> canvas_set_clip_rect). widget_invalidate 0x66cf9c with no rectangle marks the widget's own 0, 0, w, h,
-# which widget_invalidate_default 0x678b20 carries up to the window by the widgets' x, y, unclipped by the parents.
-# The stock slide_menu marks its own rectangle when its xoffset changes (slide_menu_set_prop 0x617e94 -> 0x617dec)
-# and when its value does (slide_menu_set_value 0x617b9c, tail call at 0x617c1c). Rectangles are (x, y, w, h) in the
-# window, from the props the payload's calls left (view_covers: the asset's place unless moved, see cover_rects).
-def abs_rect(m, w):
-    x, y = m.props.get((w, 'x'), 0), m.props.get((w, 'y'), 0)
-    p = m.parent.get(w)
-    while p and p != m.window:
-        x, y = x + m.props.get((p, 'x'), 0), y + m.props.get((p, 'y'), 0)
-        p = m.parent.get(p)
-    return x, y, m.props.get((w, 'w'), 0), m.props.get((w, 'h'), 0)
-
-
-def cover_rects(m):
-    """Give view_covers its asset rectangle and the window as its parent, so abs_rect works on the page."""
-    cv = m.widgets['view_covers']
-    for k, v in zip('xywh', (0, pod_ui.COVER_Y, 320, pod_ui.COVER_FRAME_H)): m.props.setdefault((cv, k), v)
-    m.parent[cv] = m.window
-    for k, v in zip('xywh', (0, 0, 320, CLIENT_H)): m.props[(m.window, k)] = v
-
-
-def dirty_rects(m):
-    """The window rectangles the calls of the last m.call marked for repaint."""
-    slide, out = m.widgets.get('slide_menu'), []
-    for c in m.calls:
-        if c[0] == 'widget_invalidate_force': out.append(abs_rect(m, c[1]))
-        elif slide and (c[0] == 'slide_menu_set_value' or (c[0] == 'widget_set_prop_int' and c[1] == slide and c[2] == 'xoffset')):
-            out.append(abs_rect(m, slide))
-    return out
-
-
-def covered(rects, r, step=2):
-    """Whether the union of rects covers the rectangle r (sampled every step px, and its last row and column)."""
-    x0, y0, w, h = r
-    xs = sorted(set(range(x0, x0 + w, step)) | {x0 + w - 1})
-    ys = sorted(set(range(y0, y0 + h, step)) | {y0 + h - 1})
-    return all(any(a <= x < a + c and b <= y < b + d for a, b, c, d in rects) for y in ys for x in xs)
-
-
 COVER_WIDGETS = ['btn_return', 'btn_backtoplayer', 'btn_cancel', 'navigationbar_view', 'view_covers',
                  'label_album', 'label_artist', 'label_status', 'label_title', 'btn_songs']
 
 
 SORT_FILE, SORT_TMP = '/mnt/data/m1plus/albums-sort', '/mnt/data/m1plus/albums-sort.tmp'   # patch/home.h; the album order (0 Title, 1 Artist, 2 Recently Added, 3 Year)
-AZRAIL_FILE, AZHEAD_FILE = '/mnt/data/m1plus/appearance-index-rail', '/mnt/data/m1plus/appearance-headers'   # patch/home.h: the Index Rail and Section Headers switches (both on by default)
+AZRAIL_FILE = '/mnt/data/m1plus/appearance-index-rail'   # patch/home.h: the Index Rail switch (on by default)
 OLD_ORDER_FILE, OLD_ORDER_TMP = '/mnt/data/m1plus/album-order', '/mnt/data/m1plus/album-order.tmp'   # the retired Album Order setting (patch/covercache.c migrates and deletes it)
 
 
@@ -2944,16 +2989,6 @@ def artists_machine(artists=('Miles Davis', 'Nina Simone', 'Unknown Artist'), co
     m.showlist = library
     return m
 
-
-def _pos(field):
-    """The address of Cover Flow's cfpos.value (0) or cfpos.off (1); clang may split the struct (cfpos.0, cfpos.1)."""
-    return PSYMS['cfpos'] + 4 * field if 'cfpos' in PSYMS else PSYMS[f'cfpos.{field}']
-
-
-def shelf_value(m): return struct.unpack('<i', struct.pack('<I', m.word(_pos(0))))[0]
-def shelf_off(m): return struct.unpack('<i', struct.pack('<I', m.word(_pos(1))))[0]
-def put_value(m, v): m.setword(_pos(0), v)
-def put_off(m, v): m.setword(_pos(1), v)
 
 
 @functools.cache

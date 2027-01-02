@@ -1,12 +1,14 @@
 /* Cover cache and album helpers shared by the pages that show album art (patch/coverflow.c, patch/albums.c).
- * The cache design (one JPEG per album, /mnt/mmc/.m1plus/covers/r<key>-168.jpg, an empty file marking "no
+ * The cache design (one JPEG per album, /mnt/mmc/.m1plus/covers/s<key>-168.jpg, an empty file marking "no
  * art"): see docs/modules/coverflow.md.
  */
 #pragma once
 
 #define CARD_DIR \
     "/mnt/mmc/.m1plus" /* the one hidden folder the payload keeps on the card: covers/ (the cache), daily-mix/ (the Daily Mix: tracks, art), durations (the track durations table), the Cover Flow position and recently-played (the Home shelf's albums); made by the writers, only while the card is mounted */
-#define ART_DIR CARD_DIR "/covers" /* the cache: r<key>-168.jpg per album, an empty file for "no art" */
+#define ART_DIR CARD_DIR "/covers" /* the cache: s<key>-168.jpg per album, an empty file for "no art" */
+#define ART_LETTER \
+    "s" /* how a cover is made, the first letter of its file (cc_path) and the end of Home's covers stamp: bump it when that changes */
 
 /* Pure pixel helpers, also built for the host (test/coverflow.py). */
 unsigned cc_fnv(unsigned h, const char *s);
@@ -16,6 +18,11 @@ void cc_sample(const unsigned char *data, unsigned w, unsigned h, unsigned strid
                unsigned size, unsigned *out);
 void cc_box(const unsigned char *data, unsigned w, unsigned h, unsigned stride, const unsigned char *at, unsigned size,
             unsigned *out);
+/* Exact area average when shrinking or 1:1 (cc_box), separable Catmull-Rom bicubic when enlarging (size > min(w, h)). */
+void cc_smooth(const unsigned char *data, unsigned w, unsigned h, unsigned stride, const unsigned char *at,
+               unsigned size, unsigned *out);
+void cc_smooth_rect(const unsigned char *data, unsigned w, unsigned h, unsigned stride, const unsigned char *at,
+                    unsigned tw, unsigned th, unsigned *out);
 
 /* An exact area average, one source row at a time (cc_box and the cover extraction, patch/pccover.c, share it). A target pixel is the mean of the source
  * area it covers, a source pixel counting for the fraction of it inside: integer weights (the source and target sizes scaled by each other, so a target
@@ -23,7 +30,7 @@ void cc_box(const unsigned char *data, unsigned w, unsigned h, unsigned stride, 
 #define AR_MAX 512 /* the widest target row */
 #define AR_LIMIT (1u << 24) /* ow * oh: 255 * that still fits 32 bits */
 typedef struct {
-    unsigned ow, oh, tw, th, total, j, ty, rend;
+    unsigned ow, oh, tw, th, total, mul, s1, s2, j, ty, rend;
     unsigned acc[AR_MAX * 3], h[AR_MAX * 3];
     unsigned char out[AR_MAX * 3];
 } ar_t;
@@ -86,17 +93,22 @@ cc_cmap_t *cc_cmap_build(cc_cmap_stat_t *st);
 /* The cache key holding album's cover (ASCII NOCASE), 0 when none: not in the library, ambiguous, or its file holds no picture (the file is looked at once, on the first ask);
  * map NULL ok. */
 unsigned cc_cmap_key(cc_cmap_t *map, const char *album);
+/* In-memory album -> cache key lookup without touching disk (0 when absent, ambiguous, or already known empty); map NULL ok. */
+unsigned cc_cmap_raw(const cc_cmap_t *map, const char *album);
 void cc_cmap_free(cc_cmap_t *map);
 /* The album tag of the library's track at path (dir: of the first track under the folder path), copied to out (n bytes) by one targeted query (patch/folders.c); 0 when none. Never from a paint. */
 int fo_album_of(const char *path, int dir, char *out, unsigned n);
 /* box 0 nearest sampling, 1 the area average of the centred square, 2 the same square cut as an artist picture is (pv_square: landscape centred, portrait a third of the extra height from the top),
- * 3 the area average of the alpha alone, as a grey (a white glyph's coverage whatever colour Light Mode or the accent gave it). */
+ * 3 the area average of the alpha alone, as a grey (a white glyph's coverage whatever colour Light Mode or the accent gave it),
+ * 4 smooth resize of the centred square (area average down / 1:1, Catmull-Rom bicubic up). */
 int cc_decode(void *w, const char *url, int unload, unsigned size, int box, unsigned *out);
-/* Now Playing: also report non-square art. With fit > 0, return the whole picture inside fit x fit
+/* Now Playing: also report non-square art or art larger than size. With fit > 0, return the whole picture inside fit x fit
  * (caller frees pixels). A NULL square skips the centre crop on entry to Idle Display. */
 typedef struct {
     unsigned *pixels, w, h;
 } cc_picture_t;
+void cc_fit_rgba(const unsigned char *data, unsigned w, unsigned h, unsigned stride, const unsigned char *at,
+                 unsigned size, cc_picture_t *pic);
 int cc_decode_cover(void *w, const char *url, unsigned size, unsigned *square, unsigned fit, cc_picture_t *pic);
 void *cc_copy_list(void *list); /* a stock list copied into a deque of our own */
 void cc_drop_unknown_album(
@@ -111,6 +123,9 @@ int cc_list_failed(
 int cc_open_album(
     void *artist_row, unsigned scope,
     int index); /* the stock Albums row sequence (artist_row NULL), or that artist's (scope CLASS_ARTISTS) or composer's (CLASS_COMPOSERS); 0 once the page is requested */
+int cc_stock_album(
+    unsigned cls,
+    int index); /* stock's album page alone, on row `index` of the album list now in *PDEQ_SHOWLIST (as cc_find_album leaves it for CLASS_ALBUMS); -1: no such row */
 int cc_find_album(
     const char *
         album); /* the library Albums row with that album name (NOCASE), -1: none; cc_open_album(NULL, 0, row) opens it */
@@ -187,7 +202,7 @@ void *cc_playing(void); /* the stSongInfo of the track the player is on, NULL if
  * A card job that hangs: ART_DIR/.inflight (ART_DIR is .m1plus/covers on the card, hidden in Finder) is a small text record of the job being extracted, written once the stock parser lock is held:
  *   m1plus cover 1 / key: <8 hex> / build: <the player's build tag> / track: <path> / end
  * (a `\` or newline in a path is written `\\` or `\n`, any other control byte `\xNN`; no `end` line: cut short). cc_build_open turns a leftover one (the last run died or hung) into
- * r<key>-168.jpg.try (an empty file; a power-off is no proof), and a second leaves r<key>-168.jpg.bad, a text record of the same shape with `result: interrupted twice`, `phase: unknown` and the track
+ * s<key>-168.jpg.try (an empty file; a power-off is no proof), and a second leaves s<key>-168.jpg.bad, a text record of the same shape with `result: interrupted twice`, `phase: unknown` and the track
  * (a finished job for the key removes the .try; an .inflight with no valid key line is removed and blames no one; a cut one still strikes, with `track: unknown`); every set skips a key with a .bad (existence only; cc_clear_bad, called when Rebuild Covers is requested, removes them all). cc_build_done,
  * which the pages poll, also stops a set whose done counter has not moved for CC_STALL_MS and then returns total: the worker is orphaned as by cc_build_stop, the job is marked .bad (and its .inflight removed) if its extraction had begun,
  * with `result: timed out`, the `phase:` where the worker's progress stopped (embedded art: reading tags, shrinking, stock fallback; folder: scanning, image shrinking, stock fallback; not that a file is corrupt) and, when known, `image: <path> WxH jpeg|png [progressive|baseline]`.
@@ -222,6 +237,13 @@ int cc_build_add_file(
     const char *track, const char *dst,
     unsigned
         px); /* a transient job instead: the album's art fitted inside px x px (never upscaled; kept only when its longer side is px) into the file dst through dst.tmp, no cache file, no marker (the Pod's cover pane, docs/modules/ipod.md) */
+/* Hook 59 (cc_play_embedded / cc_play_folder): when parseplaycover_thd extracts a local track's cover, it writes
+ * stock's 264 px file and (when the original is larger) a 320 px JPEG at CC_PLAY_HI_TMP from one decode. */
+#define CC_PLAY_HI_TMP "/tmp/m1plus-npcover.jpg"
+#define CC_PLAY_HI_PX 320
+const char *
+cc_play_hi_file(const char *track); /* CC_PLAY_HI_TMP when written for track and COVER_PARSED matches, else NULL */
+int cc_play_ours(const char *track); /* 1 when hook 59 wrote the current playing cover for track (not stock fallback) */
 int cc_build_start(
     void); /* 1: the worker runs. 0: nothing to build, card full (MIN_FREE_MB), or no thread: the set is freed */
 int cc_build_done(void); /* albums finished so far (advances as files appear) */
@@ -236,6 +258,11 @@ int cc_build_orphan(
 void cc_clear_bad(void); /* removes every .bad under ART_DIR (the Rebuild Covers request) */
 int cc_build_truncated(
     void); /* the set's last cc_build_near_step could not queue an album (set full, or out of memory): some albums were not queued; kept like stalled, until the next cc_build_open */
+int cc_flac_path(
+    const char *
+        path); /* a .flac name. Stock shows such a file's first picture, whereas our cover extraction picks the front cover */
+int cc_build_missed(
+    void); /* an album of the set was left without a file although it may have art (the card refused a move, or the picture could not be copied): the cache is not complete. Kept like stalled */
 int cc_build_stalled(
     void); /* the last set ended because build_watch gave up on it (also after it is freed, until the next cc_build_open): its albums were not all built */
 /* Albums by distance from row `centre` (the centre, then one after, one before, ...), as the shared album order shows them

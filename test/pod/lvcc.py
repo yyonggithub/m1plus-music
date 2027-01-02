@@ -678,14 +678,23 @@ def regression_tests(ctx):
     mi.swipe(260, 40, 8, y=160); mi.settle()
     # Two ticks per poll: tick 1 runs lvcc_work() after lvu_tick(), tick 2 renders any invalidation
     mi.us += 600_000
-    mi.tick(1); a1 = list(mi.areas)
-    mi.tick(1); a2 = list(mi.areas)
-    expect(not a1 and not a2, f'idle 500 ms Control Center poll draws nothing when unchanged ({a1}, {a2})')
+    mi.calls = []
+    mi.tick(1); a1 = list(mi.areas); c1 = list(mi.calls)
+    mi.tick(1); a2 = list(mi.areas); c2 = list(mi.calls)
+    poll_opens = [c[1] for c in c1 + c2 if c[0] == 'open' and c[1] in (PD_FILE, LABELS_FILE)]
+    expect(not a1 and not a2 and not poll_opens,
+           f'idle 500 ms Control Center poll draws nothing and reads no tile/label config ({a1}, {a2}, {poll_opens})')
     mi.u.mem_write(WIFI_FLAG, b'\x01')
     mi.us += 600_000
     mi.tick(1); mi.tick(1)
     expect(bool(mi.areas), 'Control Center poll redraws when Wi-Fi state changes')
     mi.settle()
+    # Returning to front re-reads Control Center config once
+    mi.fs[LABELS_FILE] = b'0\n'
+    mi.calls = []
+    mi.call(PSYMS['lvcc_front'], count=BIG)
+    front_opens = [c[1] for c in mi.calls if c[0] == 'open' and c[1] in (PD_FILE, LABELS_FILE)]
+    expect(LABELS_FILE in front_opens, f'lvcc_front re-reads Control Center config ({front_opens})')
     # Late cover arrives in-place into the same lvcc.art.bmp while paused -> art_gen bumps and poll redraws
     mi.files['/tmp/coverpic.jpg'] = 1024
     mi.setword(D['COVER_SRC'][0], O['COVER_SRC_EMBEDDED'])
@@ -1092,6 +1101,25 @@ def theme_bar_tests(ctx):
     expect(bar_shown(m) == first, f'Dark -> Light -> Dark in place: the bar as it was ({bar_shown(m):#x}, {first:#x})')
     cc_leave(m, under); way = bar_way(m)
     expect(way[-1] == own and light_on(m) == 0, f'and the page is not touched ({hx(way)}, {own:#x})')
+
+
+def theme_mode_tests(ctx):
+    """Appearance over a display mode that lies over Now Playing: what a pull uncovers is in the new theme too (patch/pagepull.c pgp_refresh)."""
+    for name in ('vinyl', 'vu', 'tape'):
+        m, below = L.over_playing(name); m.tick(90); under_cc(m)
+        fs_win, was = m.top_main, below()
+        for light in (1, 0):
+            toggle_under(m); m.tick(120); f = below(); n = len(m.redrawn); m.tick(120)
+            ctx.expect(light_on(m) == light and n == 2 - light and len(m.redrawn) == n, f'{name}: drawn again once for the theme ({n}, {len(m.redrawn)})')
+            lum = LUMA(struct.unpack_from('<I', f, (440 * 320 + 4) * 4)[0])
+            ctx.expect(lum > 140 if light else lum < 100, f'{name}: Now Playing under it is {"light" if light else "dark"} ({lum})')
+            if light: lit = f
+        ctx.expect(f == was, f'{name}: and back as it was')
+        toggle_under(m); m.tick(120); f = below(); m.top_main = m.window = L.WIN
+        m.call(PSYMS['lvh_on_destroy'], a0=fs_win, a1=0, count=20000000); way = bar_way(m, 60); m.settle()
+        ctx.expect(m.up() and m.frame()[:320 * 330 * 4] == f[:320 * 330 * 4] and f == lit, f'{name}: Now Playing comes back as it was uncovered')
+        ctx.expect(-1 not in way and min(map(LUMA, way)) >= 130, f'{name}: with a light status bar all the way ({[hex(c) for c in way[:6]]})')
+        m.destroy(); ctx.expect(not m.bitmaps, f'{name}: every bitmap is freed')
 
 
 def theme_tile_tests(ctx):
@@ -1772,4 +1800,4 @@ def asked_tap_tests(ctx):
     m.destroy()
 
 
-SECTIONS = [open_dismiss_tests, player_over_tests, asked_tap_tests, over_stock_tests, early_pull_tests, tile_bright_tests, theme_toggle_tests, theme_bar_tests, theme_tile_tests, theme_stack_tests, theme_home_tests, theme_lists_tests, theme_player_tests, theme_kept_tests, theme_backdrop_tests, theme_deferred_tests, theme_auto_tests, page2_media_tests, regression_tests]
+SECTIONS = [open_dismiss_tests, player_over_tests, asked_tap_tests, over_stock_tests, early_pull_tests, tile_bright_tests, theme_toggle_tests, theme_bar_tests, theme_mode_tests, theme_tile_tests, theme_stack_tests, theme_home_tests, theme_lists_tests, theme_player_tests, theme_kept_tests, theme_backdrop_tests, theme_deferred_tests, theme_auto_tests, page2_media_tests, regression_tests]

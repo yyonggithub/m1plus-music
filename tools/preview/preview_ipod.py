@@ -12,8 +12,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.dirname(HERE))
 from PIL import Image, ImageDraw
-import build, cdefs, preview_icons as PI, pod_ui
+import build, cdefs, preview_icons as PI
 
+OFFSETS = cdefs.defines(os.path.join(build.ROOT, 'patch', 'offsets.inc'))
 W, BAR, H = 320, 30, 480
 MENU = ['Music', 'Cover Flow', 'Podcasts', 'Settings', 'Shuffle Songs', 'Now Playing']   # MAIN_KEYS (cdrippersettings reads Settings)
 MUSIC = ['Cover Flow', 'Playlists', 'Artists', 'Albums', 'Songs', 'Genres', 'Composers']   # MUSIC_KEYS
@@ -23,16 +24,17 @@ ALBUMS = [('Kind of Blue', (70, 110, 190)), ('Blue in Green', (50, 90, 170)), ('
 class Theme:
     def __init__(self, dark):
         self.dark = dark
-        source = open(os.path.join(build.ROOT, 'patch', 'ipod_theme.c')).read().replace('\\\n', ' ')
-        macros = dict(re.findall(r'#define (\w+) ([^\n]*)', source))
-        literals = source.split('palettes[2] = {', 1)[1].split('};', 1)[0]
-        for name, body in macros.items(): literals = literals.replace(name, body)
-        words = [int(v, 16) for v in re.findall(r'0x([0-9a-f]+)u', literals)]
-        assert len(words) == 34
-        colors = [tuple((v >> k) & 255 for k in (0, 8, 16)) for v in words[17 * int(dark):17 * (int(dark) + 1)]]
-        self.bg, self.fg, self.sub, self.np, self.body, self.pane, self.line = colors[:7]
-        self.header, self.header_rule = colors[7:11], colors[11]
-        self.battery_edge, self.battery_empty, self.mode = colors[12], colors[13:16], colors[16]
+        source = open(os.path.join(build.ROOT, 'patch', 'ipod_theme.c')).read()
+        for macro in ('IP_SEL_TOP', 'IP_SEL_BOT'): source = source.replace(macro, f'0x{OFFSETS[macro]:06x}u')
+        block = source.split('palettes[2] = {', 1)[1].split('\n};', 1)[0].split('\n    },')[int(dark)]
+        colors = {name: [tuple((int(v, 16) >> k) & 255 for k in (0, 8, 16)) for v in re.findall(r'0x([0-9a-f]+)u', value)]
+                  for name, value in re.findall(r'\.(\w+) = (\{[^}]*\}|\w+)', block)}
+        self.bg, self.fg, self.sub, self.np, self.body, self.line = (colors[k][0] for k in ('bg', 'fg', 'sub', 'np_text', 'body', 'rule'))
+        self.header, self.header_rule = colors['header'], colors['header_rule'][0]
+        self.battery_edge, self.battery_empty, self.mode = colors['battery_edge'][0], colors['battery_empty'], colors['mode'][0]
+        self.card, self.card_edge, self.value, self.chosen = (colors[k][0] for k in ('card', 'card_edge', 'value', 'chosen'))
+        self.glyph = colors['glyph']
+        self.grey, self.groove = NP_GREY[int(dark)], ((0x10, 0x14, 0x18, 0x1c, 0x1c) if dark else (0xc8, 0xd6, 0xe0, 0xe6, 0xf2))   # ip_shuf_strip's
         self.ring = ((0x25, 0x25, 0x26), (0x1D, 0x1D, 0x1E)) if dark else ((0xF6,) * 3, (0xEE,) * 3)
         self.hub = ((0x36, 0x36, 0x38), (0x2A, 0x2A, 0x2C)) if dark else ((0xEE,) * 3, (0xCF,) * 3)
         self.label = (0xFF,) * 3 if dark else (0x9F, 0xA9, 0xB3)
@@ -72,19 +74,19 @@ def battery(im, x, y, th, fill=0.8, red=False):
         if w > 0: d.line((x + 1, y + 1 + i, x + w, y + 1 + i), fill=c + (255,))
     d.rectangle((x, y, x + 23, y + 11), outline=th.battery_edge + (255,)); d.rectangle((x + 24, y + 3, x + 26, y + 7), fill=th.battery_edge + (255,))
 
-def play_glyph(im, x, y, pause=False):
+def play_glyph(im, th, x, y, pause=False):
     """The 12 x 14 play (a triangle) or pause glyph in the selection's blue, a row at a time down its gradient."""
     d = ImageDraw.Draw(im)
     for r in range(14):
-        c = tuple(int(a + (b - a) * r / 14) for a, b in zip((0x5F, 0xB1, 0xF7), (0x0C, 0x62, 0xD2))) + (255,)
+        c = tuple(int(a + (b - a) * r / 14) for a, b in zip(*th.glyph)) + (255,)
         if pause: d.line((x + 1, y + r, x + 4, y + r), fill=c); d.line((x + 7, y + r, x + 10, y + r), fill=c)
         else: d.line((x + 1, y + r, x + (min(r, 13 - r) + 1) * 10 // 7, y + r), fill=c)
 
-def title_bar(s, im, th, title, h=pod_ui.OFFSETS['IP_BAR_H'], right=None, clock=False, width=W, state='playing', pct=0.8):
+def title_bar(s, im, th, title, h=OFFSETS['IP_BAR_H'], right=None, clock=False, width=W, state='playing', pct=0.8):
     stops(im, (0, 0, width, h - 1), list(zip((0, 42, 47, 100), th.header)))
     ImageDraw.Draw(im).line((0, h - 1, width - 1, h - 1), fill=th.header_rule + (255,))
-    s.text(im, pod_ui.OFFSETS['IP_TEXT_X'], h / 2, s.clip(title, 16, width - 8 - 27 - 8 - 12 - 6 - 8), 16, th.fg)
-    if state: play_glyph(im, width - 8 - 27 - 8 - 12, h // 2 - 7, state == 'paused')
+    s.text(im, OFFSETS['IP_TEXT_X'], h / 2, s.clip(title, 16, width - 8 - 27 - 8 - 12 - 6 - 8), 16, th.fg)
+    if state: play_glyph(im, th, width - 8 - 27 - 8 - 12, h // 2 - 7, state == 'paused')
     battery(im, width - 8 - 27, h // 2 - 6, th, pct, pct <= 0.2)
 
 def selection(im, y, h, th, x1=W):
@@ -93,7 +95,7 @@ def selection(im, y, h, th, x1=W):
 
 def row_y(i, visible=None):
     """Row i's top: the visible rows share the 220 px under the title bar exactly (patch/ipod.c ip_row_y)."""
-    o = pod_ui.OFFSETS; visible = visible or o['IP_ROWS']
+    o = OFFSETS; visible = visible or o['IP_ROWS']
     return o['IP_BAR_H'] + i * (o['IP_SCREEN_H'] - o['IP_BAR_H']) // visible
 
 def rows(s, im, th, items, sel, x1=W, px=16, chev=True, tag=None, x=8):
@@ -142,28 +144,28 @@ def placeholder(size):
 def rich_rows(s, im, th, items, sel, chev=False, covers=None):
     """Cover rows: the IP_TALL_H cover fills its row exactly (flush top and left; four rows share the screen under the title bar), 18 px title over a 16 px subtitle
     8 px right of it. A cover of None is the placeholder."""
-    tall = pod_ui.OFFSETS['IP_TALL_H']
+    tall = OFFSETS['IP_TALL_H']
     for i, (title, sub) in enumerate(items):
-        y = pod_ui.OFFSETS['IP_BAR_H'] + i * tall
+        y = OFFSETS['IP_BAR_H'] + i * tall
         selected = i == sel
         if selected: selection(im, y, tall, th)
         fg = (255, 255, 255) if selected else th.fg
         rgb = (covers or [a[1] for a in ALBUMS])[i]
         im.alpha_composite(placeholder(tall) if rgb is None else cover(rgb, tall), (0, y))
         s.text(im, tall + 8, y + 19, s.clip(title, 18, 236), 18, fg)   # the regular face, as every list row
-        if not selected and y + tall < pod_ui.OFFSETS['IP_SCREEN_H']:   # the hairline under the row, from the text to the edge
+        if not selected and y + tall < OFFSETS['IP_SCREEN_H']:   # the hairline under the row, from the text to the edge
             ImageDraw.Draw(im).line((tall, y + tall - 1, W - 1, y + tall - 1), fill=th.line + (255,))
         s.text(im, tall + 8, y + 40, s.clip(sub, 16, 236), 16, fg if selected else th.sub)
         if selected and chev: chevron(im, 306, y + tall // 2, fg)
 
 def playing_mark(th):
-    """The playing track's speaker as ip_mode_bitmap makes it: the built 28 px white volume-2 glyph reduced to 14 px with a box filter over black (the coverage), mixed from white to the
+    """The playing track's speaker as ip_mode_bitmap makes it: the built 28 px white volume-2 glyph reduced to 14 px with a box filter over black (the coverage), mixed from the screen colour to the
     title bar glyph's blue, a row at a time down its gradient."""
     g = Image.open(os.path.join(build.ROOT, 'assets', 'icons', 'png', 'ipod_playing.png')).convert('RGBA')
     cov = Image.alpha_composite(Image.new('RGBA', g.size, (0, 0, 0, 255)), g).convert('L').resize((14, 14), Image.BOX)
     out = Image.new('RGBA', (14, 14), th.bg + (255,))
     for r in range(14):
-        ink = tuple(int(a + (b - a) * r / 14) for a, b in zip((0x5F, 0xB1, 0xF7), (0x0C, 0x62, 0xD2)))
+        ink = tuple(int(a + (b - a) * r / 14) for a, b in zip(*th.glyph))
         out.paste(Image.new('RGBA', (14, 1), ink + (255,)), (0, r), cov.crop((0, r, 14, r + 1)))
     return out
 
@@ -178,7 +180,7 @@ def plain_rows(s, im, th, items, sel, title):
 
 def song_rows(s, im, th, items, sel, title):
     """Music > Songs: IP_SONG_ROWS two-line rows (ip_row_y), the title (regular) over the artist IP_SONG_SUB_Y down, a hairline under each."""
-    o = pod_ui.OFFSETS; title_bar(s, im, th, title); n = o['IP_SONG_ROWS']
+    o = OFFSETS; title_bar(s, im, th, title); n = o['IP_SONG_ROWS']
     for i, (t, sub) in enumerate(items[:n]):
         y = row_y(i, n); rh = row_y(i + 1, n) - y
         fg = (255, 255, 255) if i == sel else th.fg
@@ -217,12 +219,12 @@ def screen_settings(s, th, sh):
     im = screen_main(s, th, sh)
     ImageDraw.Draw(im).rectangle((0, 0, 159, sh - 1), fill=th.bg + (255,))
     title_bar(s, im, th, 'Settings', width=160)
-    for i, (label, value) in enumerate((('Shuffle', 'Off'), ('Repeat', 'Off'), ('Appearance', 'Dark' if th.dark else 'Light'))):
+    for i, (label, value) in enumerate((('Shuffle', 'Off'), ('Repeat', 'Off'), ('Theme', 'Dark' if th.dark else 'Light'))):
         y = row_y(i); rh = row_y(i + 1) - y; selected = i == 2; fg = (255,)*3 if selected else th.fg
         if selected: selection(im, y, rh, th, 160)
         vw = min(72, s.font.width(value, 16))
         s.text(im, 8, y + rh / 2, s.clip(label, 18, 160 - 8 - 8 - vw - 12), 18, fg)
-        s.text(im, 152, y + rh / 2, value, 16, fg if selected else (0x0C, 0x62, 0xD2), 'r')
+        s.text(im, 152, y + rh / 2, value, 16, fg if selected else th.value, 'r')
     return im
 
 def mode_mark(th, name):
@@ -258,7 +260,7 @@ def tilt(art, bg, o):
 
 def screen_now(s, th, sh, shuffle=False, cjk=False, mode='time', meta=None, art=None):
     """mode: 'time' the progress bar, 'volume' the volume bar (ip.vol_until), 'scrub' the scrubber's knob (ip.scrub)."""
-    o = pod_ui.OFFSETS
+    o = OFFSETS
     art_in = art
     im = Image.new('RGBA', (W, sh), th.bg + (255,)); title_bar(s, im, th, 'Now Playing')
     side = o["IP_ART"]
@@ -279,9 +281,9 @@ def screen_now(s, th, sh, shuffle=False, cjk=False, mode='time', meta=None, art=
     py, bh, tx0, tw, gap = o['IP_NP_BAR_Y'], o['IP_NP_BAR_H'], o['IP_NP_TRACK_X'], o['IP_NP_TRACK_W'], o['IP_NP_TIME_GAP']
     knob = int(tw * 0.34); fw = int(tw * 0.62) if mode == 'volume' else 0 if mode == 'scrub' else knob   # the scrubber's track is empty (ip_np_strip kind 1)
     for i in range(bh):   # ip_bar_row
-        bar_row(im, py + i, i, tx0, tw, fw, 255, th.bg)
+        bar_row(im, py + i, i, tx0, tw, fw, 255, th)
     for i in range(o['IP_NP_BAR_REFLECT'] - 1):   # one clear row, then the mirror from 22 %
-        bar_row(im, py + bh + 1 + i, bh - 1 - i, tx0, tw, fw, (o['IP_NP_BAR_REFLECT'] - 1 - i) * 56 // (o['IP_NP_BAR_REFLECT'] - 1), th.bg)
+        bar_row(im, py + bh + 1 + i, bh - 1 - i, tx0, tw, fw, (o['IP_NP_BAR_REFLECT'] - 1 - i) * 56 // (o['IP_NP_BAR_REFLECT'] - 1), th)
     if mode == 'shuffle':   # ip_shuf_strip: the shuffle slider in the bar's place (the bar drawn above is painted over here)
         ImageDraw.Draw(im).rectangle((0, py - 6, W - 1, py + bh + o['IP_NP_BAR_REFLECT'] + 2), fill=th.bg + (255,))
         shuffle_strip(s, im, th, o, 1)
@@ -317,12 +319,12 @@ def diamond(im, x, y, k, bg, refl):
     for r in range(refl - 1): row(top + bh + 1 + r, bh - 1 - r - bh // 2, (refl - 1 - r) * 56 // (refl - 1))
 
 NP_BLUE = (0x7e97d7, 0x87abff, 0x769efa, 0x6e9cf6, 0x6c9df4, 0x6ba1f8, 0x66a3ff, 0x3d89eb, 0x3698f9, 0x33a3ff, 0x37b0ff, 0x42b4fd, 0x5cbbff, 0x5c9ed0)
-NP_GREY = (0xe1, 0xfb, 0xff, 0xfa, 0xf6, 0xf4, 0xf0, 0xe8, 0xe3, 0xe5, 0xee, 0xf2, 0xed, 0xc5)
+NP_GREY = [[int(v, 16) for v in row.split(',')] for row in re.findall(r'\{(0x[^{}]*)\}', re.search(r'ip_bar_grey\[2\]\[IP_NP_BAR_H\] = \{(.*?)\};', open(os.path.join(build.ROOT, 'patch', 'ipod.c')).read(), re.S)[1])]   # Light, Dark
 
-def bar_row(im, y, i, x0, tw, fw, alpha, bg):
+def bar_row(im, y, i, x0, tw, fw, alpha, th):
     """patch/ipod.c ip_bar_row: the fill (a darker rim on its left, a dark then a light column where it ends), then the sunken grey track; alpha mixes into bg."""
     mix = lambda a, b, t: tuple(p + (q - p) * t // 256 for p, q in zip(a, b))
-    fill = hexrgb(NP_BLUE[i]); track = (NP_GREY[i],) * 3
+    fill = hexrgb(NP_BLUE[i]); track = (th.grey[i],) * 3; bg = th.bg
     rim, glint = mix(fill, (0x7a, 0x96, 0xb8), 77), mix(fill, (0xd0,) * 3, 102)
     fill, track, rim, glint = (mix(bg, c, alpha) for c in (fill, track, rim, glint))
     for x in range(tw):
@@ -349,22 +351,22 @@ def shuffle_strip(s, im, th, o, cur, thumb=None):
         inn = 2 if r in (0, h - 1) else 1 if r in (1, h - 2) else 0
         d.line((tx0 + inn, top + r, tx0 + tw - inn - 1, top + r), fill=rim + (255,))
         if 0 < r < h - 1:
-            c = {1: (0xc8,) * 3, 2: (0xd6,) * 3, 3: (0xe0,) * 3}.get(r) or lerp((0xe6,) * 3, (0xf2,) * 3, r - 4, h - 6)
+            g = th.groove; c = (g[r - 1],) * 3 if r < 4 else lerp((g[3],) * 3, (g[4],) * 3, r - 4, h - 6)
             d.line((tx0 + inn + 1, top + r, tx0 + tw - inn - 2, top + r), fill=c + (255,))
     x = tx0 + int((cur if thumb is None else thumb) * slot)
     for r in range(h):   # the rail's full height, over its rim, with its cut corners
         inn = 2 if r in (0, h - 1) else 1 if r in (1, h - 2) else 0
-        i = r * len(NP_GREY) // h  # the progress bar's gloss, row for row: its track's greys tinted with a little of its fill's blue
-        face = mix((NP_GREY[i],) * 3, hexrgb(NP_BLUE[i]), 24)
+        i = r * len(NP_BLUE) // h  # the progress bar's gloss, row for row: its track's greys tinted with a little of its fill's blue
+        face = mix((th.grey[i] + (0x1e if th.dark else 0),) * 3, hexrgb(NP_BLUE[i]), 24)
         d.line((x + inn, top + r, x + slot - inn - 1, top + r), fill=mix(face, (0xa9, 0xb1, 0xbc), 128) + (255,))
         d.line((x + inn + 1, top + r, x + slot - inn - 2, top + r), fill=face + (255,))
     for i, t in enumerate(('Off', 'Songs', 'Albums')):
-        s.text(im, tx0 + i * slot + slot // 2, py - 1 - o['IP_SHUF_TEXT_UP'] + 11, t, 14, (0x0C, 0x62, 0xD2) if i == cur else th.np, 'm')
+        s.text(im, tx0 + i * slot + slot // 2, py - 1 - o['IP_SHUF_TEXT_UP'] + 11, t, 14, th.chosen if i == cur else th.np, 'm')
 
 def screen_lyrics(s, th, sh, cjk=False, top=0):
     """patch/ipod.c ip_lyr_paint (the iPod's lyrics view): the song in the title bar; a small cover, the album (14) and the bold artist (18) beside it; the wrapped lines
     (15 px, IP_LY_LINE apart) under it; the whole page scrolled `top` lines; a thin scroll bar at the right edge. The lines are made-up sample text."""
-    o = pod_ui.OFFSETS
+    o = OFFSETS
     im = Image.new('RGBA', (W, sh), th.bg + (255,))
     side = o["IP_ART"]
     art = Image.new('RGB', (side, side)); p = art.load()
@@ -409,7 +411,7 @@ def screen_lyrics(s, th, sh, cjk=False, top=0):
 def screen_cf(s, th, sh, caption=('Kind of Blue', 'Miles Davis')):
     """An approximation of the Cover Flow screen (patch/ipod_cf.c; the real renderer is the host-built one of test/coverflow.py): the IPCF_* numbers place an IPCF_ART px centre cover at
     IPCF_TOP under the bar, trapezoid side covers at IPCF_X1 / IPCF_XS, the reflection IPCF_REFLECT rows, the two caption lines at IPCF_CAP_Y."""
-    o = pod_ui.OFFSETS
+    o = OFFSETS
     im = Image.new('RGBA', (W, sh), th.bg + (255,)); art, top, y0 = o['IPCF_ART'], o['IPCF_TOP'], o['IPCF_FRAME_Y']
     for k in (-3, -2, -1, 3, 2, 1, 0):
         rgb = ALBUMS[(k + 3) % len(ALBUMS)][1]
@@ -495,7 +497,7 @@ def main():
     for i, im in enumerate(modes): strip.paste(im, (i * (W + pad), 0))
     save_true(strip, os.path.splitext(out)[0] + '-np-modes.png')
     # The shuffle slider's choices and the thumb mid-glide (Off -> Songs), the bar's row only.
-    o = pod_ui.OFFSETS; rows = []
+    o = OFFSETS; rows = []
     for cur, thumb in ((0, None), (1, 0.5), (1, None), (2, None)):
         im = Image.new('RGBA', (W, 240), th.bg + (255,)); shuffle_strip(s, im, th, o, cur, thumb)
         rows.append(im.crop((0, o['IP_NP_BAR_Y'] - 14, W, o['IP_NP_BAR_Y'] + 30)).convert('RGB'))
@@ -535,8 +537,8 @@ def main():
         animation += [frame(s, th, fn(ms), 240).convert('RGB') for ms in range(0, duration + 1, 40)]
     animation[0].save(stem + '-transition.gif', save_all=True, append_images=animation[1:], duration=40, loop=0)
     # The cover pane: a cover pans linearly for 7.5 s, the next fades in 6 s after it began over 1.5 s (smoothstep), both panning; whole-pixel windows of one scaled cover each.
-    r_, x0 = pod_ui.OFFSETS['IP_PANE_R'], 40
-    pan_, hold_, fade_ = (pod_ui.OFFSETS[k] for k in ('IP_PANE_PAN_MS', 'IP_PANE_HOLD_MS', 'IP_PANE_FADE_MS'))
+    r_, x0 = OFFSETS['IP_PANE_R'], 40
+    pan_, hold_, fade_ = (OFFSETS[k] for k in ('IP_PANE_PAN_MS', 'IP_PANE_HOLD_MS', 'IP_PANE_FADE_MS'))
     a_art, b_art = cover((70, 110, 190), 264), cover((190, 90, 120), 264)
     def window(art, pos):
         """The pane's 160 x 240 window at pos / 256 px: each pixel the linear mix of its source column and the next (a bilinear sample on an exact row), as ip_pane_frame."""
@@ -572,7 +574,7 @@ def main():
     ref = Image.new('RGBA', (W, 120), (255, 255, 255, 255))
     stops(ref, (0, 0, W, 25), list(zip((0, 42, 47, 100), [hexrgb(h) for h in (0xFDFDFD, 0xE7E7E7, 0xD8D8D8, 0xABABAB)])))
     stops(ref, (0, 40, W, 67), [(0, hexrgb(0x3EABE3)), (25, hexrgb(0x37A0E0)), (50, hexrgb(0x2C97DC)), (75, hexrgb(0x218CD6)), (100, hexrgb(0x1584D3))])
-    battery(ref, 8, 6, th); battery(ref, 50, 6, th, 0.15, True); play_glyph(ref, 100, 5)
+    battery(ref, 8, 6, th); battery(ref, 50, 6, th, 0.15, True); play_glyph(ref, th, 100, 5)
     for i in range(14): ImageDraw.Draw(ref).line((8, 80 + i, 8 + 150, 80 + i), fill=hexrgb(0x3698F9) + (255,))
     sheet2 = Image.new('RGB', (W, 240), (42,) * 3)
     ours = screen_main(s, th, 240).crop((0, 0, 160, 120)); sheet2.paste(ours.convert('RGB'), (0, 0)); sheet2.paste(ref.crop((0, 0, W, 120)).convert('RGB'), (0, 120))
@@ -580,7 +582,7 @@ def main():
     # The battery at 100, 60 and 20 % (the title bar's right end, in both appearances' screen), 6 x.
     cells = []
     for pct in (1.0, 0.6, 0.2):
-        bar = Image.new('RGBA', (70, pod_ui.OFFSETS['IP_BAR_H']), th.bg + (255,)); title_bar(s, bar, th, '', width=70, state='playing', pct=pct); cells.append(bar.resize((420, 6 * pod_ui.OFFSETS['IP_BAR_H']), Image.NEAREST))
+        bar = Image.new('RGBA', (70, OFFSETS['IP_BAR_H']), th.bg + (255,)); title_bar(s, bar, th, '', width=70, state='playing', pct=pct); cells.append(bar.resize((420, 6 * OFFSETS['IP_BAR_H']), Image.NEAREST))
     levels = Image.new('RGB', (3 * 420 + 4 * 8, 160), (42,) * 3)
     for i, c in enumerate(cells): levels.paste(c.convert('RGB'), (8 + i * 428, 8))
     save_true(levels, stem + '-battery.png')

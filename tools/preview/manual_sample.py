@@ -59,7 +59,7 @@ PLAYLISTS = [('Road Trip', ('Evolve', 'Loud', 'Doo-Wops & Hooligans', 'Hotel Cal
              ('Sunday Morning', ('Golden Hour', 'Rumours', "Harry's House", 'Pet Sounds'))]
 
 # What plays in a shot, (album, track) and the (album, track) pairs queued after it: another artist on every page, with a colourful cover; the other shots play NOW
-PLAYS = {'home-shelf': ("Harry's House", 'As It Was'), 'home-pins': ('Rumours', 'Dreams'), 'home-pins-light': ('Pet Sounds', "Wouldn't It Be Nice"),
+PLAYS = {'home-shelf': ("Harry's House", 'As It Was'), 'home-shelf-light': ("Harry's House", 'As It Was'), 'home-pins': ('Rumours', 'Dreams'), 'home-pins-light': ('Pet Sounds', "Wouldn't It Be Nice"),
          'daily-mix-home': ('Doo-Wops & Hooligans', 'Just the Way You Are'), 'stats-home': ('Evolve', 'Believer'),
          'cc-music': ('Currents', 'Let It Happen'), 'lock-large': ('Lover', 'Cruel Summer'), 'lock-mini': ('÷', 'Shape of You'),
          'now-playing-light': ('Golden Hour', 'Slow Burn'), 'np-details': ('Life in Cartoon Motion', 'Grace Kelly'), 'cover-lookup': ('Thriller', 'Billie Jean'),
@@ -70,8 +70,9 @@ PLAYS = {'home-shelf': ("Harry's House", 'As It Was'), 'home-pins': ('Rumours', 
          'queue-history': ('Happier Than Ever', 'my future', (('SOUR', 'deja vu'), ('Golden Hour', 'Butterflies'), ('Loud', 'Fading'))),
          'cassette': ('Hotel California', 'Hotel California'), 'cassette-cover': ('SOUR', 'good 4 u'), 'vinyl': ('Supernatural', 'Smooth'),
          'vu-meter': ('Random Access Memories', 'Get Lucky'), 'lyrics-mode': ('After Hours', 'Blinding Lights'), 'pod': ('Dookie', 'Basket Case'),
-         'pod-music': ('Loud', 'Only Girl (In The World)'), 'pod-cf': ('Abbey Road', 'Here Comes the Sun'),
-         'pod-coverflow': ('Abbey Road', 'Here Comes the Sun'), 'pod-now': ('Nevermind', 'Come as You Are'), 'radio-np': ('Homogenic', 'Jóga')}
+         'pod-music': ('Loud', 'Only Girl (In The World)'), 'pod-cf': ('Happier Than Ever', 'my future'),
+         'pod-coverflow': ('Rumours', 'Dreams'), 'pod-now': ('Nevermind', 'Come as You Are'),
+         'pod-music-dark': ('Evolve', 'Believer'), 'pod-cf-dark': ('Lover', 'Cruel Summer'), 'pod-now-dark': ('Currents', 'Let It Happen'), 'radio-np': ('Homogenic', 'Jóga')}
 
 
 def tracks():

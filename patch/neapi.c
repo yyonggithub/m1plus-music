@@ -491,8 +491,8 @@ static int ne_fetch(ne_job_t *job, const char *path, const char *form, const cha
     r.redirs = 0;
     r.connect_s = 10;
     r.total_s = job->kind == NE_KIND_SCROBBLE ? 8 : 25;
-    r.post = form ? form : "";
-    r.post_len = ne_strlen(r.post);
+    r.post_body = form ? form : "";
+    r.post_len = ne_strlen(r.post_body);
     int rc = net_perform(&r);
     if (rc != 0) {
         if (buf.buf) free(buf.buf);

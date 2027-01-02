@@ -9,8 +9,8 @@ What the mod persists on flash and card, the Settings Files and Cache pages, and
 - Switches and pickers save before they update their image or check; a failed save changes neither. Reading
   settings never writes them.
 - `set_read(path, default)` (`patch/home.c`) reads every one-character file: the character of a file that is
-  exactly `x` or `x\n`, else the default. `home-menu`, `pulldown-tiles`, `search-history` and `m1plus-start`
-  have their own parsers.
+  exactly `x` or `x\n`, else the default. `home-menu`, `pulldown-tiles`, `search-history`, `m1plus-start` and the
+  Songs page's view records have their own parsers.
 - Feature settings live in `/mnt/data/m1plus/` (`SET_DIR`). `home_write_atomic` makes the folder when missing
   and fsyncs it after the rename.
 - The boot guard's files stay directly in `/mnt/data/` (`m1plus-start`, `m1plus-run`, `m1plus-bad`,
@@ -34,7 +34,7 @@ anything other than the listed values.
 | `battery-charge-limit` | Charge Limit | `0` 80 %, `1` 85 %, `2` 90 %, `3` 95 %; else no limit ([charging](charging.md)) |
 | `battery-history` | Battery History | `1` on; else off; data in `battery-history.bin` ([batthist](batthist.md)) |
 | `battery-percentage` | Battery Percentage | `1` on; else off ([battery](battery.md)) |
-| `bluetooth-sync-volume` | Sync Volume | `0` off; else on ([btsync](btsync.md)) |
+| `bluetooth-sync-volume` | Sync Volume | `0` off (Regular), `F` off (Fine), `2` on (Fine); else on (Regular) ([btsync](btsync.md)) |
 | `buttons-swap` | Swap Prev / Next | `1` on; else off ([keyspower](keyspower.md#swap-prev--next)) |
 | `buttons-seek` | Hold to Seek | `0` off; else on ([keyspower](keyspower.md#hold-to-seek)) |
 | `double-tap-wake` | Tap to Wake: Double Tap | `1` on; else stock's `DOUBLEWAKE` decides ([keyspower](keyspower.md)) |
@@ -78,7 +78,7 @@ anything other than the listed values.
 | `playlists-meta` | Playlist times | text, one line per playlist (id, three times, name); never overwritten when unreadable |
 | `playlists-view` | Playlists view | `0` list; else grid |
 | `podcasts-sort` | Podcast shows order | `0` Latest Episode, `1` Title, `2` Last Refreshed, `a`..`c` reversed; else Latest Episode ([podcasts](podcasts.md)) |
-| `pod-appearance` | Pod Appearance | `1` Dark; else Light |
+| `pod-appearance` | Pod Theme | `1` Dark, `2` System; else Light |
 | `podcast-online-search` | Podcast Discover | `0` off; else on |
 | `podcast-delete-played` | Auto-Delete Played | `1` on; else off |
 | `podcast-directory` | Podcast Directory | `1` Podcast Index; else Apple Podcasts |
@@ -87,11 +87,14 @@ anything other than the listed values.
 | `pulldown-tiles` | Control Center | [pulldown](pulldown.md#tiles-hide-show-and-reorder) |
 | `radio-recent` | Recent stations | `.m3u` of up to 10, newest first ([radio](radio.md)) |
 | `radio-view` | Radio view | `1` grid; else list |
-| `recently-added-view` | Recently Added view | `1` albums grid; else songs ([recent-albums](recent-albums.md)) |
+| `recently-added-view`, `genre-view`, `hi-res-view`, `tidal-downloads-view`, `subsonic-downloads-view` | Recently Added / Genre / Hi-Res / TIDAL & Subsonic Downloads view | five characters, such as `1g210` ([songs](songs.md#albums-and-songs)) |
 | `scrobbling` | Scrobbling | `1` on; else off; read once by the first poll ([scrobble](scrobble.md)) |
 | `scrobble-auto` | Auto Upload | `1` on; else off; read once by the first status bar tick |
 | `search-history` | Recent searches | up to 5 UTF-8 lines, newest first; malformed = none ([search](search.md)) |
 | `songs-sort-rev` | Songs direction | `a` Z-A (Title, File Name, Format); Recently Added uses stock's `sort_flag` 3 / 4 ([songs](songs.md)) |
+| `subsonic-autoplay` | Subsonic Autoplay | `1` on; else off ([subsonic](subsonic.md#autoplay-and-artist-radio)) |
+| `subsonic-cache-size` | Subsonic Audio Cache Size | a digit, `ac_mb`; missing 1 GB ([subsonic](subsonic.md#playback-and-the-queue)) |
+| `subsonic-songs-sort` | Subsonic Songs order | `0` Recently Added, `1` Title, `2` Artist, `3` Album, `a`..`d` reversed; else Title ([songs](songs.md#a-library-source)) |
 | `vinyl-base` | Vinyl base | `1` Snow; else Graphite ([vinyl](vinyl.md)) |
 | `vinyl-record` | Vinyl record | `1` Cover; else Black |
 | `led-dynamic` | Dynamic LED | `1`..`6` theme; `0` or missing off ([display](display.md#sample-rate)) |

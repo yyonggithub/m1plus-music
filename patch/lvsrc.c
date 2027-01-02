@@ -10,7 +10,9 @@ static int lsrc_busy __attribute__((section(".scratch"))); /* the confirm is up 
 static int lsrc_drop __attribute__((section(".scratch"))); /* the touches it left go */
 
 static unsigned lsrc_dl(const lsrc_t *s) {
-    return s->which == LS_DOWNLOADED && s->src->dl_rows ? s->src->dl_rows(s->src, (int *)0) : 0;
+    return (s->dls || s->which == LS_DOWNLOADED || s->which == LS_DOWNLOADING) && s->src->dl_rows
+               ? s->src->dl_rows(s->src, (int *)0)
+               : 0;
 }
 
 void lsrc_mark(lsrc_t *s) {
@@ -31,6 +33,13 @@ int lsrc_poll(lsrc_t *s) {
         return LSRC_PAINT;
     }
     return lvu_busy() || lvm_up() ? LSRC_SAME : LSRC_READ;
+}
+
+void lsrc_front(lsrc_t *s, lvs_t *art) {
+    s->look = time_now_ms(); /* (the next tick looks at gen) */
+    if (!art || !art->tex) return;
+    ls_cover_reset(&s->covers);
+    lvs_drop_missing(art);
 }
 
 int lsrc_cover(lsrc_t *s, void *rec, unsigned key, char url[80]) {

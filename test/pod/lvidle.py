@@ -106,22 +106,34 @@ def cover_tests(ctx):
     advance(m, 6000)
     expect(idle_mode(m) == 0, '6 s after touch (13 s total): touch reset the 10 s countdown')
 
-    # 3. Triggers after 10 s of uninterrupted playing -> fullscreen 320x320 centered cover
+    # 3. Triggers after 10 s of uninterrupted playing -> fullscreen 320x320 cover + centered title/artist
     advance(m, 5000)
     m.settle()
     expect(idle_mode(m) == 1, f'after 10 s idle playing: enters LVN_IDLE_COVER (mode={idle_mode(m)})')
     f = m.frame()
     b = L.box(f, green)
-    expect(f != normal and b and b[0] == 0 and b[2] == W - 1 and 65 <= b[1] <= 75 and 375 <= b[3] <= 385,
-           f'renders centered 320x320 cover at y=65..384 ({b})')
-    expect(m.px(160, 20) != L.rgba(255, 255, 255) and m.px(160, 420) != L.rgba(255, 255, 255),
+    expect(f != normal and b == (0, 33, 319, 352),
+           f'renders 320x320 cover at y=33..352 ({b})')
+    expect(m.px(160, 20) != L.rgba(255, 255, 255) and m.px(160, 435) != L.rgba(255, 255, 255),
            'grabber and controls are hidden')
+
+    def text_xs(frame, y0, y1, pred):
+        return [x for y in range(y0, y1) for x in range(W) if pred(frame[(y * W + x) * 4:(y * W + x) * 4 + 3])]
+
+    def centred(xs): return bool(xs) and abs((min(xs) + max(xs)) // 2 - W // 2) <= 6
+
+    bright = lambda rgb: max(rgb) > 150
+    tx = text_xs(f, 371, 395, bright)
+    ax = text_xs(f, 395, 417, bright)
+    expect(centred(tx) and centred(ax),
+           f'idle cover shows centered title and artist below art (title={tx and (min(tx), max(tx))}, artist={ax and (min(ax), max(ax))})')
+    idle_text_band = f[371 * W * 4:417 * W * 4]
 
     # 4. Keep Screen On resets backlight countdown while in idle cover
     advance(m, 2500)
     expect((0, 0, 1) in m.awake, f'Keep Screen On resets screen-off timer ({m.awake})')
 
-    # 5. Rests without burning 60 FPS even as track position advances
+    # 5. Rests without burning 60 FPS even as track position advances or playback pauses with Cover Shrink
     m.areas = []
     m.pt = (45, 200, 1)
     quiet = 0
@@ -129,6 +141,20 @@ def cover_tests(ctx):
         m.tick()
         quiet += not m.areas
     expect(quiet == 15 and not m.moving(), f'settled idle cover rests without redundant draws ({quiet}/15)')
+
+    m.status = 3   # pause while settled in idle cover: now.z has no effect at idle_p == 1
+    m.tick(1, us=500_000)   # lvp_look() observes the pause and queues its single state sync
+    m.tick(1)   # flush that sync; size_moves() must not keep redrawing afterward
+    pause_draws = 0
+    for _ in range(25):
+        m.areas = []
+        m.tick()
+        pause_draws += bool(m.areas)
+    expect(pause_draws == 0 and not m.moving(),
+           f'pausing in settled idle cover triggers zero size_moves redraws (draws={pause_draws})')
+    m.status = 2
+    m.tick(1, us=500_000)
+    m.tick(1)
 
     # 6. Wide art with the same green centre crop as track 1 must still reveal both red edges.
     L.alone(m, 2)
@@ -139,8 +165,13 @@ def cover_tests(ctx):
     m.tick(40); m.settle()
     f = m.frame()
     edges, centre = L.box(f, red), L.box(f, green)
-    expect(idle_mode(m) == 1 and edges == (0, 118, 319, 330) and centre == (54, 118, 265, 330),
+    # Catmull-Rom 4-tap upscaling (300x200 -> 320x213) blends 1 px on each side of the red/green seam
+    expect(idle_mode(m) == 1 and edges == (0, 86, 319, 298) and centre == (55, 86, 264, 298),
            f'idle track change fits the whole 3:2 cover ({edges}, {centre})')
+    tx2 = text_xs(f, 371, 395, bright)
+    ax2 = text_xs(f, 395, 417, bright)
+    expect(centred(tx2) and centred(ax2) and f[371 * W * 4:417 * W * 4] != idle_text_band,
+           f'idle track change updates and re-centers title/artist (title={tx2 and (min(tx2), max(tx2))}, artist={ax2 and (min(ax2), max(ax2))})')
 
     # 7. Tap anywhere (even over play button / grabber) exits cleanly without pressing buttons
     m.did.clear()
@@ -152,13 +183,25 @@ def cover_tests(ctx):
     expect(not L.box(m.frame(), red) and b_back and b_back[0] == O['NP_ART_X'] and b_back[2] < W - 20,
            f'cover returns smoothly to normal Now Playing placement ({b_back})')
 
+    # A second tap while the controls are still faded out reaches none of them
+    for name, x, y in (('play button', 160, 405), ('progress bar', 80, 360)):
+        m.call(PSYMS['lvn_idle_set'], a0=1, count=200_000_000)
+        m.settle()
+        m.did.clear()
+        m.tap_at(x, y)
+        leaving = idle_mode(m) == 0 and m.moving()
+        m.tap_at(x, y)
+        m.settle()
+        expect(leaving and idle_mode(m) == 0 and m.up() == 1 and not m.did,
+               f'double tap over the {name} only exits idle cover (leaving={leaving}, did={m.did})')
+
     # 8. Keep Screen On disabled: does not call reset_poweroptions_timer
     m.fs[AWAKE_FILE] = b'0\n'
     m.awake.clear()
     advance(m, 11000); m.settle()
     advance(m, 2500)
     expect(idle_mode(m) == 1 and not m.awake, f'Keep Screen On off: no backlight reset ({m.awake})')
-    expect(L.box(m.frame(), red) == (0, 118, 319, 330), 're-entering idle restores the full wide cover')
+    expect(L.box(m.frame(), red) == (0, 86, 319, 298), 're-entering idle restores the full wide cover')
 
     # Portrait art first loaded during normal playback: fit it only once idle begins.
     m.tap_at(160, 200); m.settle()
@@ -169,12 +212,68 @@ def cover_tests(ctx):
     expect(not L.box(m.frame(), red), 'normal playback still uses the square centre crop')
     advance(m, 12000); m.settle()
     b = L.box(m.frame(), red)
-    expect(idle_mode(m) == 1 and b == (53, 65, 265, 384), f'idle fits portrait art loaded before entry ({b})')
+    expect(idle_mode(m) == 1 and b == (53, 33, 265, 352), f'idle fits portrait art loaded before entry ({b})')
 
     # 9. Destroy while in idle cover: zero bitmap/heap leaks
     m.destroy()
-    expect(list(m.owned.values()) == [65536] and not m.bitmaps,
-           f'destroy while in idle cover frees everything ({list(m.owned.values())}, {m.bitmaps})')
+    expect(L.kept(m) == [65536] and not m.bitmaps,
+           f'destroy while in idle cover frees everything ({L.kept(m)}, {m.bitmaps})')
+
+    # 10. Status bar off + Light theme: cover at y=18..337, dark title/artist ink centered at y=356..401
+    m_lit = LVI(bare=True)
+    m_lit.fs['/mnt/data/m1plus/appearance-background'] = b'2\n'
+    set_idle(m_lit, 1)
+    m_lit.album()
+    m_lit.tap_at(120, L.NP_ROW); m_lit.settle()
+    m_lit.reports(1); m_lit.tick(80); m_lit.settle()
+    advance(m_lit, 11000); m_lit.settle()
+    fl = m_lit.frame()
+    bl = L.box(fl, green)
+    dark = lambda rgb: max(rgb) < 110
+    ltx = text_xs(fl, 356, 380, dark)
+    lax = text_xs(fl, 380, 402, dark)
+    expect(idle_mode(m_lit) == 1 and bl == (0, 18, 319, 337) and centred(ltx) and centred(lax),
+           f'Light bare idle cover places art at 18..337 with centered dark title/artist (box={bl}, title={ltx and (min(ltx), max(ltx))}, artist={lax and (min(lax), max(lax))})')
+    long_rec = m_lit.record(title='A Very Long Track Title That Must Scroll In Idle Cover Mode', artist='Artist',
+                            path='/mnt/mmc/Music/long.flac')
+    m_lit.play([long_rec], 0); m_lit.tick(40); m_lit.settle()
+    before_roll = m_lit.frame()[356 * W * 4:380 * W * 4]
+    advance(m_lit, 3600, step=50)
+    expect(idle_mode(m_lit) == 1 and m_lit.frame()[356 * W * 4:380 * W * 4] != before_roll,
+           'long title rolls horizontally while settled in idle cover')
+    m_lit.destroy()
+    expect(L.kept(m_lit) == [65536] and not m_lit.bitmaps,
+           f'Light idle cover clean destroy ({L.kept(m_lit)}, {m_lit.bitmaps})')
+
+    # 11. Entering idle cover with a long title: the artist never crosses the progress bar,
+    #     and the title never widens towards the Fav button.
+    m_tr = LVI(bare=False)
+    set_idle(m_tr, 1)
+    m_tr.album()
+    m_tr.tap_at(120, L.NP_ROW); m_tr.settle()
+    long_tr = m_tr.record(title='A Very Long Track Title That Would Collide With Fav Button',
+                          artist='Artist Name Crossing Bar', path='/mnt/mmc/Music/tr.flac')
+    m_tr.play([long_tr], 0)
+    m_tr.pt = (0, 200, 1)
+    m_tr.tick(40); m_tr.settle()
+    m_tr.call(PSYMS['lvn_idle_set'], a0=1, count=200_000_000)
+    bar_hit = fav_hit = 0
+    for _ in range(45):
+        m_tr.tick(1)
+        ft = m_tr.frame()
+        # y=356..369 is the progress bar band (BAR_Y=363); with pt=0 the bar is dim, so bright text pixels mean overlap
+        if text_xs(ft, 356, 370, lambda rgb: max(rgb) > 120):
+            bar_hit += 1
+        # x=210..215 is the empty gap between the title's line and the Fav disc; the growing cover has little red
+        fav_hit += any(min(ft[(y * W + x) * 4:(y * W + x) * 4 + 3]) > 100 for y in range(307, 328) for x in range(210, 216))
+        if not m_tr.moving():
+            break
+    expect(idle_mode(m_tr) == 1 and bar_hit == 0,
+           f'idle cover enter transition never draws text across progress bar band (hits={bar_hit})')
+    expect(fav_hit == 0, f'idle cover enter transition never widens the title over the Fav button (hits={fav_hit})')
+    m_tr.destroy()
+    expect(list(m_tr.owned.values()) == [65536] and not m_tr.bitmaps,
+           f'transition test clean destroy ({list(m_tr.owned.values())}, {m_tr.bitmaps})')
 
 
 def lyrics_tests(ctx):
@@ -221,8 +320,8 @@ def lyrics_tests(ctx):
     advance(m2, 10500); m2.settle()
     expect(idle_mode(m2) == 1, 're-entered fallback idle cover before destroy')
     m2.destroy()
-    expect(list(m2.owned.values()) == [65536] and not m2.bitmaps,
-           f'destroy in idle lyrics frees everything ({list(m2.owned.values())}, {m2.bitmaps})')
+    expect(L.kept(m2) == [65536] and not m2.bitmaps,
+           f'destroy in idle lyrics frees everything ({L.kept(m2)}, {m2.bitmaps})')
     m.destroy()
     expect(list(m.owned.values()) == [65536] and not m.bitmaps,
            f'clean destroy after idle lyrics exit ({list(m.owned.values())}, {m.bitmaps})')
@@ -246,4 +345,178 @@ def dispatch_tests(ctx):
                f'choice {choice}: clean destroy ({list(m.owned.values())})')
 
 
-SECTIONS = [off_tests, cover_tests, lyrics_tests, dispatch_tests]
+HI_TMP = '/tmp/m1plus-npcover.jpg'
+
+
+class LVIW(LVI):
+    """LVI with helpers to publish hook 59's 320 px cover and verify Now Playing never touches cc_build."""
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.handlers[PSYMS['cc_build_open']] = 'spy_build_open'
+        self.w_opens = 0
+
+    def _hook(self, u, address, size, _):
+        if self.handlers.get(address) == 'spy_build_open':
+            self.w_opens += 1
+            u.reg_write(UC_MIPS_REG_V0, 0)
+            u.reg_write(UC_MIPS_REG_PC, u.reg_read(UC_MIPS_REG_RA))
+            return
+        return super()._hook(u, address, size, _)
+
+    def set_hi(self, rec, w, h, pixels, raw=None):
+        """Publish hook 59's 320 px transient cover for rec into play_cov + HI_TMP."""
+        path = self.read_cstr(self.word(rec + O['REC_PATH']))
+        b = PSYMS['play_cov']
+        self.setword(b, 2); self.setword(b + 4, 1); self.setword(b + 8, 1)
+        self.u.mem_write(b + 12, path.encode() + b'\0')
+        self.present.add(HI_TMP)
+        self.files[HI_TMP] = len(raw) if raw is not None else len(pixels)
+        if raw is not None:
+            self.fs[HI_TMP] = raw
+        if pixels is not None:
+            self.images['file://' + HI_TMP] = (w, h, pixels)
+        else:
+            self.images.pop('file://' + HI_TMP, None)
+
+    def clear_hi(self):
+        b = PSYMS['play_cov']
+        self.setword(b, 2); self.setword(b + 4, 0); self.setword(b + 8, 0)
+        self.u.mem_write(b + 12, b'\0')
+        self.present.discard(HI_TMP)
+        self.files.pop(HI_TMP, None)
+        self.fs.pop(HI_TMP, None)
+        self.images.pop('file://' + HI_TMP, None)
+
+
+def pattern_rgba(w, h):
+    """High-contrast 1 px pattern so any unintended scaling/blur is detectable bit-for-bit."""
+    out = bytearray(w * h * 4)
+    for y in range(h):
+        for x in range(w):
+            i = (y * w + x) * 4
+            out[i] = (x * 7 + y * 3) & 255
+            out[i + 1] = (x * 5 + y * 11) & 255
+            out[i + 2] = (x ^ y) & 255
+            out[i + 3] = 255
+    return bytes(out)
+
+
+def open_np_w(choice=1, bare=False, hi=None):
+    m = LVIW(bare=bare)
+    set_idle(m, choice)
+    m.album()
+    m.w_opens = 0
+    m.tap_at(120, L.NP_ROW)
+    m.settle()
+    if hi is not None:
+        m.set_hi(m.songs[1], *hi)
+    m.reports(1)
+    m.tick(40)
+    m.settle()
+    return m
+
+
+def hires_cover_tests(ctx):
+    """Hook 59's 320 px cover sharpens Status Bar off (280 px) and Idle Display Album Cover (320 px) in one step,
+    without touching the shared cover cache worker."""
+    expect = ctx.expect
+    pat320 = pattern_rgba(320, 320)
+    pat_px = lambda x, y: struct.unpack_from('<I', pat320, (y * 320 + x) * 4)[0]
+    green = L.rgba(10, 200, 30)
+    samples = [(0, 0), (1, 0), (159, 159), (160, 160), (319, 0), (319, 319)]
+
+    # 1. Status Bar OFF (bare=True, 280 px): decodes HI_TMP directly (no cc_build_open) and renders bit-exact
+    #    320x320 1:1 fullscreen Idle Cover at y=18..337.
+    m = open_np_w(choice=1, bare=True, hi=(320, 320, pat320))
+    expect(m.w_opens == 0 and m.px(160, 140) != green and m.px(80, 90) != m.px(200, 200),
+           f'bare=True decodes 320 px HI_TMP directly with zero worker opens ({m.w_opens}, {m.px(160, 140):#x})')
+    advance(m, 10500); m.settle()
+    bad = [(x, y, m.px(x, 18 + y), pat_px(x, y)) for x, y in samples if m.px(x, 18 + y) != pat_px(x, y)]
+    expect(idle_mode(m) == 1 and not bad and m.w_opens == 0, f'bare=True fullscreen Idle Cover is 1:1 bit-exact 320x320 ({bad[:2]})')
+    m.destroy()
+    expect(list(m.owned.values()) == [65536] and not m.bitmaps, f'bare=True clean destroy ({list(m.owned.values())})')
+
+    # 2. Status Bar ON (bare=False, 264 px): uses HI_TMP directly and enters 1:1 320x320 Idle Cover at y=33..352;
+    #    non-square 320x240 hi-res art on track change in Idle Cover renders 1:1 centred at y=73..312.
+    m = open_np_w(choice=1, bare=False, hi=(320, 320, pat320))
+    advance(m, 10500); m.settle()
+    bad = [(x, y, m.px(x, 33 + y), pat_px(x, y)) for x, y in samples if m.px(x, 33 + y) != pat_px(x, y)]
+    expect(idle_mode(m) == 1 and not bad and m.w_opens == 0, f'bare=False fullscreen Idle Cover is 1:1 bit-exact 320x320 ({bad[:2]})')
+    pat240 = pattern_rgba(320, 240)
+    p240 = lambda x, y: struct.unpack_from('<I', pat240, (y * 320 + x) * 4)[0]
+    L.alone(m, 2)
+    m.set_hi(m.songs[2], 320, 240, pat240, raw=b'hi-track-2-bytes')
+    L.change(m, 2, (200, 20, 30))
+    m.tick(40); m.settle()
+    bad2 = [(x, y, m.px(x, 73 + y), p240(x, y)) for x, y in ((0, 0), (160, 120), (319, 239))
+            if m.px(x, 73 + y) != p240(x, y)]
+    expect(not bad2 and m.w_opens == 0, f'non-square 320x240 Idle Cover renders 1:1 centred ({bad2[:2]})')
+    m.destroy()
+    expect(list(m.owned.values()) == [65536] and not m.bitmaps, 'clean destroy after non-square hi-res idle cover')
+
+    # 3. Same-album track change with identical HI_TMP bytes keeps the sharp 280 px and 320 px cover with zero turn;
+    #    different bytes switch cover.
+    m = LVIW(bare=True)
+    set_idle(m, 1)
+    m.album(); m.tap_at(120, L.NP_ROW); m.settle()
+    m.set_hi(m.songs[1], 320, 320, pat320, raw=b'same-album-hi-bytes-v1')
+    m.reports(1); m.tick(40); m.settle()
+    ptr_before = m.word(m.word(PSYMS['now']) + 12)
+    px_before = (m.px(80, 90), m.px(160, 140), m.px(240, 200))
+    expect(px_before[1] != green, 'track 1 shows sharp 320->280 cover')
+    L.alone(m, 2)
+    m.set_hi(m.songs[2], 320, 320, pat320, raw=b'same-album-hi-bytes-v1')
+    m.reports(2, (10, 200, 30)); m.tick(40); m.settle()
+    expect(m.word(m.word(PSYMS['now']) + 12) == ptr_before and (m.px(80, 90), m.px(160, 140), m.px(240, 200)) == px_before,
+           'same-album track change keeps sharp 280 px buffer with zero slide-in turn')
+    advance(m, 10500); m.settle()
+    bad = [(x, y, m.px(x, 18 + y), pat_px(x, y)) for x, y in samples if m.px(x, 18 + y) != pat_px(x, y)]
+    expect(idle_mode(m) == 1 and not bad, f'idle cover on same-album track 2 renders 1:1 ({bad[:2]})')
+    L.alone(m, 3)
+    m.set_hi(m.songs[3], 320, 320, pat320, raw=b'same-album-hi-bytes-v1')
+    m.reports(3, (10, 200, 30)); m.tick(40); m.settle()
+    bad3 = [(x, y, m.px(x, 18 + y), pat_px(x, y)) for x, y in samples if m.px(x, 18 + y) != pat_px(x, y)]
+    expect(m.word(m.word(PSYMS['now']) + 12) == ptr_before and not bad3,
+           f'same-album track 3 in Idle Cover keeps 1:1 cover with zero turn ({bad3[:2]})')
+    L.alone(m, 4)
+    m.clear_hi()
+    m.fs[m.COVER] = b'different-album-cover-bytes-v2'
+    m.reports(4, (200, 20, 30)); m.tick(40); m.settle()
+    expect(m.word(m.word(PSYMS['now']) + 12) != ptr_before, 'different cover bytes switch cover cleanly')
+    m.destroy()
+    expect(list(m.owned.values()) == [65536] and not m.bitmaps, 'clean destroy after same-album track change checks')
+
+    # 4. Source 5 (.downpic cache) never reads HI_TMP even if present; corrupt HI_TMP falls back cleanly to stock's COVER.
+    m = LVIW(bare=True)
+    set_idle(m, 0)
+    m.album(); m.tap_at(120, L.NP_ROW); m.settle()
+    m.set_hi(m.songs[1], 320, 320, pat320, raw=b'hi-for-track-1')
+    m.reports(1, (10, 200, 30))
+    m.setword(pod.DATA['COVER_SRC'][0], 5)   # .downpic
+    m.tick(40); m.settle()
+    expect(m.px(160, 140) == green, f'source 5 (.downpic) ignores HI_TMP and shows COVER ({m.px(160, 140):#x})')
+    L.alone(m, 2)
+    m.set_hi(m.songs[2], 0, 0, None, raw=b'not-a-valid-image')
+    m.reports(2, (25, 60, 220)); m.tick(40); m.settle()
+    expect(m.px(160, 140) == L.rgba(25, 60, 220), f'unreadable HI_TMP falls back cleanly to stock COVER ({m.px(160, 140):#x})')
+    m.destroy()
+    expect(list(m.owned.values()) == [65536] and not m.bitmaps, 'clean destroy after fallback checks')
+
+    # 5. Stacked Now Playing over Now Playing: both read hook 59's HI_TMP without owning or unlinking it.
+    over = 0x24310000
+    m = open_np_w(choice=1, bare=True, hi=(320, 320, pat320))
+    m.windows['m1plus_lvgl'] = over
+    r = m.call(PSYMS['lvplay_open_page'], a0=0, count=L.BIG)
+    m.top_main = over; m.tick(40); m.settle()
+    fn, cx = m.bound[(over, O['EVT_DESTROY'])]
+    m.call(fn, a0=cx, a1=0, count=L.BIG)
+    m.top_main = L.WIN; m.tick(40); m.settle()
+    advance(m, 10500); m.settle()
+    bad = [(x, y, m.px(x, 18 + y), pat_px(x, y)) for x, y in samples if m.px(x, 18 + y) != pat_px(x, y)]
+    expect(r == 0 and HI_TMP in m.present and idle_mode(m) == 1 and not bad and m.w_opens == 0,
+           f'stacked player closing leaves HI_TMP intact for player underneath ({bad[:2]}, opens={m.w_opens})')
+    m.destroy()
+    expect(list(m.owned.values()) == [65536] and not m.bitmaps, 'clean destroy after stacked player check')
+
+
+SECTIONS = [off_tests, cover_tests, lyrics_tests, dispatch_tests, hires_cover_tests]

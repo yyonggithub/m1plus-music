@@ -34,9 +34,15 @@ Both hooks resume stock through PIC-prologue trampolines.
 - A tap starts the player first and then opens the page, so the music does not wait for the animation. If nothing
   starts, no page opens. `start_player` returns before the player moves, so the page shows the asked track for up
   to `IP_NP_PEND_MS`.
-- **Cover:** the small cover stays until stock has written the track's cover file (`np_cover_file`). Until
-  `savecover_path` names this track (`np_cover_parsed`) that file is the last track's; after `LVP_STALE_MS` it is
-  taken anyway, and `LVP_NONE_MS` decides "no cover". `np_cover_file` handles server, `/tmp` and audiobook covers.
+- **Cover:** on opening, the small cover stays until the track's cover file (`np_cover_file`) is ready. On a track
+  change, the current cover stays until `savecover_path` names this track (`np_cover_parsed`), then the new cover
+  slides in directly; after `LVP_STALE_MS` the file is taken anyway, and `LVP_NONE_MS` decides "no cover".
+  `np_cover_file` handles server, `/tmp` and audiobook covers. A server track looks again when a cover was fetched
+  (`sba_cover_gen`) and swaps in place.
+- **Sharper cover:** hook 59 ([covercache](covercache.md#playing-cover)) writes the up-to-320 px cover (`CC_PLAY_HI_TMP`)
+  alongside stock's 264 px file in the same parse pass. When `cc_play_hi_file` matches the playing track, `lvp_cover`
+  decodes it directly (falling back to stock's file on error), so Status Bar off, Idle Display's Album Cover and FLAC
+  front covers upgrade in one step without using the cover builder worker.
 - A new picture slides in (the other way after Previous) once it is decoded, not at the title change. The same
   pixels move nothing, so an album's next track is still. Nothing moves beside the lyrics or behind another window.
 - **Ground:** the cover blurred over the whole screen (`lvamb.c`), toned by theme so text and controls stay at 4.5:1
@@ -45,8 +51,9 @@ Both hooks resume stock through PIC-prologue trampolines.
 - **Status bar off** (the default): the page has all 480 px. LVGL's bitmap starts at y 30, so the top 30 rows are
   drawn a second time (`lvu_draw_over`, `lvn_over`, `lvp_strip`) and put on the bar; the Queue and menu scrims
   too. A tap there is the page's and opens no Volume; a pull from there is the Control Center's.
-- A drag on the bar seeks once, on release. A pull from the grabber moves the page: each move resets
-  `PRESSDOWN_Y` out of the Control Center's reach.
+- A drag on the bar seeks once, on release. A pull that begins on the page moves it: each move resets
+  `PRESSDOWN_Y` out of the Control Center's reach. One that begins on the status bar keeps it: stock sends a move to
+  whatever is under the finger, so those reach the page as well.
 - Long titles and artists roll (`lvu_roll`), both together, only while the cover side stands still.
 - `recent_note` runs twice a second, about once with the screen off, for Recently Played, scrobbles and stats.
 - **Sides:** swipe left for the [lyrics](lyrics.md), again for track information. The cover shrinks to the top

@@ -74,8 +74,8 @@ int m1_write_all(int fd, const void *data, unsigned n);
     "/etc/m1plus-cacert.pem" /* the CA bundle libcurl verifies with: Mozilla's roots, in the firmware (tools/mod_cacerts.py; stock's /etc/ssl/certs is empty) */
 #define M1_MIN_EPOCH \
     1750000000u /* a clock before this (mid 2025, before the firmware existed) was never set: certificates would not verify */
-/* Percent-escape s into out at offset used (RFC 3986 unreserved characters pass, every other byte is %XX); returns the new length, or 0 when s is NULL or the result does not fit
- * (a terminator's room is kept, none is written). */
+/* Percent-escape s into out at offset used (RFC 3986 unreserved characters pass, every other byte is %XX); NUL-terminates
+ * out and returns the new length, or 0 when s is NULL or the result does not fit. */
 unsigned m1_urlenc(char *out, unsigned cap, unsigned used, const char *s);
 /* KB free for a non-root user on the file system of path (statfs); 0 when it fails (*kb is then not set). */
 int m1_free_kb(const char *path, unsigned *kb);
@@ -119,6 +119,8 @@ unsigned m1_alpha(unsigned y, unsigned a_top, unsigned a_bot, unsigned rows);
 unsigned m1_shade(unsigned color, unsigned y, unsigned a_top, unsigned a_bot, unsigned rows);
 /* The top left corner's coverage (0..255) outside a quarter circle of radius r, r * r bytes. */
 void m1_corner_fill(unsigned char *tab, unsigned r);
+/* Cached read-only corner table (1..64 px) in .scratch; UI thread only. NULL when r is out of range. */
+const unsigned char *m1_corner_tab(unsigned r);
 /* The status bar in a page's top-edge colour (Now Playing, the album page). color is 0x..BBGGRR as the page shows it on row 0;
  * m1_bar_color darkens it until the bar's white glyphs keep 4.5:1 (luminance cap NP_BAR_LUM_MAX) and returns a color_t word.
  * m1_bar_tint: the bar takes it and win owns the bar; 1 on success, 0 (nothing owed) when there is no bar or the style call fails.
@@ -128,7 +130,7 @@ unsigned m1_bar_color(unsigned color);
 int m1_bar_tint(void *win, unsigned color);
 void m1_bar_black(void *win);
 int m1_is_top(void *win);
-/* The dim behind sheets and dialogs (tools/pod_ui.py PL_DIM) as a color_t word: AWTK's colour, alpha in the top byte. */
+/* The dim behind sheets and dialogs as a color_t word: AWTK's colour, alpha in the top byte. */
 #define M1_SCRIM_COLOR 0x82000000u
 /* A dialog's scrim (patch/m1plus.c pod_confirm_dialog's view) shown or hidden: the status bar (a window of its own, above the page's) is dimmed with it while win is in front. */
 void m1_bar_scrim(void *win, void *scrim, int on);
@@ -161,3 +163,10 @@ unsigned m1_isqrt(unsigned v);
 int m1_cat(char *out, unsigned size, const char *s);
 /* A bitmap of ours from the asset `name` of win, w x h as the image is stored, as RGBA8888 whatever order the decoder gave (premultiplied when pm). NULL when it cannot be loaded or has another size. */
 void *m1_asset_rgba(void *win, const char *name, unsigned w, unsigned h, int pm);
+/* Stock SQLite database signature: mtime (sec, nsec) and size of database.db, -wal and -journal (3 words each).
+ * Returns 1 when database.db was stat'd, 0 when unreadable (nothing cached/skipped). */
+#define LIB_DB_SIG 9
+int lib_db_sig(unsigned sig[LIB_DB_SIG]);
+int lib_db_same(const unsigned a[LIB_DB_SIG], const unsigned b[LIB_DB_SIG]);
+/* Mounted card identity: statfs("/mnt/mmc") f_blocks and f_fsid[0..1]. Returns 1 when mounted, 0 otherwise. */
+int m1_card_id(unsigned out[3]);

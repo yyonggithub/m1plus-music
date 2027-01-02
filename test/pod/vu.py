@@ -4,7 +4,7 @@ the levels (peak, sum of squares) of known float and native integer blocks, afte
 off bit for bit; one-channel and many-channel streams; DSD, special formats and the kill switch give no levels; the audible time (now plus the output's
 delay); short blocks merged, the ring wrapping, the sequence counter.
 
-The page (patch/vupage.c, tools/pod_ui.py build_vu_page, from page_tests on), on the real compiled payload under Unicorn with the level file and CLOCK_MONOTONIC answered by
+The page (patch/vupage.c, from page_tests on), on the real compiled payload under Unicorn with the level file and CLOCK_MONOTONIC answered by
 a machine (VUM): the asset and the open / close, the mark created and unlinked, the stale mark at boot (page_tests); the record read and what parks the needles (level_tests); the
 needle's step response, 99 % at about 300 ms with about 1 % overshoot (step_tests); the PEAK lamp and its hold (lamp_tests); the frame against tools/vu_art.py's reference renderer
 (compose, from the generator's own pictures) within 2 per channel, incremental drawing against drawing from scratch, the dirty rectangles (pixel_tests); the per-tick instruction
@@ -359,7 +359,7 @@ def art_tests(ctx):
     expect(same, 'the built pictures hold the generator\'s pixels')
 
 
-# The page (patch/vupage.c, tools/pod_ui.py build_vu_page, docs/modules/vu.md)
+# The page (patch/vupage.c, docs/modules/vu.md)
 UI = os.path.join('rootfs', 'release/assets/default/raw/ui/m1plus_vu.bin')
 EVT_DOWN, EVT_MOVE, EVT_UP, EVT_ABORT = O['EVT_POINTER_DOWN'], O['EVT_POINTER_MOVE'], O['EVT_POINTER_UP'], O['EVT_POINTER_ABORT']
 EVT_BG, EVT_FG, EVT_DESTROY, EVT_PAINT = O['EVT_WINDOW_TO_BG'], O['EVT_WINDOW_TO_FG'], O['EVT_DESTROY'], O['EVT_AFTER_PAINT']
@@ -1110,6 +1110,13 @@ def touch_tests(ctx):
     expect(q.cmds == [('playpause',)] and 'navigator_back' not in names(calls), 'after the idle-opened page was destroyed a normal one plays / pauses on the tap')
 
 
+def pull_tests(ctx):
+    def auto():
+        m = machine(status=3); assert m.open_idle() == 0
+        m.timers = []; m.first(); m.unkick(); return m
+    sibling('vinyl').pull_checks(ctx, lambda: opened(status=3), auto)
+
+
 def text_tests(ctx):
     expect = ctx.expect
     m = opened(title='So What', artist='Miles Davis', pos=14, length=562)
@@ -1357,6 +1364,6 @@ def preview_tests(ctx):
 
 
 SECTIONS = [layout_tests, wanted_tests, float_tests, exact_tests, native_tests, none_tests, timing_tests, merge_tests, art_tests,
-            page_tests, level_tests, step_tests, kick_tests, lamp_tests, pixel_tests, motion_tests, touch_tests, text_tests, life_tests, auto_tests, preview_tests]
+            page_tests, level_tests, step_tests, kick_tests, lamp_tests, pixel_tests, motion_tests, touch_tests, pull_tests, text_tests, life_tests, auto_tests, preview_tests]
 
 

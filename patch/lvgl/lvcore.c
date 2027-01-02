@@ -22,7 +22,7 @@
 #define GLYPHS 2048 /* a store's slots, a power of two; at most half of them are used */
 #define GLYPH_SHIFT 21 /* 32 less its bits */
 #define SCALED 320 /* px: the largest cover scale_square makes */
-#define GLYPH_BYTES (128 * 1024) /* a store's masks */
+#define GLYPH_BYTES (256 * 1024) /* a store's masks */
 #define SEGS 4 /* animated segmented controls tracked per page */
 #define SEG_W 0.032f /* critically damped thumb spring, per ms (~180 ms settle) */
 
@@ -45,9 +45,13 @@ typedef struct {
 } store_t;
 
 static struct {
-    void *pool;
-    store_t store[2]; /* the glyphs: new ones go to store[newer] */
+    store_t store[2]; /* persistent across LVGL page switches: new glyphs go to store[newer] */
     int newer;
+    void (*release)(void *);
+} gcache;
+
+static struct {
+    void *pool;
     unsigned *scaled; /* lvu_put_cover's picture, from its first use */
     lv_display_t *disp;
     lv_font_t font[FONTS];
@@ -163,13 +167,13 @@ static glyph_t *slot_of(const store_t *s, unsigned key) { /* its own, or the emp
 
 static const lvu_glyph *glyph_of(unsigned ch, unsigned px) {
     unsigned key = ch | px << 24, n;
-    store_t *s = &core.store[core.newer];
+    store_t *s = &gcache.store[gcache.newer];
     glyph_t *t;
     lvu_glyph g;
-    if (!ch || ch >= 1u << 24) return NULL;
+    if (!ch || ch >= 1u << 24 || !s->slot) return NULL;
     t = slot_of(s, key);
     if (t->key) return &t->g;
-    t = slot_of(&core.store[!core.newer], key);
+    t = slot_of(&gcache.store[!gcache.newer], key);
     if (t->key)
         g = t->g;
     else if (px & LVU_BOLD ? (!core.bold || core.bold(ch, px & ~LVU_BOLD, &g)) && lvu_host.glyph(ch, px & ~LVU_BOLD, &g)
@@ -179,7 +183,7 @@ static const lvu_glyph *glyph_of(unsigned ch, unsigned px) {
     if (n > GLYPH_BYTES / 4) return NULL;
     if (s->n >= GLYPHS / 2 || s->used + n > GLYPH_BYTES) {
         if (t->key) return &t->g; /* (it is in the store that would go; the next new glyph makes the room) */
-        core.newer = !core.newer, s = &core.store[core.newer];
+        gcache.newer = !gcache.newer, s = &gcache.store[gcache.newer];
         lv_memzero(s->slot, GLYPHS * sizeof *s->slot);
         s->n = s->used = 0;
     }
@@ -419,7 +423,47 @@ void lvu_put_under_rect(lv_layer_t *l, const unsigned *under, int fx, int fy, in
     if (!under) return;
     lvu_image_dsc(&d, LVU_W, LVU_H, under, 0);
     lvu_put_image(l, &d, 0, 0, 256, 255);
-    if (fw > 0 && fh > 0) lvu_put_fill(l, fx - 1, fy - 1, fw + 2, fh + 2, lvu_pal.bg, 255, 0);
+    if (fw <= 0 || fh <= 0) return;
+    if (under == lvu_host.morph.under && lvu_host.morph.ground)
+        lvu_put_fill(l, fx, fy, fw, fh, lvu_host.morph.ground, 255, 0);
+    else
+        lvu_put_fill(l, fx - 1, fy - 1, fw + 2, fh + 2, lvu_pal.bg, 255, 0);
+}
+
+#define MORPH_SPRING 0.028f /* about 200 ms */
+
+int lvu_morph_spring(float *p, float *v, float *behind, int want, unsigned dt) {
+    unsigned go;
+    for (go = lvu_paced(behind, dt); go; --go) {
+        *v -= MORPH_SPRING * MORPH_SPRING * (*p - (float)want) + 2 * MORPH_SPRING * *v;
+        *p += *v;
+    }
+    if (LV_ABS(*p - (float)want) >= 0.004f) return 0;
+    *p = (float)want, *v = 0;
+    return 1;
+}
+
+void lvu_put_morph_bar(lv_layer_t *l, float p) {
+    static lv_image_dsc_t d; /* (LVGL may draw after this returns) */
+    const lvu_morph *m = &lvu_host.morph;
+    int opa = 255 - (int)(clamp01(p / MORPH_SOLID) * 255);
+    if (!m->under || m->bar_w <= 0 || opa <= 0) return;
+    lvu_image_dsc(&d, m->bar_w, m->bar_h, m->under + m->bar_y * LVU_W + m->bar_x, 0);
+    d.header.stride = LVU_W * 4, d.data_size = (uint32_t)(m->bar_h * LVU_W * 4);
+    lvu_put_rect_r(l, &d, m->bar_x, m->bar_y, m->bar_w, m->bar_h, m->bar_h / 2, opa);
+}
+
+int lvu_morph_words(float p) { return (int)(clamp01((p - MORPH_TEXT_FROM) / (1.0f - MORPH_TEXT_FROM)) * 255); }
+
+int lvu_morph_nav(float p, int want) { return want ? (int)(clamp01(p / MORPH_SOLID) * 255) : lvu_morph_words(p); }
+
+unsigned lvu_morph_bar(unsigned target, float p) {
+    int k = (int)(clamp01(p / MORPH_SOLID) * 256.0f);
+    unsigned base = lvu_pal.bg;
+    if (!target || k <= 0) return 0;
+    return (((base >> 16 & 255u) * (unsigned)(256 - k) + (target >> 16 & 255u) * (unsigned)k) >> 8) << 16 |
+           (((base >> 8 & 255u) * (unsigned)(256 - k) + (target >> 8 & 255u) * (unsigned)k) >> 8) << 8 |
+           (((base & 255u) * (unsigned)(256 - k) + (target & 255u) * (unsigned)k) >> 8);
 }
 
 void lvu_put_under(lv_layer_t *l, const unsigned *under, int fx, int fy, int fside) {
@@ -630,6 +674,65 @@ void lvu_put_glass(lv_layer_t *l, int x, int y, int w, int h, int radius, int op
     lv_draw_rect(l, &d, &a);
 }
 
+int lvu_put_glass_2x(lv_layer_t *l, int x, int y, int w, int h, int radius, int opa, int pressed, int blur_opa,
+                     int shadow_w, int shadow_y, int shadow_opa, unsigned *buf, const lv_image_dsc_t *dsc,
+                     int capture) {
+    lv_area_t a = {x, y, x + w - 1, y + h - 1}, was = l->_clip_area;
+    int hw = w >> 1, hh = h >> 1;
+    if (blur_opa <= 0 || lvu_freeze_active() || !buf || !l->draw_buf || !l->draw_buf->data || hw < 4 || hh < 4 ||
+        l->buf_area.x1 > 0 || l->buf_area.y1 > 0 || l->buf_area.x2 < LVU_W - 1 || l->buf_area.y2 < LVU_H - 1) {
+        lvu_put_glass(l, x, y, w, h, radius, opa, pressed, blur_opa > 0 ? LV_MAX(2, blur_opa * 10 / 255) : 0, shadow_w,
+                      shadow_y, shadow_opa);
+        return 0;
+    }
+    {
+        int pitch = (int)(l->draw_buf->header.stride / 4);
+        int sh_opa = lvu_alpha < 255 ? shadow_opa * lvu_alpha / 255 : shadow_opa;
+        int b_opa = lvu_alpha < 255 ? blur_opa * lvu_alpha / 255 : blur_opa;
+        unsigned *fb = (unsigned *)l->draw_buf->data - l->buf_area.y1 * pitch - l->buf_area.x1;
+        if (shadow_w > 0 && sh_opa > 0) {
+            lv_draw_box_shadow_dsc_t s;
+            lv_draw_box_shadow_dsc_init(&s);
+            s.color = lvu_rgb(0x000000);
+            s.width = shadow_w, s.ofs_y = shadow_y, s.opa = (lv_opa_t)sh_opa, s.radius = radius, s.bg_cover = false;
+            lv_draw_box_shadow(l, &s, &a);
+        }
+        lvu_flush_layer(l);
+        lvu_blur_2x(buf, fb, pitch, LVU_W, LVU_H, x, y, w, h, buf + w * h, buf + w * h + hw * hh);
+        if (b_opa > 0) {
+            lv_draw_image_dsc_t img;
+            lv_draw_image_dsc_init(&img);
+            img.src = dsc;
+            img.opa = (lv_opa_t)b_opa;
+            img.clip_radius = radius;
+            lv_draw_image(l, &img, &a);
+        }
+        lvu_put_glass(l, x, y, w, h, radius, opa, pressed, 0, 0, 0, 0);
+        if (capture && lvu_alpha == 255 && x >= 0 && y >= 0 && x + w <= LVU_W && y + h <= LVU_H && was.x1 <= x &&
+            was.y1 <= y && was.x2 >= x + w - 1 && was.y2 >= y + h - 1) {
+            int row;
+            lvu_flush_layer(l);
+            for (row = 0; row < h; ++row) lv_memcpy(buf + row * w, fb + (y + row) * pitch + x, (size_t)w * 4u);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+void lvu_put_glass_cached(lv_layer_t *l, int x, int y, int w, int h, int radius, int shadow_w, int shadow_y,
+                          int shadow_opa, const lv_image_dsc_t *dsc) {
+    lv_area_t was = l->_clip_area;
+    if (shadow_w > 0 && shadow_opa > 0 && (was.x1 < x || was.y1 < y || was.x2 >= x + w || was.y2 >= y + h)) {
+        lv_area_t a = {x, y, x + w - 1, y + h - 1};
+        lv_draw_box_shadow_dsc_t s;
+        lv_draw_box_shadow_dsc_init(&s);
+        s.color = lvu_rgb(0x000000);
+        s.width = shadow_w, s.ofs_y = shadow_y, s.opa = (lv_opa_t)shadow_opa, s.radius = radius, s.bg_cover = false;
+        lv_draw_box_shadow(l, &s, &a);
+    }
+    lvu_put_image(l, dsc, x, y, 256, 255);
+}
+
 static int seg_moving(void) {
     int i;
     for (i = 0; i < core.nseg; ++i)
@@ -670,6 +773,53 @@ void lvu_put_rail(lv_layer_t *l, int x, int y, int w) {
 void lvu_put_rail_pill(lv_layer_t *l, int x, int y, int w) {
     int h = LVU_RAIL_H - 2 * LVU_RAIL_PAD;
     lvu_put_fill(l, x, y + LVU_RAIL_PAD, w, h, lvu_host.light ? lvu_pal.surface2 : lvu_ink(0x3C3C40), 255, h / 2);
+}
+
+void lvu_put_pair_fill(lv_layer_t *l, int x, int y, int w, int lit, int glass) {
+    if (glass)
+        lvu_put_fill(l, x, y, w, SG_PILL_H, 0xFFFFFF, lvu_host.light ? (lit ? 180 : 230) : (lit ? 96 : 64), SG_PILL_R);
+    else
+        lvu_put_fill(l, x, y, w, SG_PILL_H, lit ? lvu_pal.pair_down : lvu_pal.pair, 255, SG_PILL_R);
+}
+
+int lvu_put_pill_word(lv_layer_t *l, const char *word, const lv_image_dsc_t *g, int room, int x, int y, int w,
+                      unsigned ink, int tint) {
+    int gw = room ? SG_PILL_GLYPH + SG_PILL_GAP : 0, px = 18, tw = lvu_text_w(word, 18);
+    if (tw > w - (SG_PILL_H - SG_PILL_GLYPH) / 2 - gw) px = SG_PILL_PX_SMALL;
+    if (px != 18) tw = lvu_text_w(word, (unsigned)px);
+    x += LV_MAX((w - gw - tw) / 2, 8);
+    if (g) {
+        int gx = x + (SG_PILL_GLYPH - (int)g->header.w) / 2, gy = y + (SG_PILL_H - (int)g->header.h) / 2;
+        if (tint)
+            lvu_put_glyph(l, g, gx, gy, ink);
+        else
+            lvu_put_image(l, g, gx, gy, 256, 255);
+    }
+    lvu_put_text(l, word, x + gw, y + 1, tw + 4, SG_PILL_H, (unsigned)px, ink, LV_TEXT_ALIGN_LEFT,
+                 1); /* (capitals sit high in the line) */
+    return x;
+}
+
+void lvu_put_press(lv_layer_t *l, int x, int y, int w, int h, int over) {
+    lvu_put_fill(l, x, y, w, h,
+                 !over            ? lvu_pal.press
+                 : lvu_host.light ? 0x000000
+                                  : 0xFFFFFF,
+                 !over            ? 255
+                 : lvu_host.light ? 22
+                                  : DP_PRESS >> 24,
+                 0);
+}
+
+void lvu_put_hair(lv_layer_t *l, int x, int y, int w, int over) {
+    lvu_put_fill(l, x, y, w, 1,
+                 !over            ? lvu_pal.hair
+                 : lvu_host.light ? 0x000000
+                                  : 0xFFFFFF,
+                 !over            ? 255
+                 : lvu_host.light ? 24
+                                  : DP_HAIR >> 24,
+                 0);
 }
 
 void lvu_put_rail_word(lv_layer_t *l, const char *t, int x, int y, int w, int on) {
@@ -1117,8 +1267,11 @@ int lvu_touch_frames(void) { return core.ntrack; }
 int lvu_touch_dragged(void) { return core.dragged; }
 int lvu_touch_ms(void) { return (int)((core.down ? lvu_host.now_ms() : core.t_up) - core.t_down); }
 int lvu_touch_dy(void) { return core.ntrack ? core.y_down - core.track[(core.ntrack - 1) % TRACK].y : 0; }
+int lvu_touch_dx(void) { return core.ntrack ? core.x_down - core.track[(core.ntrack - 1) % TRACK].x : 0; }
 
-float lvu_touch_speed(void) {
+static int along(const touch_t *t, int across) { return across ? t->x : t->y; }
+
+static float touch_speed(int across) {
     const touch_t *last = &core.track[(core.ntrack + TRACK - 1) % TRACK], *old = last;
     int i, dt, still = (int)((core.down ? lvu_host.now_ms() : core.t_up) - last->t);
     if (core.ntrack < 2 || still > STILL_MS) return 0;
@@ -1128,22 +1281,28 @@ float lvu_touch_speed(void) {
         old = k;
     }
     dt = (int)(last->t - old->t) + (still > LIFT_MS ? still - LIFT_MS : 0);
-    return (float)(old->y - last->y) / (float)LV_MAX(dt, 8);
+    return (float)(along(old, across) - along(last, across)) / (float)LV_MAX(dt, 8);
 }
 
+float lvu_touch_speed(void) { return touch_speed(0); }
+
 /* The speed a list goes on with: by how far the finger went that way in the last REST_MS. */
-float lvu_touch_fling(void) {
+static float touch_fling(int across) {
     const touch_t *last = &core.track[(core.ntrack + TRACK - 1) % TRACK];
-    float v = lvu_touch_speed();
+    float v = touch_speed(across);
     int i, far = 0;
     if (v == 0 || last->t - core.t_down < REST_MS) return v;
     for (i = 2; i <= TRACK && i <= core.ntrack; ++i) {
         const touch_t *k = &core.track[(core.ntrack - i) % TRACK];
-        far = LV_MAX(far, v > 0 ? k->y - last->y : last->y - k->y);
+        int went = along(k, across) - along(last, across);
+        far = LV_MAX(far, v > 0 ? went : -went);
         if (last->t - k->t >= REST_MS) break; /* (where it was as they began) */
     }
     return v * (float)LV_CLAMP(0, far - REST_PX, FLICK_PX - REST_PX) / (float)(FLICK_PX - REST_PX);
 }
+
+float lvu_touch_fling(void) { return touch_fling(0); }
+float lvu_touch_fling_x(void) { return touch_fling(1); }
 
 static uint32_t on_clock(void) { return lvu_host.now_ms(); }
 
@@ -1595,11 +1754,22 @@ void lvu_heap(unsigned *used, unsigned *peak) {
 
 void lvu_glyph_clear(void) {
     int i;
-    if (!core.disp) return;
     for (i = 0; i < 2; ++i) {
-        if (core.store[i].slot) lv_memzero(core.store[i].slot, GLYPHS * sizeof *core.store[i].slot);
-        core.store[i].n = core.store[i].used = 0;
+        if (gcache.store[i].slot) lv_memzero(gcache.store[i].slot, GLYPHS * sizeof *gcache.store[i].slot);
+        gcache.store[i].n = gcache.store[i].used = 0;
     }
+}
+
+void lvu_cache_drop(void) {
+    void (*release)(void *) = gcache.release;
+    int i;
+    if (release) {
+        for (i = 0; i < 2; ++i) {
+            if (gcache.store[i].slot) release(gcache.store[i].slot);
+            if (gcache.store[i].bits) release(gcache.store[i].bits);
+        }
+    }
+    lv_memzero(&gcache, sizeof gcache);
 }
 
 void lvu_relight(int light, int tinted, int accent_id, unsigned accent) {
@@ -1634,12 +1804,14 @@ int lvu_open(const lvu_page *page) {
     lvu_host = *page;
     pal_init();
     core.pool = page->alloc(LV_MEM_SIZE);
+    gcache.release = page->release;
     for (i = 0; i < 2; ++i) {
-        core.store[i].slot = page->alloc(GLYPHS * sizeof *core.store[i].slot);
-        core.store[i].bits = page->alloc(GLYPH_BYTES);
-        ok = ok && core.store[i].slot && core.store[i].bits;
+        if (!gcache.store[i].slot) gcache.store[i].slot = page->alloc(GLYPHS * sizeof *gcache.store[i].slot);
+        if (!gcache.store[i].bits) gcache.store[i].bits = page->alloc(GLYPH_BYTES);
+        ok = ok && gcache.store[i].slot && gcache.store[i].bits;
     }
     if (!core.pool || !ok) {
+        if (!ok) lvu_cache_drop();
         lvu_close();
         return -1;
     }
@@ -1666,7 +1838,6 @@ int lvu_open(const lvu_page *page) {
 
 void lvu_close(void) {
     void (*release)(void *) = lvu_host.release;
-    int i;
     if (core.disp) lv_deinit();
     core.disp = NULL, lvu_indev = NULL;
     lv_memzero(&tst, sizeof tst);
@@ -1674,14 +1845,12 @@ void lvu_close(void) {
     lvm_reset();
     lvn_reset();
     lyq_reset();
+    lve_reset();
+    lvcf_reset();
+    lvc_tabs_reset();
     lvc_numpad_reset();
     lvpix_reset();
     if (core.pool) release(core.pool);
-    for (i = 0; i < 2; ++i) {
-        if (core.store[i].slot) release(core.store[i].slot);
-        if (core.store[i].bits) release(core.store[i].bits);
-        lv_memzero(&core.store[i], sizeof core.store[i]);
-    }
     if (core.scaled) release(core.scaled);
     amb_drop();
     amb_bg_drop();

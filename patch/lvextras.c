@@ -20,9 +20,9 @@ static struct {
     int stale, off; /* the list is to be read again; where it stood as another LVGL page came over it */
 } lvx __attribute__((section(".scratch")));
 
-static void lvx_heading(int s, char out[32]) {
+static void lvx_heading(int s, char out[LVL_HDR_MAX]) {
     static const char *const title[POD_EXTRAS_GROUPS] = POD_EXTRAS_TITLES;
-    snprintf(out, 32, "%s", TR(title[lvx.group[s]]));
+    snprintf(out, LVL_HDR_MAX, "%s", TR(title[lvx.group[s]]));
 }
 
 static void lvx_item(int item, lvl_item *out) { out->title = pod_menu_word(lvx.id[item], &out->glyph); }
@@ -88,6 +88,7 @@ static int lvx_begin(void *win) {
     lvx.m.nav = nav, lvx.m.nnav = 3, lvx.m.title_end = NAV_VIEW_X;
     lvx_read();
     home_extras_opened(win);
+    lvx.m.folded = 1;
     lvl_give(&lvx.m, SG_TITLE_H);
     return 0;
 }

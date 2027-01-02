@@ -6,6 +6,7 @@
 #include "stock.h"
 #include "covercache.h"
 #include "sbapi.h"
+#include "libsrc.h"
 #include "artistphoto.h"
 #include "sbnet.h"
 #include "neaudio.h"
@@ -20,7 +21,7 @@ int onlineart_can(void) {
     const char *path;
     unsigned n = 0;
     if (!rec) return 0;
-    if (sba_rec_track(I(rec, REC_ID))[0] || ne_rec_ours(rec)) return 0;
+    if (ls_rec_server(rec)) return 0;
     path = cc_str(rec, REC_PATH);
     if (!*path || sbn_http_url(path) || ne_cache_path_ours(path)) return 0;
     while (path[n] && n + 5 < OA_PATH) ++n;

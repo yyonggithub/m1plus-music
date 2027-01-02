@@ -38,8 +38,8 @@ import argparse, hashlib, io, math, os, re, shutil, stat, subprocess, sys, tarfi
 import xml.etree.ElementTree as ET
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import paths
-from modlib import clone_workdir, edit_ui, write_keep_mode, sha256, load_pins as _load_pins, stock_img_dir, write_pins
-import pod_i18n, status_art
+from modlib import clone_workdir, write_keep_mode, sha256, load_pins as _load_pins, stock_img_dir, write_pins
+import status_art
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ASSET = os.path.join(ROOT, 'assets', 'icons', 'tabler')
@@ -83,7 +83,7 @@ SETTINGS = [  # the 46 40x40 settings icons
     ('sset_screenlock', 'Screen lock', 'lock-keyhole'), ('sset_system', 'System update', 'circle-arrow-up'),
     ('sset_theme', 'Theme', 'palette'), ('sset_tswake', 'Touch wake', 'pointer'),
     ('sset_usbaudiovol', 'USB audio volume', 'usb'), ('sset_usbmode', 'USB mode', 'usb'),
-    ('sset_wifiset', 'Wi-Fi', 'wifi'), ('system_formatcard', 'Format card', 'memory-stick'),
+    ('sset_wifiset', 'Wi-Fi', 'wifi'), ('system_formatcard', 'Format card', '+sd-card'),
     ('system_language', 'Language', 'languages'), ('system_reset', 'Reset', 'rotate-ccw'),
     ('system_scrotate', 'Screen rotation', 'rotate-ccw-square'), ('system_time', 'Date & time', 'calendar'),
     ('system_update', 'Firmware update', 'download'), ('usb_chargeswitch', 'USB charging', 'battery-charging'),
@@ -120,7 +120,7 @@ DPAGE = ['dp_back', 'dp_back_down', 'dp_pill', 'dp_pill_down', 'dp_add', 'dp_add
 DP_BACK_PX, DP_BACK_GLYPH, DP_PILL_PX, DP_PILL_INK, DP_PILL_DOWN = 40, 20, (148, 40), AH_PLAY_INK, (0xD6, 0xD6, 0xD8)   # patch/offsets.inc DP_BACK_DISC, DP_PILL_H, DP_PLAY_W
 DP_ADD_GLYPH = 'plus'
 DP_ADDED_GLYPH = 'check'
-DAILY = ['dm_disc', 'dm_disc_down'] + DPAGE   # the Daily Mix card's play disc and the page's images (DPAGE) (patch/dailymix.c, tools/pod_ui.py): a 48 px glass disc with a 22 px white play glyph, one px right of centre (a triangle's weight sits left of its box)
+DAILY = ['dm_disc', 'dm_disc_down'] + DPAGE   # the Daily Mix card's play disc and the page's images (DPAGE) (patch/dailymix.c): a 48 px glass disc with a 22 px white play glyph, one px right of centre (a triangle's weight sits left of its box)
 DM_DISC_PX, DM_PLAY_GLYPH = 48, 22     # patch/offsets.inc DM_DISC, tools/pod_dailymix.py DM_PLAY_GLYPH
 # The iPod page's click wheel (patch/ipod.c, docs/modules/ipod.md): light/dark 220 px images, a ring with a 90 px centre button and the four labels drawn in; the corners are transparent
 # (the window's colour shows). IP_WHEEL_D / IP_HUB_R in patch/offsets.inc are these numbers (test/pod/ipod.py checks them).
@@ -140,24 +140,25 @@ DAILY = DAILY + TAPE
 import vinyl_art, png_pack
 VINYL = list(vinyl_art.NAMES)
 DAILY = DAILY + VINYL
-# The VU Meter page (docs/modules/vu.md): its four pictures (tools/vu_art.py draws them; portrait). The page is patch/vupage.c (tools/pod_ui.py build_vu_page).
+# The VU Meter page (docs/modules/vu.md): its four pictures (tools/vu_art.py draws them; portrait). The page is patch/vupage.c.
 import vu_art
 VU = list(vu_art.NAMES)
 DAILY = DAILY + VU
-# The Settings pages (tools/pod_settings.py, docs/modules/settings.md "Cards"): a 20 px glyph (CARD_GLYPH_PX, stroke 2) centred in a 24 px image on each row, by the row's label; the card's
+# The Settings pages (docs/modules/settings.md): a 20 px glyph (CARD_GLYPH_PX, stroke 2) centred in a 24 px image on each row, by the row's label; the card's
 # chevron (Lucide chevron-right fitted to 9 x 15, #777777, stroke 2) and the picker's check (20 px, white).
 CARD_GLYPH_PX, CARD_CHEVRON, CARD_CHECK = 20, ('pod_chev', 10, 16, (0x8A,) * 3), ('pod_check', 20)
 CARD_GLYPHS = {'Wi-Fi': 'wifi', 'Bluetooth': 'bluetooth', 'Home Screen': 'house', 'Library': 'disc-3', 'Now Playing': 'audio-lines',
-               'EQ': 'sliders-vertical', 'Playback Settings': 'headphones', 'Play Mode': 'repeat', 'Gapless': 'infinity', 'Crossfade': 'audio-lines', 'Resume': 'history', 'Folder Skip': 'folder', 'Gain': '+gain-high', 'ReplayGain': 'scale', 'Digital Filter': 'waves', 'DSD Output Mode': 'audio-lines', 'USB Volume': 'monitor-speaker', 'Digital Output': 'cable', 'Folder Album Cover': 'image', 'Max Volume': 'gauge', 'Default Volume': 'volume-1', 'Channel Balance': 'sliders-horizontal', 'Mono Audio': 'volume', 'Crossfeed': 'headphones', 'Volume Memory': 'memory-stick', 'Volume & Sound': 'volume-2', 'Output': 'monitor-speaker', 'Display': 'sun', 'Buttons & Power': 'power', 'Button Lock': 'lock-keyhole', 'Tap to Wake': 'pointer', 'Auto-Standby': 'moon', 'Auto-Shutdown': 'power', 'Screen Timeout': 'timer', 'LED Light': 'lightbulb', 'Appearance': 'palette', 'General': 'settings', 'Accent': 'palette', 'Background': 'sun-moon', 'Tinted': '+contrast',
+               'EQ': 'sliders-vertical', 'Playback Settings': 'headphones', 'Play Mode': 'repeat', 'Gapless': 'infinity', 'Crossfade': 'audio-lines', 'Auto-Resume': 'history', 'Folder Skip': 'folder', 'Gain': '+gain-high', 'ReplayGain': 'scale', 'Digital Filter': 'waves', 'DSD Output Mode': 'audio-lines', 'USB Volume': 'monitor-speaker', 'Digital Output': 'cable', 'Folder Album Cover': 'image', 'Max Volume': 'gauge', 'Default Volume': 'volume-1', 'Channel Balance': 'sliders-horizontal', 'Mono Audio': 'volume', 'Crossfeed': 'headphones', 'Volume Memory': 'memory-stick', 'Volume & Sound': 'volume-2', 'Output': 'monitor-speaker', 'Display': 'sun', 'Buttons & Power': 'power', 'Button Lock': 'lock-keyhole', 'Tap to Wake': 'pointer', 'Auto-Standby': 'moon', 'Auto-Shutdown': 'power', 'Screen Timeout': 'timer', 'LED Light': 'lightbulb', 'Appearance': 'palette', 'General': 'settings', 'Accent': 'palette', 'Background': 'sun-moon', 'Tinted': '+contrast',
                'Control Center': 'layout-grid', 'Control Labels': 'a-large-small', 'Lock Screen': 'lock', 'Wallpaper': 'image', 'Enable': 'lock', 'Show Time': 'clock', 'Player Style': 'square-play', 'Custom Wallpaper': 'info',
                'Keyboards': '+keyboard', 'About': 'info', 'All System Settings': 'settings', 'Developer': 'code', 'Main Menu': 'list-checks', 'Extras': 'ellipsis',
                'Sections': 'layout-panel-top', 'Regenerate Daily Mix': 'refresh-cw', 'Update Library': 'refresh-cw',
                'Landscape': 'rotate-cw-square', 'Volume Buttons': 'volume-2', 'Start At': 'list-start', 'Slider': 'move-horizontal', 'Rebuild Covers': 'image-up', 'Rebuild Artist Photos': 'mic-vocal', 'Display Mode': 'smartphone', 'Idle Display': 'timer', 'Lyrics Text Size': 'a-large-small', 'Center Info': 'info', 'Cover Shrink': 'fullscreen', 'Status Bar': 'layout-panel-top', 'Keep Screen On': 'sun', 'Swap Prev / Next': 'skip-forward', 'Hold to Seek': 'move-horizontal', 'Tap for Volume': 'volume-2', 'Swipe Up for Home': 'house', 'Theme': '+cassette-tape', 'Record': '+turntable', 'Base': 'palette', 'Boot to M1+ Music': 'power', 'Open Shanling Home': '@shanling', 'Equalizer': 'sliders-vertical',
-               'Screenshot': 'camera', 'Clear Cover Cache': 'trash', 'Clear Track Durations': 'trash', 'Delete Unsupported Files': 'trash', 'Reset All Settings': 'rotate-ccw', 'Cache': 'hard-drive','Settings Files': 'file-cog', 'Card Script': 'memory-stick', 'Download from AutoEq': 'download', 'Podcast Discover': 'compass', 'Auto-Delete Played': 'trash', 'Podcasts': 'podcast', 'Scrobbling': 'list-music', 'ListenBrainz': '+musicbrainz:filled', 'Upload Scrobbles': 'upload', 'Last.fm': '+lastdotfm:filled', 'Auto Upload': 'clock', 'Battery Percentage': 'battery-charging', 'Battery': 'battery-full', 'Charge Limit': 'battery-medium', 'Battery History': 'history', 'Listening Stats': 'history', 'View Stats': 'chart-column',
+               'Screenshot': 'camera', 'Clear Cover Cache': 'trash', 'Clear Track Durations': 'trash', 'Delete Unsupported Files': 'trash', 'Reset All Settings': 'rotate-ccw', 'Cache': 'hard-drive','Settings Files': 'file-cog', 'Card Script': '+sd-card', 'Download from AutoEq': 'download', 'Podcast Discover': 'compass', 'Auto-Delete Played': 'trash', 'Podcasts': 'podcast', 'Scrobbling': 'list-music', 'ListenBrainz': '+musicbrainz:filled', 'Upload Scrobbles': 'upload', 'Last.fm': '+lastdotfm:filled', 'Auto Upload': 'clock', 'Battery Percentage': 'battery-charging', 'Battery': 'battery-full', 'Charge Limit': 'battery-medium', 'Battery History': 'history', 'Listening Stats': 'history', 'View Stats': 'chart-column',
                'Split Artists': 'mic-vocal', 'Split Genres': 'guitar', 'Use Sort Tags': 'arrow-down-wide-narrow', 'Index Rail': 'list', 'Section Headers': 'list-start', 'Continue Playing': 'skip-forward', 'Screen Rotation': 'rotate-ccw-square', 'Car Mode': 'car'}
 CARD_GLYPHS.update({'Network Services': 'network', 'AirPlay': 'airplay', 'DLNA': '+dlna:filled', 'Wi-Fi Transfer': 'folder-sync'})   # Settings > Network Services (docs/modules/wifi-transfer.md)
 CARD_GLYPHS.update({'New Preset': 'plus', 'Add Band': 'plus'})   # the Equalizer page (patch/lvpeq.c)
 CARD_GLYPHS['Language'] = 'languages'   # Settings > General > Language
+CARD_GLYPHS['Storage'] = '+sd-card'   # Settings > General > Storage
 CARD_GLYPHS.update({'USB Mode': 'usb', 'SyncLink': 'link', 'Software Update': 'circle-arrow-up'})   # the direct rows for stock's pages, and Settings > General's Software Update
 CARD_GLYPHS.update({'NetEase Cache': 'hard-drive', 'Audio Quality': 'sliders-vertical'})   # NetEase Settings' Cache and Audio Quality rows (patch/neaudio.c, patch/nequal.c)
 CARD_GLYPHS.update({'Date & Time': 'calendar-clock', 'Set Automatically': 'refresh-cw', 'Time Zone': 'globe', 'Date': 'calendar', 'Time': 'clock', '24-Hour Time': 'sun-moon',   # Settings > General > Date & Time (docs/modules/datetime.md)
@@ -167,23 +168,23 @@ def card_name(g):
     """The image of a card row's glyph: pod_ci_<glyph>."""
     return 'pod_ci_' + g.lstrip('+@').split(':')[0].replace('-', '_')
 
-# A card is drawn by its rows (the stock list_view layouter stacks the scroll_view's children and ignores their y, so a card cannot be a view of its own: tools/pod_settings.py): the background of
+# A card is drawn by its rows (the stock list_view layouter stacks the scroll_view's children and ignores their y, so a card cannot be a view of its own): the background of
 # each row is one of four pieces, ROW_W x ROW_H with the card (x CARD_X .. CARD_X + CARD_W, fill CARD_RGB, corners CARD_R where the piece has them) drawn in and transparent outside, and the pressed
-# twin (the lit grey). Names pod_cd_<piece>[_down]; the geometry is tools/pod_settings.py's (CARD_PIECE).
+# twin (the lit grey). Names pod_cd_<piece>[_down]; the geometry is CARD_PIECE.
 CARD_PIECE = {'ROW_W': 320, 'ROW_H': 52, 'CARD_X': 10, 'CARD_W': 300, 'CARD_R': 12, 'FILL': (0x1C, 0x1C, 0x1E), 'LIT': (0x2C, 0x2C, 0x2E)}
 CARD_PIECES = ('single', 'top', 'mid', 'bot')
 CARD_PIECE_IMAGES = [f'pod_cd_{p}{d}' for p in CARD_PIECES for d in ('', '_down')]
-CARD_TALL = 60   # the Presets page's rows (tools/pod_settings.py LIB_ROW_H): the same pieces, CARD_TALL high, pod_cdl_<piece>[_down]
+CARD_TALL = 60   # the Presets page's rows: the same pieces, CARD_TALL high, pod_cdl_<piece>[_down]
 CARD_TALL_IMAGES = [f'pod_cdl_{p}{d}' for p in CARD_PIECES for d in ('', '_down')]
 # The Accent picker's swatches (docs/modules/accent.md): a round disc of accent i (tools/palette.py ACCENTS' order; Neutral is today's #EEEEEC fill) where a row's glyph goes, SWATCH_PX in the glyph's canvas.
 SWATCH_PX = 20
 SWATCHES = [f'pod_sw{i}' for i in range(7)]
 CARD_IMAGES = sorted({card_name(g) for g in CARD_GLYPHS.values()}) + [CARD_CHEVRON[0], CARD_CHECK[0]] + CARD_PIECE_IMAGES + CARD_TALL_IMAGES + SWATCHES + ['pod_sl_thumb', 'pod_xf_dots']
-# Find Cover & Lyrics' empty and failed states (docs/modules/onlineart.md): a muted grey glyph, ES_PX px, stroke 2, over the state's title (tools/pod_ui.py oa_es_icon; patch/onlineart.c names them)
+# Find Cover & Lyrics' empty and failed states (docs/modules/onlineart.md): a muted grey glyph, ES_PX px, stroke 2, over the state's title (patch/onlineart.c names them)
 ES_ICONS = {'pod_es_timer': 'timer', 'pod_es_music': 'music', 'pod_es_image': 'image', 'pod_es_wifi': 'wifi-off', 'pod_es_calendar': 'calendar', 'pod_es_lock': 'lock', 'pod_es_plug': 'plug',
-            'pod_es_info': 'info', 'pod_es_card': 'memory-stick', 'pod_es_drive': 'hard-drive', 'pod_es_download': 'circle-arrow-up', 'pod_es_check': 'badge-check'}
+            'pod_es_info': 'info', 'pod_es_card': '+sd-card', 'pod_es_drive': 'hard-drive', 'pod_es_download': 'circle-arrow-up', 'pod_es_check': 'badge-check', 'pod_es_tidal': 'T:brand-tidal'}
 ES_PX, ES_RGB = 40, (0x8E, 0x8E, 0x93)
-# A page hero's glyph (tools/pod_pages.py Hero, tools/pod_ui.py cards_hero; the Wi-Fi Transfer page): white, HERO_PX px, stroke 2, centred in a rounded tile the page draws
+# A page hero's glyph (tools/pod_pages.py Hero; the Wi-Fi Transfer page): white, HERO_PX px, stroke 2, centred in a rounded tile the page draws
 HERO_ICONS = {'pod_hero_wifi': 'wifi'}
 HERO_PX = 36
 # The Wi-Fi page's network rows (patch/wifipage.c, docs/modules/wifi.md): a Wi-Fi fan signal glyph (wf_sig0..3: Lucide's wifi drawn whole in the dim grey, the level's arcs white over it: 3 wifi, 2 wifi-high, 1 wifi-low, 0 all dim; 20 x 16), the lock (16 px) and info (22 px)
@@ -191,8 +192,7 @@ HERO_PX = 36
 WIFI_SIG_W, WIFI_SIG_H, WIFI_SIG_DIM, WIFI_GREY, WIFI_SPIN_PX = 20, 16, (0x55, 0x55, 0x59), (0xAA,) * 3, 14
 WIFI_SIG_GLYPHS = {1: 'wifi-low', 2: 'wifi-high', 3: 'wifi'}     # the lit arcs of wf_sig1..3
 WIFI_GLYPHS = {'wf_lock': ('lock', 16, WIFI_GREY), 'wf_info': ('info', 22, WIFI_GREY), 'wf_eye': ('eye', 22, WIFI_GREY), 'wf_eyeoff': ('eye-off', 22, WIFI_GREY)}   # the password page's show / hide button (eye: the password is hidden, a tap shows it)
-WIFI_SPIN_L_PX = 28   # wf_spinL0..7: the same art at 28 px, the cover spinner of the Album page's header (patch/lvalbum.c)
-WIFI_IMAGES = sorted(WIFI_GLYPHS) + [f'wf_sig{n}' for n in range(4)] + [f'wf_spin{i}' for i in range(8)] + [f'wf_spinL{i}' for i in range(8)]
+WIFI_IMAGES = sorted(WIFI_GLYPHS) + [f'wf_sig{n}' for n in range(4)] + [f'wf_spin{i}' for i in range(8)]
 
 def wifi_signal(lit):
     """WIFI_SIG_W x WIFI_SIG_H: Lucide's wifi fan, all of it in WIFI_SIG_DIM, with the arcs of level `lit` (WIFI_SIG_GLYPHS) white over it; 0 is all dim. The fan's ink is the same at every level, so the glyph does not move."""
@@ -202,11 +202,11 @@ def wifi_signal(lit):
         return full
     return fit(fan, WIFI_SIG_W, WIFI_SIG_H, WIFI_SIG_W, 'c')
 
-def wifi_spinner(i, px=WIFI_SPIN_PX, ss=8):
-    """px square (WIFI_SPIN_PX, or WIFI_SPIN_L_PX for wf_spinL): a 280 degree arc 2.5 px wide at 14 px (scaled with px) in the secondary grey, turned i x 45 degrees."""
+def wifi_spinner(i, ss=8):
+    """WIFI_SPIN_PX square: a 280 degree arc 2.5 px wide in the secondary grey, turned i x 45 degrees."""
     from PIL import Image, ImageDraw
-    n, k = px * ss, px / WIFI_SPIN_PX
-    m, w = int(1.25 * k * ss), int(2.5 * k * ss)
+    px = WIFI_SPIN_PX; n = px * ss
+    m, w = int(1.25 * ss), int(2.5 * ss)
     big = Image.new('L', (n, n), 0)
     ImageDraw.Draw(big).arc((m, m, n - m - 1, n - m - 1), 45 * i, 45 * i + 280, fill=255, width=w)
     im = Image.new('RGBA', (px,) * 2, WIFI_GREY + (0,)); im.putalpha(big.resize((px,) * 2, Image.LANCZOS)); return im
@@ -234,7 +234,7 @@ def vol_ink():
     g = card_icon(CARD_GLYPHS['Mono Audio'])
     im = Image.new('RGBA', g.size, (0, 0, 0, 0)); im.putalpha(g.getchannel('A')); return im
 
-# The Cover page (patch/plcpage.c, docs/modules/plcover.md "Cover page"): the selection ring round a thumbnail, COVER_RING px square: a white ring 3 px wide on the outside, a black gap 2 px wide inside it (over the page's black and the
+# The Cover page (patch/lvextra_pages.c, docs/modules/plcover.md "Cover page"): the selection ring round a thumbnail, COVER_RING px square: a white ring 3 px wide on the outside, a black gap 2 px wide inside it (over the page's black and the
 # thumbnail's own corners), transparent in the middle; its corners follow the thumbnail's (COVER_R) plus the 4 px it grows by.
 COVER_T, COVER_R, COVER_RING_GROW = 88, 8, 4
 COVER_RING = COVER_T + 2 * COVER_RING_GROW
@@ -259,7 +259,7 @@ def cover_ring(ss=8):
     im.alpha_composite(black); im.alpha_composite(white); return im
 
 BT_VOL_IMAGES = ['pod_ic_btvol_dn','pod_ic_btvol_dn_down', 'pod_ic_btvol_up', 'pod_ic_btvol_up_down']
-DAILY = DAILY + CARD_IMAGES + WIFI_IMAGES + BT_VOL_IMAGES + VOLBAR_IMAGES + VOLHUD_IMAGES + COVER_IMAGES + ['drop_grabber', 'drop_dot_on', 'drop_dot_off', 'drop_sleep', 'drop_sleepopen', 'drop_settings', 'drop_equalizer', 'drop_power', 'drop_airplay', 'drop_airplayopen', 'drop_dlna', 'drop_dlnaopen', 'drop_transfer', 'drop_shot', 'drop_dark', 'drop_darkon', 'pod_ic_tape', 'pod_ic_vinyl', 'pod_ic_vu', 'pod_ic_art', 'pod_ic_mode', 'pod_ic_lyrics'] + sorted(ES_ICONS) + sorted(HERO_ICONS)   # (pod_ic_sleep is not here: the Sleep Timer row is also a row of the Control Center page, so apply_pod_rows adds it; pod_ic_tape, pod_ic_vinyl, pod_ic_vu: Now Playing's More sheet's Cassette Mode, Vinyl Mode and VU Meter Mode rows, tools/mod_lists.py: no row page uses them)
+DAILY = DAILY + CARD_IMAGES + WIFI_IMAGES + BT_VOL_IMAGES + VOLBAR_IMAGES + VOLHUD_IMAGES + COVER_IMAGES + ['drop_dot_on', 'drop_dot_off', 'drop_sleep', 'drop_sleepopen', 'drop_settings', 'drop_equalizer', 'drop_power', 'drop_airplay', 'drop_airplayopen', 'drop_dlna', 'drop_dlnaopen', 'drop_transfer', 'drop_shot', 'drop_dark', 'drop_darkon', 'pod_ic_tape', 'pod_ic_vinyl', 'pod_ic_vu', 'pod_ic_art', 'pod_ic_mode', 'pod_ic_lyrics'] + sorted(ES_ICONS) + sorted(HERO_ICONS)   # (pod_ic_sleep is not here: the Sleep Timer row is also a row of the Control Center page, so apply_pod_rows adds it; pod_ic_tape, pod_ic_vinyl, pod_ic_vu: Now Playing's More sheet's Cassette Mode, Vinyl Mode and VU Meter Mode rows, tools/mod_lists.py: no row page uses them)
 # M1+ Music menu and Shuffle page rows: label -> (added image, glyph). A bare white glyph (BARE_PX canvas) left of the title.
 # '@shanling' = the brand mark cut out of a stock image (shanling_mark below), not a glyph.
 POD_ROWS = {'Now Playing': ('pod_ic_nowplaying', 'audio-lines'), 'Cover Flow': ('pod_ic_coverflow', '+coverflow'),   # audio-lines: the wave of the navbar's Now Playing button
@@ -284,14 +284,14 @@ POD_ROWS = {'Now Playing': ('pod_ic_nowplaying', 'audio-lines'), 'Cover Flow': (
             'Equalizer': ('pod_ic_eq', 'sliders-vertical'), 'Control Center Settings': ('pod_ic_ccsettings', 'layout-grid'), 'Power Off': ('pod_ic_poweroff', 'power'),
             'AirPlay': ('pod_ic_airplay', 'airplay'), 'DLNA': ('pod_ic_dlna', '+dlna:filled'), 'Transfer': ('pod_ic_transfer', 'folder-sync'), 'Screenshot': ('pod_ic_shot', 'camera'), 'Dark Mode': ('pod_ic_appearance', '+dark-mode:filled')}
 # a row label that has another glyph on one page: (page, label) -> the POD_ROWS key (the Control Center's Settings tile is not the Pod menu's Settings row, which shares Playback's glyph)
-ROW_ALIAS = {('m1plus_pulldown', 'Settings'): 'Control Center Settings'}
 # the pull-down tiles of ours (tools/mod_pulldown.py adds their widgets to the dialog, patch/pulldown.c shows them): the same ring as the stock tiles, in the off look (an action, no on state)
 PD_OWN = {'drop_sleep': 'moon', 'drop_settings': 'layout-grid', 'drop_equalizer': 'sliders-vertical', 'drop_power': 'power', 'drop_airplay': 'airplay', 'drop_dlna': '+dlna:filled', 'drop_transfer': 'folder-sync', 'drop_shot': 'camera', 'drop_dark': '+dark-mode:filled'}
 # the tiles of ours that have a lit state (Sleep Timer while a timer runs, the AirPlay and DLNA switches, Dark Mode while the theme is dark): the white disc and dark glyph (ACCENT_DISC takes the accent)
 PD_OWN_ON = {'drop_sleepopen': 'moon', 'drop_airplayopen': 'airplay', 'drop_dlnaopen': '+dlna:filled', 'drop_darkon': '+dark-mode:filled'}
 # The Folders page's row glyphs (patch/folders.c): the menu rows' bare white 24 px glyph for what POD_ROWS has no row for: an audio file, the SD card, a USB drive (folders, playlist files, the CD Library and the wave are pod_ic_folders, pod_ic_playlists, pod_ic_cdripper, pod_ic_nowplaying)
-FOLDER_ROWS = {'fo_ic_file': 'file-music', 'fo_ic_sd': 'memory-stick'}   # a USB drive's row uses the USB Mode row's pod_ic_usbmode
-# The Navidrome pages' glyphs (patch/sbsrc.c row marks, tools/pod_nd.py): the Downloaded row and the downloaded-song disc.
+FOLDER_ROWS = {'fo_ic_file': 'file-music', 'fo_ic_sd': '+sd-card'}   # a USB drive's row uses the USB Mode row's pod_ic_usbmode
+FILE_ROWS = {'fi_ic_image': 'image', 'fi_ic_text': 'file-text', 'fi_ic_file': 'file'}   # the Files page's (patch/lvfiles.c): what the Folders page has no row for
+# The Navidrome pages' glyphs (patch/sbsrc.c row marks): the Downloaded row and the downloaded-song disc.
 ND_ICONS = {'pod_sb_download': 'download'}
 # The Radio page's row glyphs (patch/radiopage.c): bare white 24 px glyphs for Top Stations, By Country (flag), By Genre, Stations (radio) and Radio Browser (globe; Now Playing and Recently Played are the menu rows' pod_ic_nowplaying and pod_ic_recent);
 # RADIO_ART is the radio-set glyph of the placeholders (the stations' tiles, the Now Playing page's art box, the mini bar): muted grey (ES_RGB), RADIO_ART_PX px.
@@ -301,8 +301,7 @@ RADIO_ART, RADIO_ART_PX = ('pod_ic_rd_art', '+radio-set'), 96   # custom radio-s
 # (white Lucide smartphone glyph on the #777777 disc, #555555 pressed), style home_m1plus_style in home_page.bin.
 POD_HOME = ('m1plus', 'm1plus_down')
 POD_HOME_GLYPH, POD_HOME_STYLE = 'smartphone', 'home_m1plus_style'
-POD_UI = ['m1plus_menu', 'm1plus_shuffle', 'm1plus_extras', 'm1plus_mainmenu', 'm1plus_extrascfg', 'm1plus_pulldown', 'm1plus_sections']   # the pages whose rows get the 24 px row glyphs of POD_ROWS (the Settings pages' cards have their own, CARD_GLYPHS)
-# The navbar toggles (tools/pod_ui.py NAV_VIEW_ICON, patch/albums.c, patch/artists.c): the glyph of the view a tap switches to, a plain
+# The navbar toggles (patch/albums.c, patch/artists.c): the glyph of the view a tap switches to, a plain
 # 24 px white glyph like the navbar's others (pressed #777777), added to the images.
 NAV_VIEW = {'pod_nav_grid': 'layout-grid', 'pod_nav_list': 'list',
             'pod_nav_listl': 'list',   # the same toggle as the left cap of [toggle | Now Playing] (the Radio search results, which have no Search button)
@@ -324,12 +323,11 @@ NAV_VIEW_POS = {'pod_nav_grid': 'middle', 'pod_nav_list': 'middle', 'pod_nav_lis
                 'pod_nav_more': 'left', 'pod_nav_moremid': 'middle', 'pod_nav_globe': 'left', 'pod_nav_search': 'left', 'pod_nav_listplus': 'left', 'pod_nav_select': 'middle', 'pod_nav_selectl': 'left', 'pod_nav_settings': 'left', 'pod_nav_restore': 'left',
                 'pod_nav_bprev': 'left', 'pod_nav_bnext': 'middle'}
 NAV_PX = 24
-# The Playlists page's "..." card's action rows (tools/pod_ui.py build_playlists_page: the shared view-sort card's slots 6..9, in row order): a bare white glyph left of the label, as on Now
-# Playing's More sheet's rows, drawn at PL_MENU_PX (20, smaller than the More sheet's 24 px row glyphs, tools/mod_lists.py; the stroke stays 2 px).
+# The Playlists page's "..." card's action rows (the shared view-sort card's slots 6..9, in row order): a white glyph left of the label, drawn as the
+# other "..." cards' (menu_icon).
 # New, Import, Export, Delete.
-PL_MENU_PX = 20
 PL_MENU_ICONS = (('pl_ic_new', 'list-plus'), ('pl_ic_import', 'file-input'), ('pl_ic_export', 'file-output'), ('pl_ic_delete', 'trash'))
-# The track rows' "..." menu (patch/rowmenu.c, docs/modules/rowmenu.md; tools/pod_ui.py row_menu): bare BARE_PX glyphs as on Now Playing's More sheet's own rows (pod_ic_tape), Play Next, Play After, Add to Playlist; and
+# The track rows' "..." menu (patch/rowmenu.c, docs/modules/rowmenu.md): bare BARE_PX glyphs as on Now Playing's More sheet's own rows (pod_ic_tape), Play Next, Play After, Add to Playlist; and
 # the row's own "..." (RM_DOTS: the Lucide ellipsis, 24 px white on transparent; the payload makes it a RM_DOTS_RGB bitmap from the image's coverage and paints it at the right end of a track row)
 RM_MENU_ICONS = (('rm_ic_next', 'list-start'), ('rm_ic_after', 'list-end'), ('rm_ic_add', 'list-plus'), ('rm_ic_fav', 'star'), ('rm_ic_info', 'info'), ('rm_ic_pin', 'pin'))
 RM_PIN_ICONS = (('rm_ic_pplay', 'play'), ('rm_ic_pshuffle', 'shuffle'), ('rm_ic_unpin', 'pin-off'))   # the Home pins' long press sheet (patch/pins.c, docs/modules/pins.md): Play, Shuffle, Unpin Album / Unpin Playlist
@@ -343,12 +341,10 @@ RM_DOTS_PX = 24
 # under each row starts there too (the pressed band stays full width). The stock settings pages keep their 40 x 40 images
 # (labels at x 60) with the same glyph centred in them.
 BARE_PX, BARE_SW = 24, 2.0
-POD_ICON_X, POD_ICON = 16, BARE_PX
+POD_ICON = BARE_PX
 POD_TEXT_X = 56
 _O = __import__('cdefs').defines(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'patch', 'offsets.inc'))
-EDIT_SHIFT, HANDLE_ZONE_X = _O['SG_SEL_COL'], _O['SG_HANDLE_X']   # an Edit look's rows (tools/pod_ui.py edit_rows): the column of the select mark, and where the handle's zone starts
-HAIR_X, HAIR_COLOUR = POD_TEXT_X, '#222222'
-ROW_STATES = ('normal', 'over', 'pressed', 'focused', 'disable')
+HAIR_X = POD_TEXT_X
 CHEVRON, CHEVRON_DOWN = (0x8A,) * 3, (0x6E,) * 3     # every list chevron (stock right_arrow, the Main Menu's arrows): grey, darker pressed
 # The status bar's own marks, drawn with the stock bar glyphs by tools/status_art.py: the Screenshot camera (patch/shot.c, while the 5 s countdown runs),
 # the sync icon (patch/lineout.c, while a cover or duration build runs), the Sleep Timer moon (patch/lineout.c) and the Line Out pill (patch/lineout.c,
@@ -404,7 +400,7 @@ CHEVRONS = {'right_arrow', 'expansion', 'expansion_2'}      # the grey list chev
 # 40 x 40 images (Folders rows, Playlists page, the CD ripper's track dialog): bare glyphs, as the settings icons
 FORMATS = ['aac', 'aiff', 'alac', 'ape', 'dff', 'dsf', 'dts', 'flac', 'iso', 'm4a', 'mp2', 'mp3', 'ogg', 'opus', 'wav', 'wma']
 DISCS = [('icon_' + f, 'file-music') for f in FORMATS] + [
-    ('icon_tf', 'memory-stick'), ('icon_otg', 'usb'), ('icon_cdgenres', 'guitar'), ('icon_cdsonger', 'mic-vocal'),
+    ('icon_tf', '+sd-card'), ('icon_otg', 'usb'), ('icon_cdgenres', 'guitar'), ('icon_cdsonger', 'mic-vocal'),
     ('icon_cdyears', 'calendar'), ('playlist_add', 'list-plus'), ('playlist_import', 'file-input'),
     ('playlist_export', 'file-output')]
 # stock line art kept (instruments, text) and only recoloured white: the orange of the equaliser preset icons
@@ -463,8 +459,8 @@ def is_badge(g): return g.startswith('badge:')
 def used_glyphs():
     """(Lucide names, Tabler names) of every glyph the tables use; custom ones excluded."""
     gl = [e[2] for e in HOME + SETTINGS + LISTS] + list(PULLDOWN.values()) + \
-        [g for g in WIFI_LEVELS if g] + [POD_HOME_GLYPH, SYNC_DM_GLYPH] + list(NAV_VIEW.values()) + list(ND_ICONS.values()) + [g for _, g in PL_MENU_ICONS] + [g for _, g in RM_MENU_ICONS] + [RM_FAV_ON[1], RM_REMOVE[1]] + [g for _, g in RM_PIN_ICONS] + [RM_DOTS[1]] + list(ES_ICONS.values()) + list(HERO_ICONS.values()) + [v[1] for v in POD_ROWS.values() if v[1] != SHANLING] + list(FOLDER_ROWS.values()) + list(RADIO_ROWS.values()) + [RADIO_ART[1]] + [g for g in CARD_GLYPHS.values() if g != SHANLING] + \
-        [g for _, g, _ in GLYPHS] + [v[0] for v in SONGS_IMAGES.values()] + [v[0] for v in KEYBOARD_IMAGES.values()] + [KB_CLEAR[1], DP_ADD_GLYPH] + list(PC_GLYPHS) + [g for _, g in DISCS] + [v[0] for v in NP.values() if not v[0].startswith('pil:')] + ['lock:filled'] + R3_GLYPHS
+        [g for g in WIFI_LEVELS if g] + [POD_HOME_GLYPH, SYNC_DM_GLYPH] + list(NAV_VIEW.values()) + list(ND_ICONS.values()) + [g for _, g in PL_MENU_ICONS] + [g for _, g in RM_MENU_ICONS] + [RM_FAV_ON[1], RM_REMOVE[1]] + [g for _, g in RM_PIN_ICONS] + [RM_DOTS[1]] + list(ES_ICONS.values()) + list(HERO_ICONS.values()) + [v[1] for v in POD_ROWS.values() if v[1] != SHANLING] + list(FOLDER_ROWS.values()) + list(FILE_ROWS.values()) + list(RADIO_ROWS.values()) + [RADIO_ART[1]] + [g for g in CARD_GLYPHS.values() if g != SHANLING] + \
+        [g for _, g, _ in GLYPHS] + [v[0] for v in SONGS_IMAGES.values()] + list(TAB_ICONS.values()) + list(TILE_ICONS.values()) + [v[0] for v in KEYBOARD_IMAGES.values()] + [KB_CLEAR[1], DP_ADD_GLYPH] + list(PC_GLYPHS) + [g for _, g, *_ in SHEET_ICONS] + [g for _, g in DISCS] + [v[0] for v in NP.values() if not v[0].startswith('pil:')] + ['lock:filled'] + R3_GLYPHS
     names = {gname(g) for g in gl if g and not is_custom(g) and not is_badge(g)}
     return sorted(n for n in names if not n.startswith('T:')), sorted(n[2:] for n in names if n.startswith('T:'))
 
@@ -669,7 +665,6 @@ def swatch(i):
     ImageDraw.Draw(big).ellipse((o, o, o + SWATCH_PX * ss - 1, o + SWATCH_PX * ss - 1), fill=255)
     im = Image.new('RGBA', (POD_ICON,) * 2, tuple(rgb) + (0,)); im.putalpha(big.resize((POD_ICON,) * 2, Image.LANCZOS)); return im
 
-DROP_GRABBER = ('drop_grabber', 36, 5)   # name, w, h (= GRABBER's pill)
 DROP_CC = (('drop_cc_prev', 'prev', 'white'), ('drop_cc_prev_off', 'prev', 'off'), ('drop_cc_play', 'play', 'white'), ('drop_cc_play_off', 'play', 'off'), ('drop_cc_pause', 'pause', 'white'), ('drop_cc_stop', 'stop', 'white'),
            ('drop_cc_next', 'next', 'white'), ('drop_cc_next_off', 'next', 'off'))   # the Control Center Now Playing card's transport (patch/pulldown.c): the solid glyph at 24 px centred on a 44 px canvas (the touch target), white or the disabled grey
 DROP_CC_SKIP = (('drop_cc_back15', 'back15', 'white'), ('drop_cc_fwd30', 'fwd30', 'white'))   # an episode's or a part's transport on page 2 (patch/pulldown.c cc2_look): Now Playing's skip back 15 s / forward 30 s at 30 px on the 44 px canvas (the digits need the room 24 px does not give)
@@ -686,14 +681,12 @@ DROP_CC_DISCS = {'drop_cc_pm_order': ('repeat-off', CC_L, 'off'), 'drop_cc_pm_on
                  'drop_cc_notes': ('info', CC_L, 'off'), 'drop_cc_nextep': ('skip-forward', CC_L, 'off')}   # page 2's discs (patch/pulldown.c cc2_*), name -> (glyph, (disc px, glyph px), state): page 1's tile look (disc_tile) at the card's sizes; the lit ones are white
 DROP_CC_DISCS.update({'drop_cc_rd_my': ('radio', CC_L, 'off'), 'drop_cc_rd_recent': ('history', CC_L, 'off'), 'drop_cc_rd_info': ('info', CC_L, 'off'), 'drop_cc_rd_search': ('search', CC_L, 'off'),
                       'drop_cc_station': ('list-plus', CC_R, 'off'), 'drop_cc_station_on': ('list-plus', CC_R, 'on')})   # the radio layout's four discs (My Stations, Recently Played, Station Info, Search) and its Station card's (lit while the station is saved)
-DROP_CC_LIVE = (('drop_cc_live_l', False), ('drop_cc_live_r', True))   # radio's LIVE capsules on page 2: Radio Now Playing's (mod_nowplaying.live_bar_image) at the card's 54 px
-DROP_CC_LIVE_W = 54
-DAILY = DAILY + list(DROP_CC_DISCS) + [n for n, _ in DROP_CC_LIVE]
+DAILY = DAILY + list(DROP_CC_DISCS)
 DROP_DOTS = (('drop_dot_on', 0xEB), ('drop_dot_off', 0x46), 4)   # the pull-down's page dots (patch/pulldown.c): the current page's and the other's, Now Playing's page dots (mod_nowplaying DOTS / DOT_ON / DOT_OFF: 4 px, white at alpha 0xEB / 0x46), antialiased discs (a tiny round fill renders square on the device)
 SLIDER_THUMB = ('pod_sl_thumb', 38, 24, 38, 34)   # the settings slider's thumb (name, the capsule's width and height, the canvas): the canvas is the capsule's width, because AWTK's dragger is the icon's width (dragger_adapt_to_icon) and travels 0 .. slider w - icon w over a track drawn 0 .. slider w, so any side margin leaves track showing past the thumb at the minimum and the maximum
 
 def slider_thumb():
-    """The thumb of a slider on a Settings card (the Display page's brightness card, tools/pod_ui.py cards_brightness): a white capsule, antialiased (8 x 8 samples per pixel), over a soft
+    """The thumb of a slider on a Settings card (the Display page's brightness card): a white capsule, antialiased (8 x 8 samples per pixel), over a soft
     shadow one pixel lower, the canvas only as wide as the capsule (SLIDER_THUMB). Never tinted: the fill left of it takes the accent (drop_fg)."""
     from PIL import Image, ImageDraw, ImageFilter
     _, w, h, cw, ch = SLIDER_THUMB
@@ -706,7 +699,7 @@ def slider_thumb():
     im = Image.new('RGBA', (cw, ch), (0, 0, 0, 0)); im.putalpha(capsule(1).filter(ImageFilter.GaussianBlur(2)).point(lambda a: a * 110 // 255))
     top = Image.new('RGBA', (cw, ch), WHITE + (0,)); top.putalpha(capsule(0)); im.alpha_composite(top); return im
 
-XF_DOTS = ('pod_xf_dots', 200, 5, 12)   # the Crossfade page's tick dots (name, width = the slider's, height, count): one per second under the track, at the thumb's travel (tools/pod_ui.py cards_xfade)
+XF_DOTS = ('pod_xf_dots', 200, 5, 12)   # the Crossfade page's tick dots (name, width = the slider's, height, count): one per second under the track, at the thumb's travel
 XF_DOT_PX, XF_DOT_RGB = 3, (0x8E, 0x8E, 0x93)
 
 def xf_dots():
@@ -882,7 +875,7 @@ def generate_all(sizes):
     f[ARTIST_ART[0]] = glyph(ARTIST_ART[1], ARTIST_ART_PX, 'cover', (0x8C,) * 3)
     f[FOLDER_COVER] = nocover(sizes['p_default'][0], 'folder').convert('RGB' if sizes['p_default:mode'] != 'RGBA' else 'RGBA')
     for n, g in POD_ROWS.values(): f[n] = bare_icon(g, POD_ICON)
-    for n, g in FOLDER_ROWS.items(): f[n] = bare_icon(g, POD_ICON)
+    for n, g in (FOLDER_ROWS | FILE_ROWS).items(): f[n] = bare_icon(g, POD_ICON)
     for n, g in RADIO_ROWS.items(): f[n] = bare_icon(g, POD_ICON)
     f[RADIO_ART[0]] = glyph_fit(RADIO_ART[1], RADIO_ART_PX, RADIO_ART_PX, ES_RGB, 4, 4.0)
     for n, g in ND_ICONS.items(): f[n] = bare_icon(g, POD_ICON)
@@ -905,15 +898,12 @@ def generate_all(sizes):
         c = Image.new('RGBA', (DROP_CC_CANVAS,) * 2, (0, 0, 0, 0)); g = pil_glyph(kind, 44, *NP_TONES[tone]).resize((DROP_CC_SKIP_PX,) * 2, Image.LANCZOS)
         c.alpha_composite(g, ((DROP_CC_CANVAS - DROP_CC_SKIP_PX) // 2,) * 2); f[n] = c
     for n, (g, (dpx, gpx), st) in DROP_CC_DISCS.items(): f[n] = cc_disc(g, dpx, gpx, st)
-    import mod_nowplaying
-    for n, right in DROP_CC_LIVE: f[n] = mod_nowplaying.live_bar_image(DROP_CC_LIVE_W, right)
     for n, g, tone in DROP_CC_FAV:
         d = disc(DROP_CC_DISC, DROP_CC_DISC_RGB); st = glyph_fit(g, DROP_CC_STAR, DROP_CC_STAR, NP_TONES[tone][0], 0, 1.5)
         d.alpha_composite(st, ((DROP_CC_DISC - st.width) // 2, (DROP_CC_DISC - st.height) // 2)); f[n] = d
-    f[DROP_GRABBER[0]] = pil_glyph('drop_grabber', DROP_GRABBER[1:], *NP_TONES['ghost'])   # the pull-down's grabber: Now Playing's pill (GRABBER, the ghost tone) on a canvas of just the pill
     for n, (g, px, rgb) in WIFI_GLYPHS.items(): f[n] = glyph_fit(g, px, px, rgb, 1, 2.0 if px >= 22 else 1.5)
     for n in range(4): f[f'wf_sig{n}'] = wifi_signal(n)
-    for i in range(8): f[f'wf_spin{i}'] = wifi_spinner(i); f[f'wf_spinL{i}'] = wifi_spinner(i, WIFI_SPIN_L_PX)
+    for i in range(8): f[f'wf_spin{i}'] = wifi_spinner(i)
     for n, g in (('dn', 'minus'), ('up', 'plus')):
         ink = glyph_fit(g, BT_VOL_GLYPH, BT_VOL_GLYPH, WHITE, 0)
         for suffix, rgb in (('', BT_VOL_FILL), ('_down', BT_VOL_DOWN)):
@@ -921,7 +911,7 @@ def generate_all(sizes):
     for p in CARD_PIECES:
         f[f'pod_cd_{p}'] = card_piece(p); f[f'pod_cd_{p}_down'] = card_piece(p, True)
         f[f'pod_cdl_{p}'] = card_piece(p, tall=True); f[f'pod_cdl_{p}_down'] = card_piece(p, True, tall=True)
-    for n, g in PL_MENU_ICONS: f[n] = glyph(g, PL_MENU_PX, 'bare')
+    for n, g in PL_MENU_ICONS: f[n] = menu_icon(g)
     for n, g in RM_MENU_ICONS: f[n] = glyph(g, BARE_PX, 'bare')
     for n, g in RM_DL_ICONS: f[n] = glyph(g, BARE_PX, 'bare')
     f[RM_FAV_ON[0]] = glyph(RM_FAV_ON[1], BARE_PX, 'solid')
@@ -967,40 +957,51 @@ def ah_tint_alpha(y):
 # The Songs page (patch/songs.c, docs/modules/songs.md): the glyphs of its flat pills (Play, Shuffle, Add to playlist, Delete: a 16 px canvas each, the ink at
 # most SG_INK px; Delete's is red-ish) and the tick of the sort card's current order (14 px). White except Delete's; no pressed variants (the pills are flat).
 DARK_GLYPH = (0x14, 0x14, 0x14)
-WT_QR_DROP = 1   # tools/pod_settings.py PILL_DROP: wt_qr is 14 x (14 + 2 x WT_QR_DROP), the glyph at the top
-SONGS_IMAGES = {'sg_play': ('play:filled', WHITE, 14, 16), 'sg_shuffle': ('shuffle', WHITE, 16, 16), 'sg_repeat': ('repeat', WHITE, 16, 16), 'sg_repeat1': ('repeat-1', WHITE, 16, 16), 'sg_listplus': ('list-plus', WHITE, 16, 16),
+WT_QR_DROP = 1   # wt_qr is 14 x (14 + 2 x WT_QR_DROP), the glyph at the top
+SONGS_IMAGES = {'sg_play': ('play:filled', WHITE, 14, 16), 'sg_shuffle': ('shuffle', WHITE, 16, 16), 'sg_info': ('info', WHITE, 16, 16), 'sg_repeat': ('repeat', WHITE, 16, 16), 'sg_repeat1': ('repeat-1', WHITE, 16, 16),
                 'sg_shuffle_on': ('shuffle', DARK_GLYPH, 16, 16), 'sg_repeat_on': ('repeat', DARK_GLYPH, 16, 16), 'sg_repeat1_on': ('repeat-1', DARK_GLYPH, 16, 16),   # the Queue page's lit buttons (#C8C8C8): a near black glyph
-                'sg_trash': ('trash', (0xFF, 0x6B, 0x6B), 16, 16), 'sg_tick': ('+check', WHITE, 14, 14),
-                'wt_qr': ('qr-code', (0xAA, 0xAA, 0xAA), 14, 14),   # the Wi-Fi Transfer page's Show / Hide QR Code pill (tools/pod_ui.py cards_qrpill): the label's grey
+                'sg_tick': ('+check', WHITE, 14, 14),
+                'wt_qr': ('qr-code', (0xAA, 0xAA, 0xAA), 14, 14),   # the Wi-Fi Transfer page's Show / Hide QR Code pill: the label's grey
                 'pod_ic_vslist': ('list', WHITE, None, 20), 'pod_ic_vsgrid': ('layout-grid', WHITE, None, 20), 'pod_ic_vssearch': ('search', WHITE, None, 20), 'pod_ic_vsselect': ('T:circle-check', WHITE, None, 20),
+                'pod_ic_vsalbums': ('disc-3', WHITE, None, 20), 'pod_ic_vssongs': ('music', WHITE, None, 20),   # a genre's, Hi-Res's and Recently Added's "..." card (patch/lvsongs.c): Albums, Songs
                 'pod_ic_vsartist': ('mic-vocal', WHITE, None, 20), 'pod_ic_vsalbumartist': ('user-star', WHITE, None, 20),
+                'pod_ic_vsfolder': ('folder-plus', WHITE, None, 20),   # the Files page's New Folder (patch/lvfiles.c)
+                'pod_ic_vscancel': ('x', WHITE, None, 20),   # the Podcasts card while a refresh runs (patch/lvpods.c)
                 'pod_ic_vsrefresh': ('refresh-cw', WHITE, None, 20), 'pod_ic_vsserver': ('server', WHITE, None, 20),   # the Subsonic root's "..." card (patch/ndroot.c): Sync Now, Server Settings
-                'pod_ic_vssettings': ('sliders-horizontal', WHITE, None, 20),   # the NetEase root "..." popup's Settings row (patch/lvne.c)
-                'pod_ic_vsdownload': ('download', WHITE, None, 20),   # the Subsonic album page's "..." card (patch/lvalbum.c): Download Album
+                'pod_ic_vsdownload': ('circle-arrow-down', WHITE, None, 20), 'pod_ic_vsexport': ('file-output', WHITE, None, 20),   # a server's album and playlist "..." cards (patch/lvalbum.c, patch/lvsongs.c): Download, Export
                 'pod_ic_vsadd': ('list-plus', WHITE, None, 20), 'pod_ic_vsnext': ('list-start', WHITE, None, 20), 'pod_ic_vsafter': ('list-end', WHITE, None, 20),   # the library album page's "..." popup (patch/lvalbum.c): Add to Playlist, Play Next, Play After
                 'pod_ic_vspin': ('pin', WHITE, None, 20), 'pod_ic_vsunpin': ('pin-off', WHITE, None, 20),   # a playlist's "..." card (patch/songs.c): Pin Playlist / Unpin Playlist
                 'pod_ic_vsclean': ('broom', WHITE, None, 20),   # a playlist's "..." card (patch/songs.c): Clean Up
                 'sg_padd': ('circle-plus', WHITE, 24, 24), 'sg_pdone': ('circle-check', WHITE, 24, 24),   # the Add Songs page's marks (patch/songs.c sg_make_bmp): white on transparent; the payload makes bitmaps whose alpha is the coverage, white (add) and #8E8E93 (in the playlist)
                 'sg_pencil': ('pencil', (0x8E, 0x8E, 0x93), 16, 16),   # a stock playlist's Edit mode: the grey pencil after the header's name (patch/songs.c sg_pencil)
                 'pod_ic_vsrename': ('pencil', WHITE, None, 20),   # a playlist's "..." card (patch/songs.c): Edit
+                'pod_ic_vssort': ('arrow-down-wide-narrow', WHITE, None, 20),   # a playlist's "..." card (patch/lvsongs.c): Sort
                 'pod_ic_vslink': ('link', WHITE, None, 20), 'pod_ic_vsimport': ('import', WHITE, None, 20), 'pod_ic_vstrash': ('trash', (0xFF, 0x6B, 0x6B), None, 20),   # the Radio stations' "..." card (patch/radiopage.c): Add by URL, Import from Card, Clear History (red)
                 'pod_ic_vsphoto': ('user-round-search', WHITE, None, 20),   # an artist's page "..." card (patch/albums.c): Find Artist Photo
+                'pod_ic_vssettings': ('settings', WHITE, None, 20),   # the TIDAL home's "..." card (patch/lvtdhome.c): Settings
+                'pod_ic_vsfav': ('star', WHITE, None, 20), 'pod_ic_vsunfav': ('star:filled', WHITE, None, 20),   # a server's album, artist and playlist "..." cards: Favorite / Undo Favorite
+                'pod_ic_vsinfo': ('info', WHITE, None, 20), 'pod_ic_vsradio': ('radio', WHITE, None, 20),   # Album Info (patch/lvalbum.c), Go to Artist Radio (patch/lvtdartist.c)
                 'pod_ic_vslocate': ('locate-fixed', WHITE, None, 20),   # Cover Flow's "..." card (patch/coverflow.c): Playing Album
-                'nd_st_ok': ('circle-check', WIFI_GREY, 14, 14), 'nd_st_off': ('unplug', WIFI_GREY, 14, 14)}   # the Subsonic root's status line: connected, and not connected / offline (14 px, the spinner's size, the line's grey)   # the "..." cards' row glyphs (bare, as the Playlists menu's rows); ink None: drawn on the icon set's own 24 grid at VS_GRID_PX, not fitted to the box, so a round or square shape keeps the set's optical balance and the rows' glyphs look one size
-VS_GRID_PX = 21   # the "..." card glyphs' grid: 24 units = 21 px (1.5 px stroke), so a full-grid shape (layout-grid, circle-check) has about 17 px of ink in its 20 px box
+                'nd_st_ok': ('circle-check', WIFI_GREY, 14, 14), 'nd_st_off': ('unplug', WIFI_GREY, 14, 14), 'nd_st_dl': ('circle-arrow-down', WIFI_GREY, 14, 14)}   # the Subsonic root's status line and TIDAL Downloads' Downloading row: connected, offline, downloading (14 px, the line's grey)   # the "..." cards' row glyphs (bare, as the Playlists menu's rows); ink None: drawn on the icon set's own 24 grid at VS_GRID_PX, not fitted to the box, so a round or square shape keeps the set's optical balance and the rows' glyphs look one size
+VS_GRID_PX = 19   # the "..." card glyphs' grid: 24 units = 19 px (1.5 px stroke), so a full-grid shape (layout-grid, circle-check) has about 15 px of ink, near the 18 px label's capitals; the canvas stays 20 px, as antialiased ink can fill the whole grid
 # A stock playlist's Edit mode: the reorder handle at the right of every row (patch/songs.c sg_handle_paint): three rounded bars, 20 px wide and 6 px apart (ink 14 px tall), white on
 # transparent in a 20 px square; the payload makes it a bitmap whose alpha is the coverage and whose colour is SG_HANDLE_RGB (#8E8E93), as the rows' "..." (rm_dots).
 SG_HANDLE = ('sg_handle', 20)
-SG_CFGHANDLE = 'sg_cfghandle'   # the same handle in #8E8E93 (SG_HANDLE_RGB), a picture in the Main Menu page's rows (tools/pod_ui.py edit_rows); the payload's own is a tinted bitmap
+SG_CFGHANDLE = 'sg_cfghandle'   # the same handle in #8E8E93 (SG_HANDLE_RGB), a picture in the Main Menu page's rows; the payload's own is a tinted bitmap
 # An empty stock playlist's Add Songs row (patch/songs.c sg_paint_add): the payload fills a LIST_ART px tile (SG_ADD_TILE_RGB, LIST_R corners) and paints two masks of that size over it, white on
 # transparent: the notes (Lucide music, tinted SG_HANDLE_RGB grey) with a hole round the badge, and the badge (a white disc, its plus cut out so the tile shows through), top right of the notes.
 SG_ADD = ('sg_addnote', 'sg_addbadge')
 # Edit mode's cover badge (patch/songs.c sg_pencil): a SG_CBADGE px disc (#2C2C2E, the Home cache pill's stop disc) with a white 14 px pencil, on the header cover's lower right corner.
 SG_CBADGE = ('sg_cbadge', 28, (0x2C, 0x2C, 0x2E))
 # A favourite song's star (patch/favset.c, docs/modules/favset.md): Lucide star filled solid, white on transparent, the ink fitted to a SG_STAR px square (1.25 px stroke); the payload makes it a bitmap whose alpha is the coverage and whose
-# colour is FS_STAR_RGB (#8E8E93), as the handle: always grey, so the name has no accent prefix (tools/palette.py ACCENT_GLYPH).
+# colour is #8E8E93, as the handle: always grey, so the name has no accent prefix (tools/palette.py ACCENT_GLYPH).
 SG_STAR = ('sg_star', 10, 1.25)
-ALBUM += sorted(SONGS_IMAGES) + [SG_HANDLE[0], SG_CFGHANDLE] + list(SG_ADD) + [SG_CBADGE[0], SG_STAR[0]]
+TAB_ICONS = {'td_tab_foryou': 'music-2', 'td_tab_discover': 'compass', 'td_tab_collection': 'library'}   # the TIDAL home's bar (patch/lvtdhome.c)
+TAB_GRID, TAB_SW = 22, 1.7   # px
+# The TIDAL and Subsonic pages' tiles (patch/lvtdhome.c, patch/lvtd.c, patch/lvnd.c): the menu rows' glyphs, smaller beside a tile's 17 px name; pod_ic_: they take the accent as those do
+TILE_ICONS = {'pod_ic_td_playlists': 'list-music', 'pod_ic_td_albums': 'disc-3', 'pod_ic_td_tracks': 'music', 'pod_ic_td_artists': 'mic-vocal', 'pod_ic_td_downloads': 'download', 'pod_ic_td_genres': 'guitar', 'pod_ic_td_folders': 'folder', 'pod_ic_td_favorites': 'star'}
+TILE_GRID, TILE_SW = 20, 1.75   # px
+ALBUM += sorted(SONGS_IMAGES) + sorted(TAB_ICONS) + sorted(TILE_ICONS) + [SG_HANDLE[0], SG_CFGHANDLE] + list(SG_ADD) + [SG_CBADGE[0], SG_STAR[0]]
 
 # The keyboard page's glyphs (patch/keyboard.c, docs/modules/keyboard.md): shift (outline, white), shift on (filled, dark on the light key) and capitals locked (the same, underlined), delete, the field's magnifier (grey) and its clear
 # disc (a dark x on a grey disc), exact canvases; the custom SVGs are Lucide's arrow-big-up, arrow-big-up-dash and delete. White and grey only.
@@ -1012,7 +1013,7 @@ ALBUM += sorted(KEYBOARD_IMAGES) + [KB_CLEAR[0]]
 # the Search page's X (patch/search.h SE_CLOSE_*): a flat disc as high as the field, in the field's grey (pressed lighter), a white 13 px x; not the 42 px glass
 SE_CLOSE = ('se_close', 'x', WHITE, 13, 36, (0x1C, 0x1C, 0x1E), (0x3A, 0x3A, 0x3C))   # name, glyph, its colour, its ink px, the disc's diameter, the disc, pressed
 ALBUM += [SE_CLOSE[0], SE_CLOSE[0] + '_down']
-# the Home cache pill's stop button (tools/pod_ui.py cache_pill): a flat 28 px disc #2C2C2E (pressed #3A3A3C) with a white 14 px x
+# the Home cache pill's stop button: a flat 28 px disc #2C2C2E (pressed #3A3A3C) with a white 14 px x
 CACHE_X = ('pod_cache_x', 'x', WHITE, 14, 28, (0x2C, 0x2C, 0x2E), (0x3A, 0x3A, 0x3C))
 ALBUM += [CACHE_X[0], CACHE_X[0] + '_down']
 
@@ -1040,14 +1041,28 @@ def clear_disc(ink, d, fill, rgb, stroke=2.0, ss=16):
     cross = Image.new('RGBA', (d, d), rgb + (0,)); cross.putalpha(big.resize((d, d), Image.BOX))
     im = disc(d, fill); im.alpha_composite(cross); return im
 
+def grid_icon(g, grid, sw):
+    """A glyph of grid px where the icon set has it on its grid, 1 px clear around it: render()'s shift for crisp edges flattens one side of a circle this large."""
+    return _rsvg(build_svg(g, 'outline', grid, sw * 24 / grid, False, margin=1), grid + 2)
+
+def menu_icon(g, rgb=WHITE, px=20):
+    """A "..." card's row glyph on VS_GRID_PX, its ink centred on a px square (patch/offsets.inc VS_GLYPH)."""
+    from PIL import Image
+    gi = tint(ink_crop(render(gname(g), VS_GRID_PX, 'outline', 1.5 * 24 / VS_GRID_PX, is_filled(g))), rgb); c = Image.new('RGBA', (px, px), (0, 0, 0, 0))
+    if max(gi.size) > px: raise ValueError(f'{g}: {gi.size} ink does not fit {px} px')
+    c.alpha_composite(gi, ((px - gi.width) // 2, (px - gi.height) // 2)); return c
+
 def songs_images():
     from PIL import Image
     f = {}
     for n, (g, rgb, ink, canvas) in SONGS_IMAGES.items():
         c = Image.new('RGBA', (canvas, canvas), (0, 0, 0, 0))
-        gi = glyph_fit(g, ink, ink, rgb, 0) if ink else tint(ink_crop(render(gname(g), VS_GRID_PX, 'outline', 1.5 * 24 / VS_GRID_PX)), rgb)
+        if not ink: f[n] = menu_icon(g, rgb, canvas); continue
+        gi = glyph_fit(g, ink, ink, rgb, 0)
         c.alpha_composite(gi, ((canvas - gi.width) // 2, (canvas - gi.height) // 2)); f[n] = c
     q = f['wt_qr']; f['wt_qr'] = Image.new('RGBA', (q.width, q.height + 2 * WT_QR_DROP), (0, 0, 0, 0)); f['wt_qr'].alpha_composite(q)   # clear rows under the glyph: the pill's label drops by its margins, the glyph stays
+    f.update((n, grid_icon(g, TAB_GRID, TAB_SW)) for n, g in TAB_ICONS.items())
+    f.update((n, grid_icon(g, TILE_GRID, TILE_SW)) for n, g in TILE_ICONS.items())
     f[SG_HANDLE[0]] = handle_image()
     g = Image.new('RGBA', (SG_HANDLE[1],) * 2, (0x8E, 0x8E, 0x93, 0)); g.putalpha(handle_image().getchannel('A')); f[SG_CFGHANDLE] = g
     f[SG_STAR[0]] = glyph_fit('star:filled', SG_STAR[1], SG_STAR[1], WHITE, 0, SG_STAR[2])
@@ -1109,9 +1124,10 @@ PC_SHEET_ICONS = (('pc_ic_import', 'file-input', WHITE), ('pc_ic_speed', 'circle
 PC_SHEET_PX = BARE_PX   # the sheets' glyphs: the size of the track rows' menu's and of Now Playing's More sheet's own rows (24 px)
 PC_SHEETS = (('pc_sheet1', 50), ('pc_sheet2', 100), ('pc_sheet3', 150), ('pc_sheet4', 200), ('pc_sheet5', 250), ('pc_sheet6', 300), ('pc_sheet7', 350), ('pc_sheet8', 400))   # the sheets' glass for 1..8 rows (one family for every bottom sheet: the Podcasts and Radio sheets, the track rows' menu's pc_sheet5, Now Playing's More sheet's pc_sheet6)
 PC_GLYPHS = ('arrow-down', 'download', 'chevron-right', 'file-input', 'podcast', 'compass', 'file-output', 'plus', 'minus', 'import', 'list-filter')                                 # the Lucide glyph the set adds to the sources (the download symbol of the pill, the badge and the sheet)
-# The LVGL bottom sheets' 20 px icons (patch/lvgl/lvmenu.c): crisp 20x20 bare glyphs (matching PL_MENU_PX and CARD_GLYPH_PX)
-# so 44 px sheet rows match the "..." card and Settings rows without scaling the 24 px Library/rowmenu PNGs.
+# The LVGL bottom sheets' 20 px icons (patch/lvgl/lvmenu.c): crisp 20x20 bare glyphs (matching CARD_GLYPH_PX)
+# so 44 px sheet rows match the Settings rows without scaling the 24 px Library/rowmenu PNGs.
 SHEET_ICON_PX = 20
+SHEET_ICON_DY = {'pod_ic_sh_next': 1, 'pod_ic_sh_after': -1}   # px down: a pair that Lucide draws over 1 px off the middle, one high and one low
 SHEET_ICONS = (
     ('pod_ic_sh_next', 'list-start', 'bare', WHITE), ('pod_ic_sh_after', 'list-end', 'bare', WHITE),
     ('pod_ic_sh_add', 'list-plus', 'bare', WHITE), ('pod_ic_sh_fav', 'star', 'bare', WHITE),
@@ -1133,7 +1149,9 @@ SHEET_ICONS = (
     ('pod_ic_sh_ab', 'T:a-b', 'bare', WHITE), ('pod_ic_sh_rd_add', 'plus', 'bare', WHITE),
     ('pod_ic_sh_rd_remove', 'minus', 'bare', WHITE), ('pod_ic_sh_back', 'chevron-left', 'bare', WHITE),
     ('pod_ic_sh_remove_red', 'list-x', 'bare', PA_RED), ('pod_ic_sh_trash_red', 'trash', 'bare', PA_RED),
-    ('pod_ic_sh_unsub_red', 'x', 'bare', PA_RED),
+    ('pod_ic_sh_unsub_red', 'x', 'bare', PA_RED), ('pod_ic_sh_rename', 'pencil', 'bare', WHITE),
+    ('pod_ic_sh_radio', 'radio', 'bare', WHITE),
+    ('pod_ic_sh_view', 'eye', 'bare', WHITE), ('pod_ic_sh_move', 'folder-input', 'bare', WHITE),
 )
 PODCASTS = [PC_ATLAS, PC_DL_TILE, PC_LIB_TILE, PC_SAVE_TILE, PC_SRCH_TILE] + [n for n, _, _ in PC_SHEET_ICONS] + [n for n, _ in PC_SHEETS] + [n for n, *_ in SHEET_ICONS]
 ALBUM += PODCASTS
@@ -1253,9 +1271,10 @@ def pc_atlas():
     return a
 
 def podcast_images():
+    from PIL import ImageChops
     f = {PC_ATLAS: pc_atlas(), PC_DL_TILE: _pc_tile(), PC_LIB_TILE: _pc_tile('podcast'), PC_SAVE_TILE: _pc_tile('bookmark'), PC_SRCH_TILE: _pc_tile('compass')}
     for n, g, ctx, rgb in SHEET_ICONS:
-        im = glyph(g, SHEET_ICON_PX, ctx)
+        im = ImageChops.offset(glyph(g, SHEET_ICON_PX, ctx), 0, SHEET_ICON_DY.get(n, 0))   # (the rows that wrap round are clear)
         f[n] = tint(im, rgb) if rgb != WHITE else im
     for n, g, rgb in PC_SHEET_ICONS: f[n] = tint(glyph(g, PC_SHEET_PX, 'small'), rgb) if rgb != WHITE else glyph(g, PC_SHEET_PX, 'small')
     for n, h in PC_SHEETS: f[n] = glass_image(320, h, 18, fill=GLASS_SHEET_FILL, top_only=True)
@@ -1490,7 +1509,7 @@ NB_FADE = ('nb_fade', 320, 20)
 SELBAR_SLOT, SELBAR_GLYPH, SELBAR_RED, SELBAR_DIM, SELBAR_PLUS = 60, 22, (0xFF, 0x6B, 0x6B), 0.35, 16
 SELALL_GLASS = (72, 42, 21)
 NEBAR_SLOT = 3 * SELBAR_SLOT   # NetEase select bar: Download, Play Next, Play After
-SELBAR_PIECES = {'sg_bar_add': ('list-plus', WHITE, (0, 2 * SELBAR_SLOT)), 'sg_bar_del': ('trash', SELBAR_RED, (-SELBAR_SLOT, SELBAR_SLOT)), 'sg_bar_one': ('trash', SELBAR_RED, (0, SELBAR_SLOT)),
+SELBAR_PIECES = {'sg_bar_add': ('list-plus', WHITE, (0, 2 * SELBAR_SLOT)), 'sg_bar_del': ('trash', SELBAR_RED, (-SELBAR_SLOT, SELBAR_SLOT)), 'sg_bar_one': ('trash', SELBAR_RED, (0, SELBAR_SLOT)), 'sg_bar_move': ('folder-input', WHITE, (0, 2 * SELBAR_SLOT)),
                  'sg_bar_edel': ('trash', SELBAR_RED, (0, 2 * SELBAR_SLOT)), 'sg_bar_eplus': ('plus', WHITE, (-SELBAR_SLOT, SELBAR_SLOT), SELBAR_PLUS),
                  'sg_bar_dl': ('download', WHITE, (0, NEBAR_SLOT)), 'sg_bar_next': ('list-start', WHITE, (-SELBAR_SLOT, NEBAR_SLOT - SELBAR_SLOT)),
                  'sg_bar_after': ('list-end', WHITE, (-2 * SELBAR_SLOT, NEBAR_SLOT - 2 * SELBAR_SLOT))}   # a playlist's Edit: Delete (left slot) | + (right slot, a 16 px plus: fit-to-box makes it look bigger than the trash); NetEase select bar: Download, Play Next, Play After
@@ -1615,10 +1634,9 @@ def transport_mask(kind, size):
             _round_poly(d, _tri(ox + i * w * (1 - SKIP_OV), oy, w, h, fwd), r, s)
     return big.resize((cw, ch), Image.BOX)
 
-def g_grabber(d, s, w, h, y=None):
-    # the sheet handle: a pill centred in the button's width, y px from its top (the pull-down's own, drop_grabber, is just the pill: y 0)
-    pw, ph, y0 = GRABBER
-    y = y0 if y is None else y
+def g_grabber(d, s, w, h):
+    # the sheet handle: a pill centred in the button's width, y px from its top
+    pw, ph, y = GRABBER
     d.rounded_rectangle([(w - pw) / 2 * s, y * s, (w + pw) / 2 * s - 1, (y + ph) * s - 1], radius=ph / 2 * s, fill=255)
 
 # The playing row's marker (patch/rows.c rows_track_icon): a 40 x 20 image drawn centred in the 40 px icon widget, the 20 px wave at
@@ -1680,7 +1698,7 @@ def pil_glyph(kind, size, rgb, alpha=255):
     """The solid glyph `kind` (play, pause, next, prev, back15, fwd30, grabber) on a size (px or (w, h)) canvas, in rgb at alpha."""
     from PIL import Image
     w, h = size if isinstance(size, tuple) else (size, size)
-    shape = {'grabber': g_grabber, 'drop_grabber': lambda d, s, w, h: g_grabber(d, s, w, h, 0), 'wave': g_wave}.get(kind)
+    shape = {'grabber': g_grabber, 'wave': g_wave}.get(kind)
     if kind in SKIPS: mask = skip_mask(kind, (w, h))
     elif kind in NP_SPEEDS: mask = speed_mask(kind, (w, h))
     elif kind in ('stop', 'mb_stop'):   # Radio Now Playing's stop: a filled rounded square (the mini bar's, 18 of 32 px, sits lighter than the pause bars' 22 px)
@@ -1751,7 +1769,7 @@ GLASS_ROWMENU = (320, 350, 18)   # the track rows' menu (patch/rowmenu.c, docs/m
 GLASS_PEQDIALOG = (72, 276, 14)  # the band page's unsaved-changes dialog (docs/modules/peq.md): the Playlists menu's pane, 76 px of head and four 50 px buttons high; drawn patch3_x
 GLASS_BANDKEYPAD = (320, 320, 18)   # the band page's number keypad sheet (docs/modules/peq.md): the track rows' menu's pane, 320 px high
 GLASS_MENU = (72, 200, 14)    # the Playlists page's "..." menu card (patch/playlists.c, docs/modules/playlists.md): the sheet's glass, all four corners; drawn patch3_x
-                              # (the middle 24 px stretched to the card's width), as tall as the card (tools/pod_ui.py PL_CARD_H)
+                              # (the middle 24 px stretched to the card's width), as tall as the card
 GLASS_FILL = {False: ((0x2D, 0x2D, 0x2F), (0x23, 0x23, 0x25), 0.82), True: ((0x3A, 0x3A, 0x3C), (0x30, 0x30, 0x32), 0.86)}   # top rgb, bottom rgb, alpha
 GLASS_CARD_FILL = ((0x2A, 0x2A, 0x2C), (0x1E, 0x1E, 0x20), 0.76)   # the card: a little more see-through (only its 12 px frame and the text band show)
 GLASS_RIM = {False: (0.30, 0.08), True: (0.40, 0.14)}         # rim white alpha at the top and at the bottom row
@@ -2016,12 +2034,13 @@ def replaced_names():
         [n for n, _, _ in GLYPHS] + [d for _, _, d in GLYPHS if d] + [n for n, _ in DISCS] + RECOLOUR +
         list(SPEEDS) + list(PLAYALL) + list(WIFI_LOCK) + R3_NAMES))
 
-# Drawn by the preview builders of tools/pod_ui.py only (LVGL paints these on the device): committed, not in the package.
-PREVIEW_ONLY = frozenset(CARD_TALL_IMAGES + SWATCHES + [XF_DOTS[0]] + BT_VOL_IMAGES + COVER_IMAGES + ['pod_vol_track', 'pod_vol_fill'])
+# LVGL paints these on the device, so they are not in the package; committed because the palette's name lists and their tests (test/pod/palette.py) still take images of these families
+PREVIEW_ONLY = frozenset(CARD_PIECE_IMAGES + CARD_TALL_IMAGES + SWATCHES + [XF_DOTS[0]] + BT_VOL_IMAGES + COVER_IMAGES + [n for n, _ in PC_SHEETS] + [n for n, _ in DROP_DOTS[:2]] + [SG_CFGHANDLE, SE_CLOSE[0], SE_CLOSE[0] + '_down'] +
+                         ['pod_vol_track', 'pod_vol_fill', 'ah_wave', 'dp_back', 'dp_back_down', 'sg_selall_glass', 'sg_selall_glass_down', 'wt_qr'])
 
 def pod_row_names(): return sorted({n for n, _ in POD_ROWS.values()})
 def nav_names(): return sorted(set(NAV_VIEW) | {n + '_down' for n in NAV_VIEW})
-def pod_names(): return sorted(set(pod_row_names()) | set(FOLDER_ROWS) | set(ND_ICONS) | set(RADIO_ROWS) | {RADIO_ART[0], ARTIST_ART[0], FOLDER_COVER} | set(POD_HOME) | set(nav_names()) | set(ALBUM) | set(DAILY) | {SHOT_BAR, LO_BAR, SYNC_BAR, SLEEP_BAR, SHUF_BAR, CHG_BAR, CHG_BAR_S, SYNC_DM} | {n for n, _ in PL_MENU_ICONS} | {n for n, _ in RM_MENU_ICONS} | {RM_FAV_ON[0], RM_DOTS[0], RM_REMOVE[0]} | {n for n, _ in RM_PIN_ICONS} | {n for n, _ in RM_DL_ICONS})
+def pod_names(): return sorted(set(pod_row_names()) | set(FOLDER_ROWS) | set(FILE_ROWS) | set(ND_ICONS) | set(RADIO_ROWS) | {RADIO_ART[0], ARTIST_ART[0], FOLDER_COVER} | set(POD_HOME) | set(nav_names()) | set(ALBUM) | set(DAILY) | {SHOT_BAR, LO_BAR, SYNC_BAR, SLEEP_BAR, SHUF_BAR, CHG_BAR, CHG_BAR_S, SYNC_DM} | {n for n, _ in PL_MENU_ICONS} | {n for n, _ in RM_MENU_ICONS} | {RM_FAV_ON[0], RM_DOTS[0], RM_REMOVE[0]} | {n for n, _ in RM_PIN_ICONS} | {n for n, _ in RM_DL_ICONS})
 def np_names(): return sorted(set(NP) | {v[4] for v in NP.values() if v[4]})
 
 def added_rels(stock_rootfs=None, *args):
@@ -2117,7 +2136,7 @@ def apply(src, out):
         write_keep_mode(p, new); total_new += len(new)
         im = read_png(p); assert im.size == read_png(os.path.join(PNG, n + '.png')).size    # round trip
         assert stat.S_IMODE(os.stat(p).st_mode) == stat.S_IMODE(mode)
-    n_rows = apply_pod_rows(out, POD_ROWS)
+    n_rows = add_row_icons(out)
     add_home_icon(out)
     add_nav_icons(out)
     add_album_icons(out)
@@ -2127,37 +2146,10 @@ def apply(src, out):
 IMG_MODE, IMG_MTIME = 0o755, 1750924035     # as the other added images (mod_nowplaying.py)
 UI_DIR = 'rootfs/release/assets/default/raw/ui'
 
-def apply_pod_rows(out, rows):
-    """Bare glyphs on the M1+ Music menu / Shuffle / Settings / Extras / Main Menu rows: an insensitive image at the row's
-    left, the title at POD_TEXT_X, and the hairline under the row inset to start under the title: the theme's full-width
-    one (list_item_style's bottom border) is switched off for these rows and an insensitive 1 px view, pod_hair, draws it
-    from HAIR_X to the row's right edge (the pressed band stays the full-width theme colour). Row height, chevrons,
-    names and the payload's row table untouched."""
-    from awtk_ui import Widget
-    def edit(root):
-        for row in [w for w in root.walk() if w.type == 'list_item' and w.name.startswith('pod_row')]:   # (page_key: the page being edited, below)
-            lab = next(c for c in row.children if c.type == 'hscroll_label')
-            assert not any(c.name == 'pod_icon' for c in row.children), 'already has icons'
-            text = pod_i18n.shown_english(lab); text = ROW_ALIAS.get((page_key, text), text); assert text in rows, f'no icon for the row {text!r}'
-            img = rows[text][0]
-            shift = EDIT_SHIFT if any(c.name.startswith('pod_mark') for c in row.children) else 0   # an Edit look (tools/pod_ui.py edit_rows): the glyph and the text SG_SEL_COL right of the mark
-            right = min([c.x - 7 if c.get('image') == 'right_arrow' else c.x for c in row.children if (c.type in ('image', 'button') or c.name.startswith('pod_value')) and not c.name.startswith(('pod_mark', 'pod_handle'))] or [row.w - 12])   # the chevron, switch, up arrow or value
-            if any(c.name.startswith('pod_handle') for c in row.children): right = HANDLE_ZONE_X   # the text ends where the handle's zone starts
-            lab.x, lab.w = POD_TEXT_X + shift, right - POD_TEXT_X - shift
-            ic = Widget('image', POD_ICON_X + shift, (row.h - POD_ICON) // 2, POD_ICON, POD_ICON,
-                        [('name', 'pod_icon'), ('image', img), ('draw_type', 'icon'), ('sensitive', 'false')])
-            row.children.insert(0, ic)
-            for st in ROW_STATES: row.set(f'style:{st}:border_width', '0')
-            hair = Widget('view', HAIR_X + shift, row.h - 1, min(row.w, 310) - HAIR_X - shift, 1, [('name', 'pod_hair'), ('sensitive', 'false')])
-            for st in ROW_STATES: hair.set(f'style:{st}:bg_color', HAIR_COLOUR)
-            row.children.append(hair)
-    for k in POD_UI:
-        p = os.path.join(out, UI_DIR, k + '.bin')
-        if os.path.exists(p):
-            page_key = k
-            edit_ui(p, edit); os.utime(p, (IMG_MTIME, IMG_MTIME))   # an added file: keep the build deterministic
+def add_row_icons(out):
+    """The bare glyphs of the LVGL pages' rows (POD_ROWS) as added images."""
     d = os.path.join(out, IMG)
-    album_set = set(ALBUM + DAILY + list(FOLDER_ROWS) + list(RADIO_ROWS) + list(ND_ICONS) + [RADIO_ART[0], ARTIST_ART[0], FOLDER_COVER])
+    album_set = set(ALBUM + DAILY + list(FOLDER_ROWS) + list(FILE_ROWS) + list(RADIO_ROWS) + list(ND_ICONS) + [RADIO_ART[0], ARTIST_ART[0], FOLDER_COVER])
     names = [n for n in pod_row_names() if n not in album_set]
     for n in names:
         p = os.path.join(d, n + '.png'); assert not os.path.exists(p), f'{n}.png already in the tree'
@@ -2190,9 +2182,9 @@ def add_home_icon(out):
         shutil.copyfile(os.path.join(PNG, n + '.png'), q); os.chmod(q, IMG_MODE); os.utime(q, (IMG_MTIME, IMG_MTIME))
 
 def add_nav_icons(out):
-    """The Albums view toggle's four images (used by ui/m1plus_albums.bin, which swaps the glyph at run time with its mode)
+    """The Albums view toggle's four images,
     the status bar's Screenshot camera (the hidden pod_shot image tools/pod_ui.py adds to ui/system_bar.bin) and the Playlists
-    page's menu glyphs (ui/m1plus_playlists.bin)."""
+    page's menu glyphs."""
     d = os.path.join(out, IMG)
     for n in nav_names() + [SHOT_BAR, LO_BAR, SYNC_BAR, SLEEP_BAR, SHUF_BAR, CHG_BAR, CHG_BAR_S, SYNC_DM] + [n for n, _ in PL_MENU_ICONS] + [n for n, _ in RM_MENU_ICONS] + [n for n, _ in RM_DL_ICONS] + [n for n, _ in RM_PIN_ICONS] + [RM_FAV_ON[0], RM_DOTS[0], RM_REMOVE[0]]:
         q = os.path.join(d, n + '.png'); assert not os.path.exists(q), f'{n}.png already in the tree'
@@ -2200,9 +2192,9 @@ def add_nav_icons(out):
 
 def add_album_icons(out):
     """The album page's images (ALBUM): the tint, Shuffle's disc and glyph, the pill and the play glyph; patch/lvalbum.c
-    and tools/pod_ui.py build_album_page refer to them by name."""
+    refers to them by name."""
     d = os.path.join(out, IMG)
-    for n in [n for n in ALBUM + DAILY if n not in PREVIEW_ONLY] + list(FOLDER_ROWS) + list(RADIO_ROWS) + list(ND_ICONS) + [RADIO_ART[0], ARTIST_ART[0], FOLDER_COVER]:   # (the Folders page's three row glyphs, the Radio page's too, the artist photo placeholder's)
+    for n in [n for n in ALBUM + DAILY if n not in PREVIEW_ONLY] + list(FOLDER_ROWS) + list(FILE_ROWS) + list(RADIO_ROWS) + list(ND_ICONS) + [RADIO_ART[0], ARTIST_ART[0], FOLDER_COVER]:   # (the Folders page's three row glyphs, the Radio page's too, the artist photo placeholder's)
         q = os.path.join(d, n + '.png'); assert not os.path.exists(q), f'{n}.png already in the tree'
         shutil.copyfile(os.path.join(PNG, n + '.png'), q); os.chmod(q, IMG_MODE); os.utime(q, (IMG_MTIME, IMG_MTIME))
 

@@ -13,6 +13,7 @@
 #include "minibar.h"
 #include "radio.h"
 #include "sbapi.h"
+#include "libsrc.h"
 #include "peqpage.h"
 #include "podcasts.h"
 #include "favset.h"
@@ -42,6 +43,9 @@ static struct {
     int defer_tries;
     unsigned poll_at;
     unsigned last_sig;
+    unsigned char ord[PD_N]; /* tile layout cached on open/front (never polled from flash) */
+    unsigned ntiles;
+    int labels;
     lvcc_model m;
     unsigned *bg_px; /* captured /dev/fb0 backdrop when opened over a stock AWTK page */
     unsigned *blur_px; /* pre-blurred 320 x 450 backdrop (~12 px Gaussian), freed on close */
@@ -68,10 +72,9 @@ static struct {
 
 static const char *const LVCC_SPEED_NAME[PC_SPEEDS] = {"1\xc3\x97", "1.25\xc3\x97", "1.5\xc3\x97", "2\xc3\x97"};
 
-/* Server tracks (Subsonic, NetEase and cached playback) have no local favourite star or local album fallback. */
+/* Server tracks (Subsonic, TIDAL, NetEase and cached playback) have no local favourite star or local album fallback. */
 static int lvcc_is_server(void *rec) {
-    return rec && (ne_rec_ours(rec) || ne_cache_path_ours(cc_str(rec, REC_PATH)) ||
-                   sba_rec_track(*(int *)((char *)rec + REC_ID))[0] != 0);
+    return rec && (ls_rec_server(rec) || ne_cache_path_ours(cc_str(rec, REC_PATH)));
 }
 
 static int lvcc_speed(int src) {
@@ -383,15 +386,18 @@ static void lvcc_refresh_media(void) {
     }
 }
 
+static void lvcc_load_cfg(void) {
+    unsigned n = pd_load_order(lvcc.ord);
+    lvcc.ntiles = n > LVCC_MAX_TILES ? LVCC_MAX_TILES : n;
+    lvcc.labels = pd_labels_setting();
+}
+
 static void lvcc_refresh(void) {
-    unsigned char ord[PD_N];
-    unsigned n, i;
+    unsigned i;
     int br = *(volatile int *)LIGHTNESS;
-    n = pd_load_order(ord);
-    if (n > LVCC_MAX_TILES) n = LVCC_MAX_TILES;
-    lvcc.m.ntiles = (int)n;
-    for (i = 0; i < n; ++i) lvcc_fill_tile(&lvcc.m.tiles[i], ord[i]);
-    lvcc.m.labels = pd_labels_setting();
+    lvcc.m.ntiles = (int)lvcc.ntiles;
+    for (i = 0; i < lvcc.ntiles; ++i) lvcc_fill_tile(&lvcc.m.tiles[i], lvcc.ord[i]);
+    lvcc.m.labels = lvcc.labels;
     lvcc.m.blocked = pd_is_blocked();
     lvcc.m.brightness = br < 0 ? 0 : br > 100 ? 100 : br;
     lvcc.m.start_page = lvcc.last_page;
@@ -915,6 +921,7 @@ static int lvcc_begin(void *win) {
     lvcc.bar_opa = -1;
     lvcc.under_light = lvcc.light = pal_light();
     mb_art_size(&lvcc.art, LVCC_COVER_PX, LVCC_COVER_R);
+    lvcc_load_cfg();
     lvcc_refresh();
     lvcc.last_sig = lvcc_sig();
     ++lvcc.m.rev;
@@ -1015,6 +1022,7 @@ static int lvcc_work(void) {
 }
 
 static void lvcc_front(void) {
+    lvcc_load_cfg();
     lvcc_refresh();
     lvcc_push();
 }

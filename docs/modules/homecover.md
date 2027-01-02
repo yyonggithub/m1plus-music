@@ -25,13 +25,14 @@ Whether Home has work is decided before anything is queried or scanned (`hc_expe
 
 `/mnt/mmc/.m1plus/cache-stamp` has one line per part: `covers <albums> <hash>`, `tracks <albums> <hash>`,
 `artists <albums> <hash>` (decimal count, 8 hex digits: the stock Albums count and the order-independent sum of
-`cc_album_key`). A line is written (atomically) only when its part ran to the end; otherwise it stays as it was.
+`cc_album_key`; the covers line ends with `ART_LETTER`). A line is written (atomically) only when its part ran to the end; otherwise it stays as it was.
 
 | Case | Line written |
 |---|---|
 | covers: every album has a file or marker (also an empty library) | covers |
 | covers: set ended by a stall (the hung album has its `.bad`) | none; the next foreground scans again and skips it |
 | covers: truncated (more missing than `CC_MAX_JOBS`, or a path copy failed) | none; the next chunk is chained |
+| covers: an album left without a file although it may have art (`cc_build_missed`, in any chunk) | none, and one that was there goes; the next foreground tries it again |
 | failed list copy | none; Home asks again |
 | tracks: table complete (also no songs) | tracks |
 | no songs although there are albums (stock reports a failed query as empty) | none; Home asks again |
@@ -60,8 +61,8 @@ album page measures its duration. After a reboot, or a database change, the firs
   (`cc_albums`; `recent_rekey` corrects Recently Played's keys from them), a `CC_MISSING` set is scanned in steps of
   `HC_BATCH` so input is served between them, then `cc_build_start` runs (nothing missing, no card, under 16 MB or no
   thread: nothing shows).
-- Recently Played's albums go first (`hc_order`), so the shelf's placeholders are filled first.
-- A poll updates the pill and calls `recent_refresh`. An orphaned worker still in its last album is retried.
+- The pins' albums go first, then Recently Played's (`hc_order`), so Home's own placeholders are filled first.
+- A poll updates the pill and calls `recent_refresh` and `pins_refresh`. An orphaned worker still in its last album is retried.
 - The background ends the pass and stops a set Home owns, so the worker never runs beside Cover Flow's or the Albums
   page's build; the foreground checks again.
 
@@ -72,10 +73,10 @@ scan stopped: the worker leaves no file for an album whose track is gone, so res
 albums for ever.
 
 - The resume record (static, outlives the window) holds the signature, mode, cursor, an order-sensitive hash of the
-  cover keys and the shelf's rows. It is written when a chunk's set finished; a chunk Home leaves is redone. A chunk
+  cover keys and the rows put first. It is written when a chunk's set finished; a chunk Home leaves is redone. A chunk
   resumes only if signature, mode and hash match.
-- The scan runs in stored order (the Artist order would sort the library on the UI thread at every chunk), shelf first.
-  If the shelf's order cannot be allocated the pass is deferred.
+- The scan runs in stored order (the Artist order would sort the library on the UI thread at every chunk), after those
+  rows. If the order cannot be allocated the pass is deferred.
 - Only a scan that reaches the end with no stall writes the covers line and deletes a rebuild request. Starting a
   truncated chunk drops a covers line, so it can never skip an interrupted chain. The durations start after the last
   chunk.

@@ -1,8 +1,8 @@
 """Localisation: the string tables (reader / writer, our keys in all 16), our assets and payload texts going through
 the stock translation, every language's payload output, widths per language, glyphs in the shipped font."""
-import os, re, stat
+import ast, collections, os, re, stat
 from harness import *   # noqa: F401,F403  (test/patch.py initialises the harness before loading a module)
-import build, awtk_strings, awtk_style, pcregion, pod_i18n, pod_keyboard, mod_nowplaying as mn
+import build, cdefs, awtk_strings, awtk_style, pcregion, pod_i18n, pod_keyboard, mod_nowplaying as mn
 from awtk_text import Ttf, StbText
 
 RAW = os.path.join('rootfs', 'release', 'assets', 'default', 'raw')
@@ -20,7 +20,7 @@ SAME_AS_ENGLISH |= {'%d minute', '%d minutes'}    # French writes minute(s) as E
 SAME_AS_ENGLISH |= {'%d Album'}    # the Pod genre row's count: German writes Album as English does
 SAME_AS_ENGLISH |= {'Podcasts', ', %d', 'Normal', 'Chrome', 'Metal', 'Graphite', '5 s', '10 s'}    # Podcasts in French and German
 SAME_AS_ENGLISH |= {'Downloads'}    # German writes Downloads as English does
-SAME_AS_ENGLISH |= {'%d MB', '%d.%d GB', '%d GB'}
+SAME_AS_ENGLISH |= {'%d KB', '%d MB', '%d.%d MB', '%d.%d GB', '%d GB'}
 SAME_AS_ENGLISH |= {'Filter', 'Pause'}    # German writes Filter as English does; French and German write Pause the same
 SAME_AS_ENGLISH |= {'A–Z', 'Z–A'}    # the alphabet range in Latin-script and CJK tables (Thai and Cyrillic have their own)
 SAME_AS_ENGLISH |= {'Format', 'Type'}    # French, German and Polish write Format as English does; French writes Type the same
@@ -58,6 +58,9 @@ SAME_AS_ENGLISH |= {'Stereo', 'USB & Digital'}    # Volume & Sound's Stereo head
 SAME_AS_ENGLISH |= {'Photos'}    # the Cache page's Artist Photos count: Photos in French
 SAME_AS_ENGLISH |= {'Tags'}    # the Library page's header over the two splits: Tags in French and German
 SAME_AS_ENGLISH |= {'Codec', 'Bitrate', 'Source'}    # Station Info: Codec in French, German and Italian, Bitrate in German and Italian, Source in French
+SAME_AS_ENGLISH |= {'Top', 'Region', 'Info', 'Singles & EPs', 'Downloads'}    # LVGL TIDAL: Top (FR/DE/ES/IT/PL), Region (DE/PL), Info (DE/ES/IT/PL), Singles & EPs (DE), Downloads (DE)
+
+SAME_AS_ENGLISH |= {'Details', 'File', 'Remixer', 'BPM', 'Compilation', 'Label', 'Mono', 'Copyright'}    # Get Info: Details (DE), File (IT), Remixer (DE/IT), BPM (all), Compilation and Label (FR/DE), Mono and Copyright in Latin-script tables
 
 SAME_AS_ENGLISH |= {'Dolby', 'LDAC HQ', 'LDAC Standard'}    # the Audio Codec picker's LDAC choices: LDAC HQ in nine tables, LDAC Standard in French, German, Italian and Polish
 SAME_AS_ENGLISH |= {'ListenBrainz', 'Last.fm', 'Account'}    # the services' names; Account in Italian
@@ -73,6 +76,16 @@ def call_args(src, name):
             depth += {'(': 1, ')': -1}.get(src[i], 0); i += 1
         out.append(src[m.end():i - 1])
     return out
+
+
+def settings_tables():
+    """The LVGL settings pages as the payload has them (podbuild/lvpages.h, tools/pod.py): {page index: (title, large title, [(kind, flags, row, text, sub, glyph)])}, a text as (words, is a key)."""
+    src = open(os.path.join(WORK, 'podbuild', 'lvpages.h'), encoding='utf-8').read()
+    s = r'(0|"(?:[^"\\]|\\.)*")'
+    text = lambda t, plain: None if t == '0' else (t[1:-1].replace('\\"', '"').replace('\\n', '\n'), not plain)
+    items = {int(i): [(k, int(f), int(ri), text(t, int(f) & 8), text(u, 0), g != '0') for k, f, ri, t, u, g in re.findall(r'\{(LVP_\w+), (\d+), (-?\d+), ' + ', '.join([s] * 3), body)]
+             for i, body in re.findall(r'lvset_items_(\d+)\[\] = \{(.*?)\n\};', src, re.S)}
+    return {int(i): (text(t, int(plain)), large == '1', items[int(i)]) for t, plain, large, n, i in re.findall(r'\{' + s + r', (\d), (\d), 1, (\d+), lvset_items_(\d+)\}', src) if len(items[int(i)]) == int(n)}
 
 
 def run(ctx):
@@ -95,6 +108,11 @@ def run(ctx):
         except AssertionError: ok = True
         expect(ok, f'unsorted or duplicate keys are refused ({bad})')
     expect(sorted(stock) == ALL and len(ALL) == 16 and set(LOC) | set(pod_i18n.TWINS) == set(ALL), 'there are 16 tables: 13 the language menu reaches, 3 stubs')
+
+    # A key written twice is silent: the last text wins, also where the first was cut to fit its row.
+    calls = [n for n in ast.walk(ast.parse(open(pod_i18n.__file__, encoding='utf-8').read())) if isinstance(n, ast.Call) and getattr(n.func, 'id', '') == '_t']
+    written = collections.Counter(n.args[0].value for n in calls if isinstance(n.args[0], ast.Constant))
+    expect(len(written) > 1000 and max(written.values()) == 1, f'every key of pod_i18n is written once ({sorted(k for k, n in written.items() if n > 1)})')
 
     # 2. The built tables: the stock entries untouched, our keys added, in all 16, sorted for the binary search.
     for loc in ALL:
@@ -141,40 +159,26 @@ def run(ctx):
                f'{k!r}: %d only in the track counts, once each; %s only in the Daily Mix templates, as often as the key has it')
     expect(sorted(pod_i18n.TEXT) == pod_i18n.KEYS and all(set(by) == set(LOC) for by in pod_i18n.TEXT.values()), 'every key has all 13 languages')
 
-    # 3. Our assets: tr_text keys, no English left except Navidrome's explicitly English-only page and brand names.
-    def page_tree(page):
-        p = os.path.join(WORK, RAW, 'ui', page.key + '.bin')
-        return awtk_ui.parse(open(p, 'rb').read()) if page.key in pod_ui.EMIT_ASSETS else pod_ui.build_page(page)
-
+    # 3. What the LVGL pages take from tools/pod_pages.py (the generated tables): translation keys, no English left but the brand names.
+    literal = re.compile(r'"((?:[^"\\]|\\.)*)"')
+    tables = settings_tables()
+    expect(len(tables) > 60, f'the settings tables are read ({len(tables)} pages)')
     used = set()
-    for page in pod_pages.PAGES:
-        tree = page_tree(page)
-        bad = []
-        for w in tree.walk():
-            t, k = w.get('text'), w.get('tr_text')
-            if k is not None:
-                used.add(k)
-                if k not in pod_i18n.TEXT and k not in pod_i18n.STOCK: bad.append((w.name, k))
-            if t not in (None, '') and t not in pod_i18n.BRANDS and t not in pod_keyboard.LABELS:
-                bad.append((w.name, t))
-            expect(not (t and k), f'{page.key}:{w.name} does not carry both text and tr_text')
-        expect(not bad, f'{page.key}: every text is a tr_text key of ours or the stock tables, or a brand name ({bad})')
-        title = tree.find('label_title')
-        expect(pod_i18n.shown_english(title) == page.title, f'{page.key}: the title reads {page.title!r} (was {pod_i18n.shown_english(title)!r})')
-        for i, r in enumerate(page.rows):
-            lab = next(c for c in tree.find(f'pod_row{i}').children if c.type == 'hscroll_label')
-            expect(pod_i18n.shown_english(lab) == r.label, f'{page.key}:pod_row{i} reads {r.label!r}')
-    expect(tree is not None and used, 'the pages use keys')
-    dropdown = awtk_ui.parse(open(os.path.join(WORK, RAW, 'ui', 'dialog', 'dropdown_dialog.bin'), 'rb').read())   # the pull-down's page 2 cards carry keys of ours too
+    for name in ('pages.h', 'lvpages.h', 'stock.h'):
+        used |= set(literal.findall(open(os.path.join(WORK, 'podbuild', name), encoding='utf-8').read()))
+    for i, (title, large, items) in tables.items():
+        page = pod_pages.PAGES[i]
+        bad = [t for t in [title] + [t for it in items for t in it[3:5] if t] if (t[0] not in pod_i18n.TEXT and t[0] not in pod_i18n.STOCK if t[1] else t[0] not in pod_i18n.BRANDS)]
+        expect(not bad, f'{page.key}: every text is a key of ours or of the stock tables, or a brand name ({bad})')
+        shown = lambda t: pod_i18n.english(t[0]) if t[1] else t[0]
+        expect(shown(title) == page.title and [shown(it[3]) for it in items if it[0] == 'LVP_ROW'] == [r.label for r in page.rows], f'{page.key}: the title and the rows read as tools/pod_pages.py has them')
+    dropdown = awtk_ui.parse(open(os.path.join(WORK, RAW, 'ui', 'dialog', 'dropdown_dialog.bin'), 'rb').read())   # the stock pull-down carries keys of ours too
     used |= {w.get('tr_text') for w in dropdown.walk() if w.get('tr_text') in pod_i18n.TEXT}
-    cover = page_tree(pod_pages.COVER)
-    expect(cover.find('btn_cancel').get('tr_text') == 'Cancel', 'the Cancel button is translated')
     expect(pod_i18n.key_for('Settings') == 'Settings' and pod_i18n.key_for('Hi-Res') == 'hr' and pod_i18n.key_for('M1+ Music') is None
            and pod_i18n.key_for('Tidal') is None and pod_i18n.key_for('Albums') == 'Albums', 'stock keys where the English is the same, brand names plain')
 
     # 4. The payload's source: nothing user-visible bypasses the translation.
     sources = {f: open(os.path.join(ROOT, 'patch', f), encoding='utf-8').read() for f in sorted(os.listdir(os.path.join(ROOT, 'patch'))) if f.endswith('.c')}
-    literal = re.compile(r'"((?:[^"\\]|\\.)*)"')
     keys_in_c = set(); plain = []
     for f, src in sources.items():
         for a in call_args(src, 'widget_set_text_utf8'):
@@ -232,51 +236,49 @@ def run(ctx):
     font = Ttf(os.path.join(WORK, RAW, 'fonts', 'default.ttf'))
     th = awtk_style.parse(open(os.path.join(WORK, RAW, 'styles', 'default.bin'), 'rb').read())
     px_of = lambda widget, style: th.find(widget, style, 'normal')[0].get('font_size')
-    row_px, title_px, msg_px = px_of('hscroll_label', 'srlabel_leftwhite21_style'), px_of('label', 'navbar_label_white'), px_of('hscroll_label', 'srlabel_msgwhite_style')
+    msg_px = px_of('hscroll_label', 'srlabel_msgwhite_style')
     _stbs = {}
     width = lambda text, px: (_stbs.get(px) or _stbs.setdefault(px, StbText(font, px))).layout(text)[1]
     built_dicts = {l: dict(built[l]) for l in LOC}
     tr_text = lambda loc, key: pod_i18n.tr(loc, key, built_dicts)
+    # A settings page (patch/lvgl/lvcard.c vc_put_item): a row's label starts after its glyph and ends before its tail; a longer one is cut with an ellipsis. (Value and info rows share the room: below.)
+    card = cdefs.defines(os.path.join(ROOT, 'patch', 'lvgl', 'lvcard.c'))
+    left, right = card['C_CARD_X'], card['C_CARD_X'] + card['C_CARD_W']
+    label_x = lambda item: left + (48 if item[5] or item[1] & 4 else 16)   # a glyph or a swatch before it
+    TAIL = {'switch': 64, 'check': 24, 'link': 18}
+    nav_room = 260 - A['NAV_TITLE_X'] - 8   # a bar title to Now Playing's button
+    shown = lambda loc, t: tr_text(loc, t[0]) if t[1] else t[0]
     over = []
-    for page in pod_pages.PAGES:
-        tree = page_tree(page)
-        lt = tree.find('label_title')
-        labels = [(i, r.label) for i, r in enumerate(page.rows) if pod_pages.row_kind(r) not in ('value', 'info')]   # a value row's label shares its room with the value: checked below
-        if page.kind == 'pdcfg': labels = list(enumerate(pod_pages.PULLDOWN_TILES))   # the Control Center page's rows are the tiles, between the mark and the handle
-        keys = [(english, [c for c in tree.find(f'pod_row{i}').children if c.type == 'hscroll_label'][0].w) for i, english in labels]
+    for i, (title, large, items) in tables.items():
+        page = pod_pages.PAGES[i]
         for loc in LOC:
-            if pod_i18n.key_for(page.title) and page.kind not in ('songs', 'grid'):   # the Songs page's small title is hidden by the payload where it does not fit (test/pod/songs.py); the Albums page's is cut with an ellipsis (below)
-                w = width(tr_text(loc, pod_i18n.key_for(page.title)), title_px)
-                if w > lt.w: over.append((page.key, 'title', loc, w, lt.w))
-            for english, room in keys:
-                k = pod_i18n.key_for(english)
-                if k and width(tr_text(loc, k), row_px) > room: over.append((page.key, english, loc, width(tr_text(loc, k), row_px), room))
-    # the accepted overflows (the user's choice): the Control Center page's Playback row in Russian (Воспроизведение, the Settings header's word), and its Sleep Timer row (the stock text) in the languages where it is too long (the user's choice, 2026-11-13) and its Screenshot row in ja, fr and es (2026-11-19): each ends in an ellipsis and scrolls when focused
-    cut = [o for o in over if o[:3] == (pod_pages.PULLDOWN_PAGE.key, 'Playback', 'ru_RU') or o[:2] in ((pod_pages.PULLDOWN_PAGE.key, 'Sleep Timer'), (pod_pages.PULLDOWN_PAGE.key, 'Screenshot'))]
-    over = [o for o in over if o not in cut]
-    ttl = [o for o in over if o[1] == 'title' and o[0] in (pod_pages.MENUCFG_PAGE.key, pod_pages.EXTRASCFG_PAGE.key, pod_pages.PULLDOWN_PAGE.key)]   # the restore pages' title ends at the restore button (156 px): an ellipsis label cuts a long one
-    over = [o for o in over if o not in ttl]
-    expect(sorted(o[1:3] for o in ttl) == [('title', 'ja_JP'), ('title', 'po_PL')] and {o[0] for o in ttl} == {pod_pages.PULLDOWN_PAGE.key}, f'only the Control Center title in Japanese and Polish outgrows the 156 px before the restore button; it ends in an ellipsis ({ttl})')
-    expect(all(o[:3] == (pod_pages.PULLDOWN_PAGE.key, 'Sleep Timer', 'ru_RU') for o in cut), f'only the Sleep Timer row (the stock text) of Control Center in Russian may be cut with an ellipsis ({cut})')
-    expect(not over, f'every menu, Extras, Shuffle, Settings and Main Menu row and every page title fits its label in all 13 languages ({over[:40]})')
-    hdr_over = []   # the section headers of the Extras and Settings > Extras pages: 16 px grey captions in labels of 274 px
-    for page in (pod_pages.EXTRAS_PAGE, pod_pages.EXTRASCFG_PAGE):
-        tree = page_tree(page)
-        for g, title in enumerate(pod_pages.EXTRAS_TITLES):
-            cap = tree.find(f'pod_hdr_text{g}')
-            for loc in LOC:
-                w = width(tr_text(loc, pod_i18n.key_for(title)), pod_ui.HDR_PX)
-                if w > cap.w - 4: hdr_over.append((page.key, title, loc, w, cap.w))
-    expect(not hdr_over, f'every Extras section header (Play, Library, Collections, Streaming, Tools) fits its label in all 13 languages at {pod_ui.HDR_PX} px ({hdr_over[:4]})')
-    cap_over = []   # the Main Menu and Control Center page captions
-    for page, titles in ((pod_pages.MENUCFG_PAGE, pod_pages.MENUCFG_TITLES), (pod_pages.PULLDOWN_PAGE, pod_pages.PULLDOWN_TITLES)):
-        tree = page_tree(page)
-        for g, title in enumerate(titles):
-            cap = tree.find(f'pod_hdr{g}').children[0]
-            for loc in LOC:
-                w = width(tr_text(loc, pod_i18n.key_for(title)), pod_ui.HDR_PX)
-                if w > cap.w - 4: cap_over.append((page.key, title, loc, w, cap.w))
-    expect(not cap_over, f'the captions of the Main Menu and Control Center pages fit their labels in all 13 languages ({cap_over[:4]})')
+            if width(shown(loc, title), 20) > nav_room: over.append((page.key, 'title', loc))
+            if large and width(shown(loc, title), 32) > A['SG_TITLE_W']: over.append((page.key, 'large title', loc))
+            for item in items:
+                kind = pod_pages.row_kind(page.rows[item[2]]) if item[0] == 'LVP_ROW' else ''
+                if item[0] == 'LVP_ROW' and kind not in ('value', 'info'):
+                    room = right - 14 - TAIL.get(kind, 0) - label_x(item)
+                    if width(shown(loc, item[3]), 21) > room: over.append((page.key, item[3][0], loc, width(shown(loc, item[3]), 21), room))
+                if item[0] == 'LVP_HDR' and width(shown(loc, item[3]), 18) > card['C_CARD_W'] - 44: over.append((page.key, 'header', item[3][0], loc))
+    expect(not over, f'every settings row, header and page title fits in all 13 languages ({over[:40]})')
+    # Home's rows (patch/lvgl/lvhom.c), the Extras page's (patch/lvextras.c) and those of the pages with an order to set (patch/lvedit.c: a mark before the text, a handle after it)
+    hom, lve, lvx, lvp = (cdefs.defines(os.path.join(ROOT, 'patch', *f)) for f in (('lvgl', 'lvhom.c'), ('lvedit.c',), ('lvextras.c',), ('lvpage.h',)))
+    menu = [r.label for r in pod_pages.ITEMS]
+    edit_room, edit_title = A['SG_HANDLE_X'] - lve['LVE_TEXT_X'] - A['SG_SEL_COL'], A['NAV_VIEW_X'] - A['NAV_TITLE_X'] - 4
+    over = []
+    for loc in LOC:
+        say = lambda english: tr_text(loc, pod_i18n.key_for(english)) if pod_i18n.key_for(english) else english
+        for what, room, labels in (('Home', hom['ROW_END'] - hom['ROW_X'], menu), ('Extras', A['LIST_TEXT_X'] + A['LIST_TEXT_W_CHEV'] - lvx['LVX_TEXT_X'], menu), ('Main Menu', edit_room, menu),
+                                   ('Sections', edit_room, [r.label for r in pod_pages.SECTIONS_PAGE.rows]), ('Control Center', edit_room, pod_pages.PULLDOWN_TILES)):
+            over += [(what, e, loc, width(say(e), 21), room) for e in labels if width(say(e), 21) > room]
+        over += [(t, 'title', loc) for t in ('Main Menu', 'Extras', 'Sections', 'Control Center') if width(say(t), 20) > edit_title]
+        over += [(t, 'header', loc) for t in pod_pages.EXTRAS_TITLES + pod_pages.MENUCFG_TITLES + pod_pages.PULLDOWN_TITLES if width(say(t), 18) > 320 - 36 or len(say(t).encode()) >= lvp['LVL_HDR_MAX']]
+    # The Control Center edit navbar title (Japanese, Russian) and the fork's NetEase Cloud Music Main Menu row
+    # overflow some languages; both are drawn with lvu_fit's ellipsis.
+    cut = {('Control Center', 'title', l) for l in ('ja_JP', 'ru_RU')}
+    cut |= {('Main Menu', 'NetEase Cloud Music', l)
+            for l in ('en_US', 'fr_FR', 'ge_DE', 'sp_ES', 'it_IT', 'po_PL', 'ru_RU', 'uk_UK')}
+    expect({o[:3] for o in over} == cut, f'the rows, headers and titles of Home, Extras and the pages with an order to set fit in all 13 languages ({sorted({o[:3] for o in over} ^ cut)})')
     # Now Playing's close tip (patch/nowplaying.c np_tip_poll): a wrapped 18 px label TIP_TEXT[2] px wide, words break at spaces (a text with none, or a word longer than the line, breaks anywhere), at most TIP_LINES lines
     def wrap_count(text, px, room):
         lines, cur = 1, ''
@@ -290,21 +292,11 @@ def run(ctx):
         return lines
     tip_over = [(loc, wrap_count(tr_text(loc, 'Tap the bar to go back'), mn.TIP_TEXT_PX, mn.TIP_TEXT[2])) for loc in LOC if wrap_count(tr_text(loc, 'Tap the bar to go back'), mn.TIP_TEXT_PX, mn.TIP_TEXT[2]) > mn.TIP_LINES]
     expect(not tip_over and mn.TIP_TEXT_PX == 18 and mn.TIP_TEXT[2] == 256 and mn.TIP_LINES == 2, f'the close tip fits two lines of 256 px at 18 px in all 13 languages ({tip_over})')
-    albums_tree = page_tree(pod_pages.ALBUMS)
-    albums_lbl = albums_tree.find('label_title')
-    # the Albums title runs from x 58 to the capsule's Cover Flow button (x 168): 110 px; the payload cuts it with an ellipsis where "Albums" outgrows it (az_fit, test/pod/albums.py)
-    wide = [loc for loc in LOC if width(tr_text(loc, pod_i18n.key_for('Albums')), title_px) > albums_lbl.w]
-    expect(albums_lbl.x + albums_lbl.w == albums_tree.find('btn_coverflow').x == A['NAV_CF_X'] == 168 and albums_tree.find('btn_search') is None and not wide,
-           f'the Albums title (110 px) ends before the Cover Flow button (x 168) and fits "Albums" in all 13 languages at {title_px} px, cut with an ellipsis where it would not ({wide}); it shows once the large title has scrolled away')
-    big = albums_tree.find('al_title')
-    big_over = [loc for loc in LOC if width(tr_text(loc, pod_i18n.key_for('Albums')), 32) > big.w]
-    expect(big.w == A['SG_TITLE_W'] and not big_over, f'the Albums large title (32 px, {big.w} px wide) fits in all 13 languages ({big_over})')
-    # the artist page's title (the artist's name, set at run time) is cut at the Songs button (NAV_VIEW_X): the page's own
-    # title text, which shows until then, fits that room in every language
-    cf_title = cover.find('label_title')
-    over = [(loc, width(tr_text(loc, pod_i18n.key_for('Cover Flow')), title_px)) for loc in LOC
-            if cf_title.x + width(tr_text(loc, pod_i18n.key_for('Cover Flow')), title_px) > A['NAV_VIEW_X']]
-    expect(not over, f'the Cover Flow title ends before the artist page\'s Songs button (x {A["NAV_VIEW_X"]}) in all languages ({over})')
+    # The Albums page's bar title ends before the Cover Flow button (patch/lvalbums.c), a list cut with an ellipsis; its large title and Cover Flow's (patch/lvgl/lvcf.c) fit
+    over = [(k, loc) for loc in LOC for k, px, room in (('Albums', 20, A['NAV_CF_X'] - A['NAV_TITLE_X'] - 4), ('Albums', 32, A['SG_TITLE_W']), ('Cover Flow', 20, A['NAV_VIEW_X'] - A['NAV_TITLE_X'] - 8))
+            if width(tr_text(loc, pod_i18n.key_for(k)), px) > room]
+    expect(not over, f'the Albums and Cover Flow titles fit in all 13 languages ({over})')
+    cf = cdefs.defines(os.path.join(ROOT, 'patch', 'lvgl', 'lvcf.c'))
     over = []
     for loc in LOC:
         for key in ('Update Library first', 'Not enough memory', 'Storage unavailable', 'Too many songs to shuffle',
@@ -312,13 +304,13 @@ def run(ctx):
                     'Cover cache cleared', 'Covers are being made, try later', 'Track durations cleared'):
             if width(tr_text(loc, key), msg_px) > 260: over.append((loc, key))          # the message box's line is 260 px (@0x478eb0)
         for key in ('Update Library first', 'Library too large', 'No albums', 'Not enough memory'):
-            if width(tr_text(loc, key), 20) > cover.find('label_status').w: over.append((loc, key, 'status'))
-        if width(tr_text(loc, 'Preparing covers...') + ' 4000/4000', 20) > cover.find('label_status').w: over.append((loc, 'progress'))
+            if width(tr_text(loc, key), 18) > 320 - 32: over.append((loc, key, 'status'))
+        if width(tr_text(loc, 'Preparing covers...') + ' 4000/4000', 18) > 320 - 32: over.append((loc, 'progress'))
         for key in ('Preparing covers', 'Rebuilding covers', 'Measuring tracks', 'Preparing artist photos', 'Rebuilding artist photos'):
-            if width(tr_text(loc, key) + ' 4000/4000', pod_ui.HC_PX) > A['HC_W'] - 2: over.append((loc, key, 'Home progress line'))   # the Home line (patch/homecover.c): one 15 px line in a 300 px label with its 2 px margin
+            if width(tr_text(loc, key) + ' 4000/4000', A['HC_PX']) > A['HC_BW']: over.append((loc, key, 'Home progress line'))   # the Home line (patch/homecover.c): one line over the bar
         for key in ('Checking library…', 'Rebuilding covers…', 'Rebuilding artist photos…'):
-            if width(tr_text(loc, key).replace('…', '...'), pod_ui.HC_PX) > A['HC_W'] - 2: over.append((loc, key, 'Home waiting line'))   # (the dots are three ASCII ones at most)   # the waiting pill (patch/homecover.c hc_wait_text): the text alone, no count
-        if width(tr_text(loc, 'Cancel'), 20) > cover.find('btn_cancel').w - 10: over.append((loc, 'Cancel'))
+            if width(tr_text(loc, key).replace('…', '...'), A['HC_PX']) > A['HC_BW']: over.append((loc, key, 'Home waiting line'))   # (the dots are three ASCII ones at most)   # the waiting pill (patch/homecover.c hc_wait_text): the text alone, no count
+        if width(tr_text(loc, 'Cancel'), 17) > cf['CFV_CANCEL_W'] - 10: over.append((loc, 'Cancel'))
         if width(tr_text(loc, 'All albums'), 22) > 288: over.append((loc, 'All albums'))
         for key, x0, px in (('Title', A['VS_LABEL_X'], 18), ('Artist', A['VS_LABEL_X'], 18), ('Recently Added', A['VS_LABEL_X'], 18), ('Year', A['VS_LABEL_X'], 18), ('Grid', A['VS_LABEL_X_GLYPH'], 18), ('List', A['VS_LABEL_X_GLYPH'], 18), ('Songs', A['VS_LABEL_X_GLYPH'], 18), ('Albums', A['VS_LABEL_X_GLYPH'], 18),
                             ('Search Albums', A['VS_LABEL_X_GLYPH'], 18), ('Search Artists', A['VS_LABEL_X_GLYPH'], 18), ('Artists', A['VS_LABEL_X_GLYPH'], 18), ('Album Artists', A['VS_LABEL_X_GLYPH'], 18), ('Name', A['VS_LABEL_X'], 18), ('Date Modified', A['VS_LABEL_X'], 18), ('Type', A['VS_LABEL_X'], 18),
@@ -329,6 +321,7 @@ def run(ctx):
         if width(tr_text(loc, 'Play'), 20) > 104: over.append((loc, 'Play', 'pill'))
         for key in ('%d track', '%d tracks'):
             if width('1959 \xb7 ' + tr_text(loc, key).replace('%d', '9999'), 13) > A['AH_TEXT_W']: over.append((loc, key, 'count line'))
+    expect(not over, f'messages, the cover page, the album buttons, Home progress line and count line fit in all languages ({sorted(over)})')
     # The Rebuild Covers confirm: the stock dialog's wrapped label (centred white 20 px, 260 x 80 at y 25, @0x47342c) takes at most
     # three lines. A line breaks at a space; a CJK or Thai character is a break of its own (conservative for Thai, which has none).
     wrap_px = px_of('label', 'label_centerwhite20_style')
@@ -360,74 +353,63 @@ def run(ctx):
         typical[loc] = head + wrapped(text.replace('%s', 'Lady Be Good', 1).replace('%s', '182'), wrap_px, wrap_w)
         expect(len((tr_text(loc, 'Download to Play?') + chr(10) + text).encode()) + 40 < 0x1ff, f'{loc}: the DSD confirm text fits the dialog context\'s 0x200 bytes')
     expect(max(typical.values()) <= 4 and max(worst.values()) <= 5, f'the DSD confirm wraps to at most 4 lines ({typical}) with a usual title, 5 ({worst}) with a 24 byte one, at {wrap_w} px and {wrap_px} px in all languages')
-    # the Settings cards (tools/pod_settings.py): a value and the row's label share the room between the glyph column and the chevron (the payload gives the value the room its text needs, at most VALUE_MAX);
-    # every value text of every language fits with its label, and the headers and notes fit their 272 px labels
-    import pod_settings as ST
+    CLOSING = set('。，、．！？：；）」』》〉】')
+
+    def card_wrap(text, px, room):
+        """The rows patch/lvgl/lvcard.c vc_wrap_line breaks a note into: at the last space, in a run without one at the letter that is too much, pulling closing punctuation with its preceding character (kinsoku)."""
+        rows = []
+        while text:
+            cut, space, w = len(text), 0, 0
+            for j, c in enumerate(text):
+                if c == ' ': space = j
+                w += width(c, px)
+                if c == '\n' or w > room:
+                    cut = j if c == '\n' else space or max(j, 1)
+                    if c != '\n' and not space:
+                        while cut > 1 and cut < len(text) and text[cut] in CLOSING: cut -= 1
+                    break
+            rows.append(text[:cut]); text = text[cut:].lstrip('\n ')
+        return rows
+    P = pod_pages
+    # A value row: the value (18 px, at most 140 px unless the label leaves more) before the chevron; an info row's (at most 186 px unless the label leaves more) steps down to 16 px where the two do not fit. The label takes the rest.
     stock_values = {'wifi': ('On', 'Off'), 'bluetooth': ('On', 'Off'), 'eq': ('Off', 'eq_custom1', 'eq_custom2', 'eq_custom3', 'eq_pop', 'eq_rock', 'eq_dance', 'eq_blues', 'eq_metal', 'eq_vocal', 'eq_classical', 'eq_jazz')}
-    cards_over, room = [], ST.chevron_left() - ST.VALUE_GAP - ST.TEXT_X
-    for page in [p for p in pod_pages.PAGES if p.kind == 'cards']:
-        tree = page_tree(page)
-        for loc in LOC:
-            for i, r in enumerate(page.rows):
-                if pod_pages.row_kind(r) == 'info':   # an About row: the label and a realistic value (the longest each can be) share the room from the label to the right ink edge
-                    sample = {pod_pages.INFO_TAG: build.about(build.TAG), pod_pages.INFO_FW: build.STOCK_VERSION, pod_pages.INFO_MODEL: 'Shanling M1 Plus', pod_pages.INFO_SN: '888888888888', pod_pages.INFO_MAC: '88:88:88:88:88:88',
-                              pod_pages.INFO_IP: '192.168.188.188', pod_pages.INFO_CAP: '188.88 GB', pod_pages.INFO_FREE: '188.88 GB', pod_pages.INFO_DUR: '200000 · 2.3 MB'}.get(r.arg, '99999')   # (the Cache counts: five digits; Measured Tracks: the table's largest count and size)
-                    if r.action == pod_pages.ACT_SLEEPLEFT: sample = '88:88'   # Time Left is H:MM (patch/sleeptimer.c st_left_text), not the row argument's About value
-                    samples = [sample]
-                    if r.arg == pod_pages.INFO_CC_STATUS:   # every Status word, with a count after the three that have one
-                        samples = [tr_text(loc, k) + (' 4000/4000' if k in ('Preparing', 'Rebuilding', 'Building', 'Measuring tracks') else '') for k in ('Idle', 'Preparing', 'Rebuilding', 'Rebuild requested', 'Clearing', 'Building', 'Measuring tracks')]
-                    lk = pod_i18n.key_for(r.label)
-                    for sample in samples:
-                        need = width(tr_text(loc, lk) if lk else r.label, row_px) + ST.VALUE_LABEL_GAP + min(width(sample, ST.INFO_PX) + 6, ST.INFO_MAX)
-                        if need > ST.RIGHT - ST.CM - ST.PAD: cards_over.append((page.key, r.label, sample, loc, need, ST.RIGHT - ST.CM - ST.PAD))
-                    continue
-                if r.action in (pod_pages.ACT_CCLIST, pod_pages.ACT_SFOLD):   # the Cache's No art / Missing and Unsupported Files: no glyph, a five digit count and the chevron
-                    need = width(tr_text(loc, pod_i18n.key_for(r.label)), row_px) + ST.VALUE_LABEL_GAP + min(width('99999', ST.VALUE_PX) + 6, ST.VALUE_MAX)
-                    if need > room + ST.TEXT_X - ST.CM - ST.PAD: cards_over.append((page.key, r.label, '99999', loc, need, room))
-                    continue
-                if r.action == pod_pages.ACT_LANG:   # the Language row: the language's own name at the right, in the shipped font (the same text in every UI language)
-                    for lk in pod_pages.LANGUAGE_KEYS:
-                        need = width(tr_text(loc, pod_i18n.key_for(r.label)), row_px) + ST.VALUE_LABEL_GAP + min(width(tr_text(loc, lk), ST.VALUE_PX) + 6, ST.VALUE_MAX)
-                        if need > room: cards_over.append((page.key, r.label, lk, loc, need, room))
-                    continue
-                if pod_pages.row_kind(r) != 'value': continue
-                vkeys = stock_values[pod_pages.STOCK_PAGES[r.arg][1]] if r.action == pod_pages.ACT_STOCK else pod_pages.BG_VALUES if r.action == pod_pages.ACT_BG else pod_pages.ACCENT_VALUES if r.action == pod_pages.ACT_ACCENT else pod_pages.IDLE_VALUES if r.action == pod_pages.ACT_IDLE else ('Large Cover', 'Mini Player') if r.action == pod_pages.ACT_LOCKSTYLE else ('Off', 'Albums') if r.action == pod_pages.ACT_NEXTALBUM else pod_pages.LIGHTTIME_VALUES if r.action == pod_pages.ACT_LIGHT else pod_pages.KEYLOCK_VALUES if r.action == pod_pages.ACT_KEYLOCK else pod_pages.TAPWAKE_VALUES if r.action == pod_pages.ACT_TAPWAKE else pod_pages.SHUTDOWN_VALUES if r.action == pod_pages.ACT_SHUTDOWN else pod_pages.PLAYMODE_VALUES if r.action == pod_pages.ACT_PLAYMODE else pod_pages.MEMPLAY_VALUES if r.action == pod_pages.ACT_MEMPLAY else pod_pages.GAIN_VALUES if r.action == pod_pages.ACT_GAIN else pod_pages.REPLAYGAIN_VALUES if r.action == pod_pages.ACT_REPLAYGAIN else pod_pages.DSD_VALUES if r.action == pod_pages.ACT_DSD else pod_pages.USBVOL_VALUES if r.action == pod_pages.ACT_USBVOL else pod_pages.MAXVOL_VALUES if r.action == pod_pages.ACT_MAXVOL else pod_pages.BOOTVOL_VALUES if r.action == pod_pages.ACT_BOOTVOL else pod_pages.BALANCE_VALUES if r.action == pod_pages.ACT_BALANCE else pod_pages.XFEED_VALUES if r.action == pod_pages.ACT_XFEED else pod_pages.LYRSIZE_VALUES if r.action == pod_pages.ACT_LYRSIZE else pod_pages.CFSTART_VALUES if r.action == pod_pages.ACT_CFSTART else ('On', 'Off') if r.action in (pod_pages.ACT_ASPAGE, pod_pages.ACT_GSPAGE) else () if r.action in (pod_pages.ACT_REGION, pod_pages.ACT_PCDIR) else ('Normal', 'Chrome', 'Metal', 'Auto')
-                vals = [(vk, tr_text(loc, vk)) for vk in vkeys] if r.action not in (pod_pages.ACT_REGION, pod_pages.ACT_PCDIR) else [('Automatic', tr_text(loc, 'Automatic'))] + [(n, n) for n in pcregion.NAMES] if r.action == pod_pages.ACT_REGION else [('Apple Podcasts', 'Apple Podcasts'), ('Podcast Index', 'Podcast Index')]   # (the Podcast Region's value: Automatic, or a storefront's English name)
-                for vk, vt in vals:
-                    need = width(tr_text(loc, pod_i18n.key_for(r.label)), row_px) + ST.VALUE_LABEL_GAP + min(width(vt, ST.VALUE_PX) + 6, ST.VALUE_MAX)
-                    if need > room + (ST.TEXT_X - ST.CM - ST.PAD if r.action in (pod_pages.ACT_REGION, pod_pages.ACT_PCDIR) else 0): cards_over.append((page.key, r.label, vk, loc, need, room))
-            for node in tree.walk():
-                if node.name.startswith(('pod_sec', 'pod_note')) and node.name.endswith('_t') and node.type == 'hscroll_label':   # a one-line header or note: one line
-                    px = int(node.get('style:normal:font_size'))
-                    if node.type == 'label':   # a wrapping note (Note.lines > 1): as many lines as its box holds
-                        allowed = (node.h - ST.NOTE_LABEL_H) // ST.WRAP_LINE + 1
-                        n = wrapped(tr_text(loc, pod_i18n.key_for(pod_i18n.shown_english(node))), px, node.w - 4)
-                        if n > allowed: cards_over.append((page.key, node.name, loc, n, allowed))
-                        continue
-                    if width(tr_text(loc, pod_i18n.key_for(pod_i18n.shown_english(node))), px) > node.w - 4: cards_over.append((page.key, node.name, loc, px))
-    # every wrapping note (Note.lines > 1, a plain label) of every generated settings page wraps to at most `lines` lines of its label's width, in every language
-    wrap_seen, CLOSING = 0, set('。，、．！？：；）」』》〉】')
-    for page in [p for p in pod_pages.PAGES if p.layout is not None]:
-        tree = page_tree(page)
-        for n, note in enumerate(x for x in page.layout if isinstance(x, (pod_pages.Note, pod_pages.Hero))):   # (a Hero's description is numbered as a note; a centred Note and the description always wrap)
-            node = tree.find(f'pod_note{n}_t')
-            if note.lines < 2 and not getattr(note, 'center', False):
-                if node.type != 'hscroll_label': cards_over.append((page.key, node.name, 'one-line note is not an hscroll_label'))
-                continue
-            wrap_seen += 1
-            px = int(node.get('style:normal:font_size'))
+    VALUES = {P.ACT_BG: P.BG_VALUES, P.ACT_ACCENT: P.ACCENT_VALUES, P.ACT_IDLE: P.IDLE_VALUES, P.ACT_LOCKSTYLE: ('Large Cover', 'Mini Player'), P.ACT_NEXTALBUM: ('Off', 'Albums'), P.ACT_LIGHT: P.LIGHTTIME_VALUES,
+              P.ACT_KEYLOCK: P.KEYLOCK_VALUES, P.ACT_TAPWAKE: P.TAPWAKE_VALUES, P.ACT_SHUTDOWN: P.SHUTDOWN_VALUES, P.ACT_PLAYMODE: P.PLAYMODE_VALUES, P.ACT_MEMPLAY: P.MEMPLAY_VALUES, P.ACT_GAIN: P.GAIN_VALUES,
+              P.ACT_REPLAYGAIN: P.REPLAYGAIN_VALUES, P.ACT_DSD: P.DSD_VALUES, P.ACT_USBVOL: P.USBVOL_VALUES, P.ACT_MAXVOL: P.MAXVOL_VALUES, P.ACT_BOOTVOL: P.BOOTVOL_VALUES, P.ACT_BALANCE: P.BALANCE_VALUES,
+              P.ACT_XFEED: P.XFEED_VALUES, P.ACT_LYRSIZE: P.LYRSIZE_VALUES, P.ACT_CFSTART: P.CFSTART_VALUES, P.ACT_ASPAGE: ('On', 'Off'), P.ACT_GSPAGE: ('On', 'Off'), P.ACT_LANG: P.LANGUAGE_KEYS,
+              P.ACT_REGION: ('Automatic',) + tuple(pcregion.NAMES), P.ACT_PCDIR: ('Apple Podcasts', 'Podcast Index'), P.ACT_CCLIST: ('99999',), P.ACT_SFOLD: ('99999',)}   # (a region shows as a storefront's English name)
+    INFO = {P.INFO_TAG: build.about(build.TAG), P.INFO_FW: build.STOCK_VERSION, P.INFO_MODEL: 'Shanling M1 Plus', P.INFO_SN: '888888888888', P.INFO_MAC: '88:88:88:88:88:88', P.INFO_IP: '192.168.188.188',
+            P.INFO_CAP: '188.88 GB', P.INFO_FREE: '188.88 GB', P.INFO_DUR: '200000 · 2.3 MB'}   # the longest each can be; a count has five digits
+    COUNTED = ('Preparing', 'Rebuilding', 'Building', 'Measuring tracks')   # Status words with a count after them
+    note_w, notes = card['C_CARD_W'] - 28, 0
+    over = []
+    for i, (title, large, items) in tables.items():
+        page = pod_pages.PAGES[i]
+        for item in items:
+            r = page.rows[item[2]] if item[0] == 'LVP_ROW' else None
+            kind = P.row_kind(r) if r else ''
             for loc in LOC:
-                rows = wrapped(tr_text(loc, pod_i18n.key_for(pod_i18n.shown_english(node))), px, node.w - 4, rows=True)
-                if node.type != 'label' or len(rows) > note.lines: cards_over.append((page.key, node.name, loc, px, 'wrap'))
-                if any(r[:1] in CLOSING for r in rows[1:]): cards_over.append((page.key, node.name, loc, 'a row starts with closing punctuation', rows))   # (an orphaned 。 or ，: reword the translation)
-    expect(wrap_seen >= 4, f'the wrapping notes were found ({wrap_seen})')
-    note_over = [(loc, k) for loc in LOC for k in pod_pages.RGB_NOTES if wrapped(tr_text(loc, k), ST.NOTE_PX, ST.HDR_W - 4 - 4) > 2]   # the Theme page's note (two lines, a wrapping label of the note's width): the payload sets one of these
-    expect(not note_over, f'the four Theme notes wrap to at most two lines in all 13 languages ({note_over})')
-    expect(not cards_over, f'the Settings value rows (label and value), headers and notes fit in all 13 languages ({cards_over[:40]})')
+                if kind == 'info':
+                    vals = ['88:88'] if r.action == P.ACT_SLEEPLEFT else [INFO.get(r.arg, '9999' if page.key == 'm1plus_files' else '99999')]
+                    if r.arg == P.INFO_CC_STATUS: vals = [tr_text(loc, k) + (' 4000/4000' if k in COUNTED else '') for k in COUNTED + ('Idle', 'Rebuild requested', 'Clearing')]
+                elif kind == 'value' or r and r.action in (P.ACT_CCLIST, P.ACT_SFOLD):
+                    vals = [tr_text(loc, v) for v in (stock_values[P.STOCK_PAGES[r.arg][1]] if r.action == P.ACT_STOCK else VALUES.get(r.action, ('Normal', 'Chrome', 'Metal', 'Auto')))]
+                else: vals = []
+                for v in vals:
+                    label, room = width(shown(loc, item[3]), 21), right - 14 - (0 if kind == 'info' else 16) - label_x(item)
+                    gap = 6 if kind == 'info' else 8
+                    px = 16 if kind == 'info' and (width(v, 18) + 4 > 186 or label + gap + width(v, 18) + 4 > room) else 18
+                    vw = width(v, px) + 4
+                    vmax = max(186, room - label - gap) if kind == 'info' else max(140, room - label - 16)
+                    if vw > vmax or label + gap + vw > room: over.append((page.key, item[3][0], v, loc, label + gap + vw, room))
+                # a note and a hero's description wrap (8 and 4 lines at most); a line that starts with closing punctuation fails kinsoku
+                for text, px, most in ((item[3], 15, 8),) if item[0] == 'LVP_NOTE' else ((item[4], 14, 4),) if item[0] == 'LVP_HERO' else ():
+                    rows = card_wrap(shown(loc, text), px, note_w); notes += 1
+                    if len(rows) > most or any(row[:1] in CLOSING for row in rows[1:]): over.append((page.key, text[0], loc, rows))
+    expect(notes > 300 and not over, f'the values with their labels, and the notes, of every settings page fit in all 13 languages ({notes} notes, {over[:20]})')
     # The Custom Wallpaper page (a Release Notes page): the heading fits its 288 px line at 22 px in every language (the paragraphs wrap)
     head_over = [(loc, tr_text(loc, 'Add Your Own Pictures')) for loc in LOC if width(tr_text(loc, 'Add Your Own Pictures'), 22) > 288]
     expect(not head_over, f'the Custom Wallpaper heading fits one line in all 13 languages ({head_over})')
-    expect(not over, f'messages, the cover page, the album buttons and count line fit in all languages ({over[:4]})')
 
     # NetEase artist browsing (patch/lvne.c): the keys exist in every table and fit their 16 px filter chips
     # (4 px minimum padding and 2 px gap on area/type, 12 px padding on the initial labels) and the 222 px artist/menu

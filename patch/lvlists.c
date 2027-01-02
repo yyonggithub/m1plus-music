@@ -12,6 +12,8 @@
 
 #define LVS_BUILD_MS 500
 #define LVS_SCAN 64 /* files stat'ed a tick */
+#define LVS_BURST_MS 12u /* stationary visible-tile decode budget per tick */
+#define LVS_BURST_MAX 6 /* cap per tick when stationary */
 
 enum { LVS_IDLE, LVS_SCANNING, LVS_BUILDING, LVS_DONE };
 
@@ -19,10 +21,9 @@ enum { LVS_IDLE, LVS_SCANNING, LVS_BUILDING, LVS_DONE };
 static unsigned *lvs_tile(const lvs_t *t, int i) { return t->tex + i * t->side * t->side; }
 
 void lvs_round(const lvs_t *t, unsigned *px) {
-    unsigned char tab[64 * 64]; /* (the largest: a circle 128 px across) */
+    const unsigned char *tab;
     int k, x, y, s = t->side, r = t->radius;
-    if (r <= 0 || r > 64) return;
-    m1_corner_fill(tab, (unsigned)r);
+    if (r <= 0 || !(tab = m1_corner_tab((unsigned)r))) return;
     for (k = 0; k < 4; ++k)
         for (y = 0; y < r; ++y)
             for (x = 0; x < r; ++x) {
@@ -46,6 +47,13 @@ static void lvs_retry_state(lvs_t *t, int state) {
         if (item < 0 || item >= t->count || t->art[i] != state) continue;
         file = t->make ? (const char *)0 : t->file(item, url);
         made = t->make ? t->make(item, px) : file && cc_decode(t->win, file, 1, (unsigned)t->side, 1, px);
+        if (made == LVS_PENDING) {
+            if (state != LVL_ART_PENDING) {
+                t->art[i] = LVL_ART_PENDING;
+                lvl_cover_ready(item);
+            }
+            continue;
+        }
         if (made < 0 || (!made && state == LVL_ART_NONE)) continue;
         if (made) lvs_round(t, px);
         t->art[i] = made ? LVL_ART_YES : LVL_ART_NONE;
@@ -62,6 +70,12 @@ void lvs_drop(lvs_t *t, int item) {
     int i;
     for (i = 0; i < t->n; ++i)
         if (t->slot[i] == item + 1) t->slot[i] = 0, t->art[i] = LVL_ART_SOON;
+}
+
+void lvs_drop_missing(lvs_t *t) {
+    int i;
+    for (i = 0; i < t->n; ++i)
+        if (t->slot[i] && t->art[i] != LVL_ART_YES) t->slot[i] = 0, t->art[i] = LVL_ART_SOON;
 }
 
 int lvs_alloc(lvs_t *t, int n, int side, int radius, int fade) {
@@ -132,9 +146,9 @@ static int lvs_load(lvs_t *t, int first, int last, int keep, int keep_to) {
         lvl_cover_ready(a);
         return 1;
     }
-    if (made < 0) { /* not finished: still missing */
+    if (made < 0) { /* not finished: still missing (progressive multi-tick tile) */
         t->slot[slot] = 0;
-        return 1;
+        return 2;
     }
     if (t->make ? made : file && cc_decode(t->win, file, 1, (unsigned)t->side, 1, px)) {
         lvs_round(t, px);
@@ -194,21 +208,28 @@ int lvs_work(lvs_t *t) {
     if (t->light != pal_light() && !lvs_alloc(t, t->n, t->side, t->radius, t->rows)) return 0;
     speed = lvl_window(&first, &last);
     lvs_build(t, first, speed != 0);
-    if (t->still) return speed || lvl_landing(&to, &to_last) ? 0 : lvs_load(t, first, last, 0, -1);
+    if (t->still) return speed || lvl_landing(&to, &to_last) ? 0 : lvs_load(t, first, last, 0, -1) != 0;
     if (lvl_landing(&to, &to_last)) { /* where a flick ends comes first, then what passes */
-        did = lvs_load(t, to, to_last, 0, -1);
-        return did || speed > LVL_FAST ? did : lvs_load(t, first, last, to, to_last);
+        did = lvs_load(t, to, to_last, 0, -1) != 0;
+        return did || speed > LVL_FAST ? did : lvs_load(t, first, last, to, to_last) != 0;
     }
     if (speed > LVL_FAST) return 0;
-    did = lvs_load(t, first, last, 0, -1);
-    if (speed) return did; /* only what is in view while the list moves */
-    if (did && t->side < 100 && !t->rows) lvs_load(t, first, last, 0, -1); /* (a wall's small covers are cheap) */
-    if (did) return 1;
+    {
+        unsigned t0 = speed ? 0 : time_now_ms();
+        int n = 0;
+        did = lvs_load(t, first, last, 0, -1);
+        if (speed) return did != 0; /* only what is in view while the list moves */
+        while (did == 1 && ++n < LVS_BURST_MAX && time_now_ms() - t0 < LVS_BURST_MS) {
+            int r = lvs_load(t, first, last, 0, -1);
+            if (r != 1) break;
+        }
+        if (did) return 1;
+    }
     room = (t->n - (last - first + 1)) / 2; /* a screen's worth around the view */
     if (room <= 0) return 0;
     first = first > room ? first - room : 0;
     last = last + room < t->count ? last + room : t->count - 1;
-    return lvs_load(t, first, last, 0, -1);
+    return lvs_load(t, first, last, 0, -1) != 0;
 }
 
 void lvs_free(lvs_t *t) {
@@ -246,6 +267,7 @@ int lvs_layers(int *did) {
         return 0;
     }
     lvs_over = 1;
+    if (lvp_on()) lvt_worker_poll();
     *did = lvp_on() ? lvp_work() : lvt_work();
     return 1;
 }
@@ -273,4 +295,113 @@ void lvs_leave(void) {
     lvs_over = 0;
     lvp_drop();
     lvt_drop();
+}
+
+/* In-list search (pull-down local filter over a loaded collection). */
+void lvs_find_close(lvs_find_t *f) {
+    search_filter_close(&f->filt);
+    free(f->rows);
+    memset(f, 0, sizeof *f);
+}
+
+void lvs_find_hold(lvs_find_t *f, void *list, unsigned count, int kind) {
+    unsigned i;
+    int hz = 0;
+    if (!list) return;
+    for (i = 0; i < count && !hz; ++i) {
+        void *r = deque_at(list, i);
+        if (!r) continue;
+        if (kind == LVS_FIND_ALBUM)
+            hz = search_titles_hanzi(cc_str(r, REC_ALBUM)) || search_titles_hanzi(cc_str(r, REC_TITLE)) ||
+                 search_titles_hanzi(cc_str(r, REC_ARTIST));
+        else
+            hz = search_titles_hanzi(cc_str(r, REC_TITLE));
+    }
+    if (hz) search_filter_hold(&f->filt);
+}
+
+int lvs_find_match(lvs_find_t *f, void *list, const unsigned *order, unsigned count, int kind) {
+    unsigned i;
+    f->n = 0;
+    f->nterms = search_filter_query(&f->filt, f->q);
+    if (f->nterms && list && count) {
+        if (count > f->cap) {
+            unsigned *g = calloc(count, sizeof *g);
+            if (g) free(f->rows), f->rows = g, f->cap = count;
+        }
+        if (f->rows)
+            for (i = 0; i < count && i < f->cap; ++i) {
+                void *r = deque_at(list, order ? order[i] : i);
+                int ok =
+                    r && (kind == LVS_FIND_ALBUM ? search_filter_album(&f->filt, r) : search_filter_name(&f->filt, r));
+                if (ok) f->rows[f->n++] = i;
+            }
+    }
+    return f->nterms ? (int)f->n : (int)count;
+}
+
+int lvs_find_idx(const lvs_find_t *f, int item) {
+    if (f->on && f->nterms) return item >= 0 && (unsigned)item < f->n ? (int)f->rows[item] : -1;
+    return item;
+}
+
+int lvs_find_enter(lvs_find_t *f, lvl_model *m, lvs_t *art, void *list, unsigned count, int kind,
+                   const char *placeholder, int back_ask) {
+    if (f->on || !list || !count) return 0;
+    if (count > f->cap) {
+        unsigned *g = calloc(count, sizeof *g);
+        if (!g) {
+            pod_toast(TR("Not enough memory"));
+            return 0;
+        }
+        free(f->rows);
+        f->rows = g, f->cap = count;
+    }
+    f->off = lvl_off();
+    f->on = 1, f->q[0] = 0, f->n = 0, f->nterms = 0;
+    lvs_find_hold(f, list, count, kind);
+    lvkb_config(&f->kb, placeholder, TR("Search"), KB_MAX, 0);
+    f->nav[0] = (lvu_nav){7, 44, back_ask, "ah_nav_back", "ah_nav_back_down"};
+    f->nav[1] = (lvu_nav){260, 60, LVL_PLAYER, "ah_nav_np", "ah_nav_np_down"};
+    m->kb = &f->kb, m->can_edge_pop = 1, m->head = LVL_COMPACT;
+    m->search = (const char *)0, m->search_id = 0;
+    m->nav = f->nav, m->nnav = 2, m->title_end = 260;
+    m->nsec = 0, m->nrail = 0;
+    m->count = art->count = (int)count;
+    lvs_empty(art);
+    lvl_again_slide(m, 0, 1);
+    return 1;
+}
+
+void lvs_find_change(lvs_find_t *f, lvl_model *m, lvs_t *art, void *list, const unsigned *order, unsigned count,
+                     int kind, const char *empty) {
+    if (!f->on) return;
+    snprintf(f->q, sizeof f->q, "%s", lvkb_text());
+    m->count = art->count = lvs_find_match(f, list, order, count, kind);
+    m->empty = f->nterms ? TR("No results") : empty;
+    lvs_empty(art);
+    lvl_changed(0);
+}
+
+void lvs_find_suspend(lvs_find_t *f) {
+    if (!f->on) return;
+    snprintf(f->saved, sizeof f->saved, "%s", lvkb_text());
+    snprintf(f->q, sizeof f->q, "%s", f->saved);
+    f->was_shown = lvkb_shown();
+}
+
+void lvs_find_wake(lvs_find_t *f) {
+    if (!f->on) return;
+    f->woke = 1;
+    lvkb_sync_layer(&f->kb);
+    f->kb.start_hidden = !f->was_shown;
+}
+
+void lvs_find_front(lvs_find_t *f) {
+    if (!f->woke) return;
+    f->woke = 0;
+    if (f->on) {
+        lvkb_set_text(f->saved);
+        lvl_redraw();
+    }
 }

@@ -38,7 +38,9 @@
 #define PCSORT_FILE \
     "/mnt/data/m1plus/podcasts-sort" /* the order of the podcast shows (the Shows page's "..." card): "0" Latest Episode, "1" Title, "2" Last Refreshed, or "a" .. "c" for the same order reversed; missing or anything else Latest Episode, newest first (patch/pcmodel.c) */
 #define RECENTADD_VIEW_FILE \
-    "/mnt/data/m1plus/recently-added-view" /* Recently Added on the Songs page: "1" the albums grid, anything else (missing too) the songs (docs/modules/recent-albums.md) */
+    "/mnt/data/m1plus/recently-added-view" /* Recently Added on the Songs page, its view and what each view was set to: "1g210" (patch/lvsongs.c lsg_view_read, docs/modules/songs.md "Albums and Songs"); missing is the songs */
+#define GENRE_VIEW_FILE "/mnt/data/m1plus/genre-view" /* the same for a genre's songs, one for every genre */
+#define HIRES_VIEW_FILE "/mnt/data/m1plus/hi-res-view" /* the same for Hi-Res */
 #define LANDSCAPE_FILE \
     "/mnt/data/m1plus/coverflow-landscape" /* "1" = Cover Flow opens in landscape, anything else portrait (the default) */
 #define VOLKEYS_FILE \
@@ -92,7 +94,7 @@
 #define AZHEAD_FILE \
     "/mnt/data/m1plus/appearance-headers" /* Section Headers (patch/azlist.c): "0" = no section letters and no pinned header, anything else or missing = on (the default) */
 #define SORTTAGS_FILE \
-    "/mnt/data/m1plus/library-sort-tags" /* Use Sort Tags (patch/sorttags.c): "1" = artists and albums are ordered by their sort tags, anything else or missing = off (the default) */
+    "/mnt/data/m1plus/library-sort-tags" /* Use Sort Tags (patch/sorttags.c): "1" = artists, albums and songs are ordered by their sort tags, anything else or missing = off (the default) */
 #define MENU_FILE \
     "/mnt/data/m1plus/home-menu" /* the menu's visible items in order, one digit (item id) each (patch/menu.c); missing or invalid = the defaults */
 #define PULLDOWN_FILE \
@@ -131,7 +133,7 @@
 #define KBEN_FILE \
     "/mnt/data/m1plus/keyboard-english" /* the English layer: "0" = off, anything else or missing = on (Settings > General > Keyboards; patch/keyboard.c) */
 #define KBLAST_FILE \
-    "/mnt/data/m1plus/keyboard-last" /* the layer the language key last chose: "0" English, "1" Chinese, "2" French; missing = the first one on (patch/keyboard.c) */
+    "/mnt/data/m1plus/keyboard-last" /* the layer the language key last chose: "0" English, "1" Chinese, "2" French; missing = the first one on (patch/lvkb.c) */
 #define PCSEARCH_FILE \
     "/mnt/data/m1plus/podcast-online-search" /* Podcast Discover: "0" = off, anything else or missing = on (Settings > Library > Podcasts; patch/podcasts.c) */
 #define PCDEL_FILE \
@@ -233,10 +235,7 @@ extern void homecover_cache_close(void); /* the Cache page left inside a shared 
 extern int homecover_cache_for(void *win); /* 1 when the Cache backend is currently active for win */
 extern int
 homecover_tappable(int idx); /* the Cache page's No art (2) / Missing (3) row opens a list: counted and not zero */
-extern int homecover_list_open(int idx); /* that list (patch/covlist.c); -1 when the row is not tappable */
-extern int covlist_open(
-    int kind, const unsigned short *idx,
-    unsigned n); /* patch/covlist.c: kind 0 No Art, 1 Missing Covers; idx = display positions of the album list */
+extern int homecover_list_open(int idx); /* that list (patch/lvextra_pages.c); -1 when the row is not tappable */
 extern void homecover_stat(
     int idx, char *buf,
     unsigned n); /* a value of that page: 0 Albums, 1 Covers, 2 No art, 3 Missing, 4 Old files, 5 Size, 6 Status */

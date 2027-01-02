@@ -3341,7 +3341,7 @@ static void np_open_popup(void) {
         np.choices[n++] = (lvl_choice)LVS_CHOICE("Refresh Data", "pod_ic_vsrefresh", 1, 0, 0);
         if (!clear_all) np.choices[n++] = (lvl_choice)LVS_CHOICE("Settings", "pod_ic_vssettings", 2, 0, 0);
         if (clear_all) {
-            np.choices[n] = (lvl_choice)LVS_CHOICE("Clear All", "pod_ic_remove_red", 3, 0, 0);
+            np.choices[n] = (lvl_choice)LVS_CHOICE("Clear All", "pod_ic_vstrash", 3, 0, 0);
             np.choices[n++].red = 1, np.choices[n - 1].hair = (unsigned char)(n > 1);
         }
         hair = n > 0;
@@ -3361,9 +3361,9 @@ static void np_open_popup(void) {
         np.choices[n++] = (lvl_choice)LVS_CHOICE("Refresh Data", "pod_ic_vsrefresh", 1, 0, 0);
         np.choices[n++] = (lvl_choice)LVS_CHOICE("Settings", "pod_ic_vssettings", 2, 0, 0);
         if (can_sel) np.choices[n++] = (lvl_choice)LVS_CHOICE("Select", "pod_ic_vsselect", 10, 0, 0);
-        if (can_dl) np.choices[n++] = (lvl_choice)LVS_CHOICE("Download", "rm_ic_dl", 4, 0, 0);
+        if (can_dl) np.choices[n++] = (lvl_choice)LVS_CHOICE("Download", "pod_ic_vsdownload", 4, 0, 0);
     } else {
-        np.choices[n++] = (lvl_choice)LVS_CHOICE("Scan with NetEase Cloud Music", "pod_ic_netease", 0, 0, 0);
+        np.choices[n++] = (lvl_choice)LVS_CHOICE("Scan with NetEase Cloud Music", "pod_ic_vssongs", 0, 0, 0);
         np.choices[n++] = (lvl_choice)LVS_CHOICE("Settings", "pod_ic_vssettings", 2, 0, 0);
     }
     lvm_card(np.choices, n, np_pick_new(NP_PICK_POPUP));

@@ -1,19 +1,16 @@
 """Search engine (patch/search.c, docs/modules/search.md): folding (case, Latin diacritics, hiragana / katakana, half and full width, NFD),
 matching (every term, any order, any field, qualities, incremental filter, Pinyin initials, Split Artists), chips and Top Results ranking/caps,
 recent search history, source search queries, favourites star and sheet actions, title matcher (search_titles_*), and LVGL entry delegation.
-The LVGL Search page itself is tested in test/pod/lvsearch.py. Helpers (RAW, ASSET, D, SC_YOFF, LIST_Y0, PY_DICT_PATH, PINYIN, search_widgets,
+The LVGL Search page itself is tested in test/pod/lvsearch.py. Helpers (RAW, D, SC_YOFF, LIST_Y0, PY_DICT_PATH, PINYIN, search_widgets,
 page_machine) are also imported by test/pod/autoeq.py, test/pod/pcfind.py and test/pod/lvsearch.py."""
-import os, re, struct
+import os, struct
 from harness import *   # noqa: F401,F403  (test/patch.py initialises the harness before loading a module)
-import awtk_ui
 import mod_icons
-import pod_search as PS
 from awtk_text import Ttf, StbText
 
 RAW = os.path.join(WORK, 'rootfs', 'release', 'assets', 'default', 'raw')
-ASSET = os.path.join(RAW, 'ui', 'm1plus_search.bin')
 FONT = Ttf(os.path.join(RAW, 'fonts', 'default.ttf'))
-D = PS.D
+D = cdefs.defines(os.path.join(ROOT, 'patch', 'search.h'), known=O)
 ALL, ARTISTS, ALBUMS, PLAYLISTS = O['CLASS_ALL_SONGS'], O['CLASS_ARTISTS'], O['CLASS_ALBUMS'], O['CLASS_PLAYLISTS']
 SHOWLIST = pod.DATA['PDEQ_SHOWLIST'][0]
 SC_YOFF = O['SC_YOFF']
@@ -44,33 +41,20 @@ def big_record(m, album, artist, path, title, name, rid):
 def width(t, px=18): return StbText(FONT, px).layout(t)[1]
 
 
-def search_widgets(m, window=0x20003000, asset=ASSET, key='m1plus_search', list_y=None):
-    """The Search-shaped page's widgets on machine m (shared by test/pod/autoeq.py for m1plus_autoeq)."""
-    kb = sibling('keyboard')
-    kb.keyboard_machine(m)
-    px = {}
-    page = next(p for p in pod_pages.PAGES if p.key == key)
-    for w in (awtk_ui.parse(open(asset, 'rb').read()) if os.path.exists(asset) else pod_ui.build_page(page)).walk():
-        if not w.name: continue
-        h = m.widget(w.name)
-        px[h] = int(w.get('style:normal:font_size') or 18)
-        if w.name not in ('kb_pad', 'kb_strip', 'kb_cands', 'se_scrollview'):
-            m.rect(h, w.x, w.y, w.w, w.h)
-        m.props[(h, 'visible')] = 0 if w.get('visible') == 'false' else 1
-        m.props[(h, 'sensitive')] = 0 if w.get('sensitive') == 'false' else 1
-    m.measure_w = lambda h, t: width(t, px.get(h, 18))
+def search_widgets(m, window=0x20003000):
+    """The page's window, list and content view on machine m."""
+    for n in ('se_listview', 'view_grid'): m.widget(n)
     win, lv, sv, view = m.alloc(0x80), m.widgets['se_listview'], m.alloc(0x180), m.widgets['view_grid']
     for w in (lv, view): m.u.mem_write(w, bytes(0x80))
     m.u.mem_write(sv, bytes(0x180))
-    LY = D['SE_LIST_Y'] if list_y is None else list_y
-    for w, y, h, parent in ((win, 30, 450, 0), (lv, LY, LIST_H, win), (sv, 0, LIST_H, lv), (view, 0, LIST_H, sv)):
+    for w, y, h, parent in ((win, 30, 450, 0), (lv, D['SE_LIST_Y'], LIST_H, win), (sv, 0, LIST_H, lv), (view, 0, LIST_H, sv)):
         for off, v in ((4, y), (8, 320), (0xc, h), (0x44, parent)): m.setword(w + off, v)
     m.setword(sv + 8, 310)
     m.widgets['se_scrollview'] = sv
     m.mem_geometry, m.live_scroll = True, frozenset({sv})
     m.sv, m.view, m.lv = sv, view, lv
     m.canvas = m.alloc(0x80); m.oy_canvas = m.canvas
-    m.window = window; m.windows[key] = window; m.top_main = window
+    m.window = window; m.windows['m1plus_search'] = window; m.top_main = window
     m.load_image = 0
     m.images['p_default'] = (24, 24, bytes((0x40, 0x40, 0x40, 255)) * (24 * 24))
     m.strings['album'] = 'Album'
@@ -616,6 +600,19 @@ def src_tests(ctx):
     expect(m.call(PSYMS['se_eng_poll'], count=4000000) == 1 and m.call(PSYMS['se_eng_srch'], count=400000) == 0,
            'matching answer finishes poll')
     expect(rows(m) == [(ARTIST, 0), (ALBUM, 0), (SONG, 0), (SONG, 1)], f'Top Results in server order ({rows(m)})')
+    # When a remote source returns many artists, Top Results interleaves across types rather than filling all 30 slots with artists
+    many = {
+        6: [(f'Artist {i}', '', '') for i in range(35)],
+        7: [(f'Album {i}', f'Album {i}', f'Artist {i}') for i in range(5)],
+        8: [(f'Song {i}', f'Album {i}', f'Artist {i}') for i in range(5)],
+    }
+    m_mix = src_machine(many)
+    assert eng_open(m_mix, src=m_mix.fake_src) == 0
+    typed(m_mix, 'a'); m_mix.sstate, m_mix.gen = 2, 2; m_mix.call(PSYMS['se_eng_poll'], count=4000000)
+    top = rows(m_mix)
+    expect(len(top) == D['SE_CAP_TOP'] and top[:6] == [(ARTIST, 0), (ALBUM, 0), (SONG, 0), (ARTIST, 1), (ALBUM, 1), (SONG, 1)],
+           f'remote Top Results interleaves types in server order ({top[:9]})')
+    expect({k for k, _ in top} == {ARTIST, ALBUM, SONG}, f'remote Top Results includes all returned kinds ({set(k for k, _ in top)})')
     chip(m, CH_SONGS)
     chip(m, CH_PLAYLISTS)
     expect(m.call(PSYMS['se_eng_chip_now'], count=400000) == CH_SONGS, 'remote Playlists cannot be selected')
@@ -754,6 +751,30 @@ def titles_tests(ctx):
     m.call(PSYMS['search_titles_close'], count=4000000)
     expect(eng_open(m) == 0, 'se_eng_open succeeds after search_titles_close')
 
+    # search_filter_*: reentrant multi-field song matcher (works concurrently while se_eng_open is active)
+    f = m.alloc(360); m.u.mem_write(f, bytes(360))
+    r_cn = m.record(title='晴天', artist='周杰伦', album='叶惠美', path='/mnt/mmc/cn.flac', rid=1)
+    r_en = m.record(title='Blue Bird', artist='Miles', album='Kind of Blue', path='/mnt/mmc/en.flac', rid=2)
+    m.call(PSYMS['search_filter_hold'], a0=f, count=4000000)
+    q = lambda s: m.call(PSYMS['search_filter_query'], a0=f, a1=m.cstr(s), count=400000)
+    fm = lambda r: m.call(PSYMS['search_filter_song'], a0=f, a1=r, count=400000)
+    expect(q('blue') == 1 and fm(r_en) == 1 and fm(r_cn) == 0, 'search_filter_song matches title/album')
+    expect(q('miles kind') == 2 and fm(r_en) == 1, 'matches terms across artist and album fields')
+    expect(q('birdmiles') == 1 and fm(r_en) == 0, 'never matches across two fields')
+    expect(q('zjl') == 1 and fm(r_cn) == 1 and fm(r_en) == 0, 'matches Pinyin initials while se_eng is open')
+    expect(q('qt') == 1 and fm(r_cn) == 1, 'matches title Pinyin initials')
+    fa = lambda r: m.call(PSYMS['search_filter_album'], a0=f, a1=r, count=400000)
+    fn = lambda r: m.call(PSYMS['search_filter_name'], a0=f, a1=r, count=400000)
+    r_al = m.record(title='Kind of Blue', artist='Miles Davis', album='Kind of Blue', path='', rid=3)
+    r_al_cn = m.record(title='七里香', artist='周杰伦', album='七里香', path='', rid=4)
+    r_ar = m.record(title='Björk', artist='', album='', path='', rid=5)
+    expect(q('miles kind') == 2 and fa(r_al) == 1 and fa(r_al_cn) == 0, 'search_filter_album matches album and artist')
+    expect(q('qlx') == 1 and fa(r_al_cn) == 1 and q('zjl') == 1 and fa(r_al_cn) == 1, 'search_filter_album matches Pinyin initials')
+    expect(q('bjork') == 1 and fn(r_ar) == 1 and fn(r_al) == 0, 'search_filter_name matches folded title')
+    expect(q('qlx') == 1 and fn(r_al_cn) == 1, 'search_filter_name matches title Pinyin initials')
+    m.call(PSYMS['search_filter_close'], a0=f, count=4000000)
+    m.call(PSYMS['se_eng_close'], count=4000000)
+
 
 def entry_tests(ctx):
     """Menu/Extras registration, patch/search.h geometry contract, i18n, and search_open* direct delegation to lvsearch_open."""
@@ -766,9 +787,6 @@ def entry_tests(ctx):
            and pod_i18n.key_for('Search') == 'Search' and all(pod_i18n.TEXT['Search'][pod_i18n.table_for(loc)] for loc in pod_i18n.LOCALES)
            and os.path.isfile(os.path.join(mod_icons.PNG, 'pod_ic_search.png')) and mod_icons.POD_ROWS['Search'][0] == 'pod_ic_search',
            'Search is item 21 ("m"), in Extras Library group, translated with its icon')
-    src = open(os.path.join(ROOT, 'patch', 'search.h')).read()
-    expect(all(re.search(rf'#define {k}(?: \\\n\s*|\s+){re.escape(str(v))}\b', src) for k, v in D.items()),
-           'tools/pod_search.py and patch/search.h share one set of SE_* constants')
     for k in ('Top Results', 'No Results', 'Search', 'Artists', 'Albums', 'Songs', 'Playlists', 'Artist', 'Song', 'Playlist'):
         expect(k in pod_i18n.TEXT and set(pod_i18n.TEXT[k]) == set(pod_i18n.LOCALES), f'{k} translated in 13 languages')
     # Entry points delegate directly to lvsearch_open with no AWTK fallback
@@ -813,6 +831,150 @@ def entry_tests(ctx):
     m.call(PSYMS['search_titles_close'], count=400000)
 
 
+def warm_tests(ctx):
+    """Staged local library warming (se_eng_warm_step / se_eng_loaded / se_eng_invalidate) and indexed artist cover lookup."""
+    expect = ctx.expect
+    songs = [('So What', 'Miles Davis', 'Kind of Blue'), ('Halo', 'Beyoncé', 'I Am')]
+    artists = ['Miles Davis', 'Beyoncé']
+    albums = [('Kind of Blue', 'Miles Davis'), ('I Am', 'Beyoncé')]
+    playlists = ['Jazz']
+    loads = lambda m: [c[1] for c in m.calls if c[0] == 'loadLocalClassList']
+
+    # 1. Step-by-step warm runs one stage per step (Pinyin -> Artists -> Albums -> Playlists -> Songs)
+    m = opened(songs, artists, albums, playlists=playlists, pinyin=PINYIN)
+    q = loads(m)
+    expect(not q and m.call(PSYMS['se_eng_loaded'], count=400000) == 0,
+           f'se_eng_open runs no library queries before warming ({q})')
+    steps = []
+    for _ in range(8):
+        m.calls = []
+        py0 = len(m.py_log)
+        did = m.call(PSYMS['se_eng_warm_step'], count=40000000)
+        steps.append((did, loads(m), len(m.py_log) - py0, m.call(PSYMS['se_eng_loaded'], count=400000)))
+        if not did: break
+    expect(steps == [
+        (1, [], 1, 0),
+        (1, [ARTISTS], 0, 0),
+        (1, [ALBUMS], 0, 0),
+        (1, [PLAYLISTS], 0, 0),
+        (1, [ALL], 0, 1),
+        (0, [], 0, 1),
+    ], f'staged warm runs Pinyin then one SQLite table per step ({steps})')
+    expect(m.word(pod.DATA['G_CLASS_TYPE'][0]) == ALL, 'final warm stage leaves G_CLASS_TYPE at CLASS_ALL_SONGS')
+    m.calls = []
+    typed(m, 'miles')
+    q = loads(m)
+    expect(not q and len(rows(m)) == 3, f'first query after warm runs zero SQLite queries ({q}, {rows(m)})')
+    # se_eng_invalidate resets loaded state; Pinyin stays held so re-warming starts directly at Artists
+    m.call(PSYMS['se_eng_invalidate'], count=4000000)
+    expect(m.call(PSYMS['se_eng_loaded'], count=400000) == 0, 'se_eng_invalidate clears loaded state')
+    m.calls = []
+    expect(m.call(PSYMS['se_eng_warm_step'], count=40000000) == 1 and loads(m) == [ARTISTS],
+           f're-warm skips already-held Pinyin and loads Artists first ({loads(m)})')
+    eng_close(m)
+
+    # 2. Early se_eng_apply after partial warm finishes only the remaining stages (no duplicate queries)
+    m = opened(songs, artists, albums, playlists=playlists, pinyin=PINYIN)
+    for _ in range(3):   # PY + ARTISTS + ALBUMS
+        assert m.call(PSYMS['se_eng_warm_step'], count=40000000) == 1
+    expect(m.call(PSYMS['se_eng_loaded'], count=400000) == 0, 'not loaded yet after 3 warm stages')
+    m.calls = []
+    typed(m, 'jazz')
+    q = loads(m)
+    expect(q == [PLAYLISTS, ALL] and m.call(PSYMS['se_eng_loaded'], count=400000) == 1
+           and titles(m) == ['Jazz'],
+           f'early apply finishes only Playlists + Songs without re-querying Artists/Albums ({q}, {titles(m)})')
+    eng_close(m)
+
+    # 3. Remote source search never warms local tables
+    ms = src_machine({8: [('So What', 'Kind of Blue', 'Miles Davis')]})
+    assert eng_open(ms, src=ms.fake_src) == 0
+    ms.calls = []
+    expect(ms.call(PSYMS['se_eng_warm_step'], count=4000000) == 0 and not loads(ms),
+           'source search ignores se_eng_warm_step')
+    eng_close(ms)
+
+    # 4. Indexed artist cover lookup: order, case folding, single cc_url per hit, O(1) per artist, cache invalidation
+    n_other = 120
+    art_list = [f'Band {i:02d}' for i in range(10)] + ['miles davis', 'NoAlbumArtist']
+    alb_list = [(f'Filler {i}', f'Other {i}') for i in range(n_other)]
+    alb_list += [
+        ('Band 00 Missing', 'Band 00'), ('Band 00 Hit', 'Band 00'),
+        ('Miles First', 'Miles Davis'), ('Miles Second', 'Miles Davis'),
+        ('Band 01 Later', 'Band 01'),
+    ]
+    for i in range(2, 10):
+        alb_list.append((f'Band {i:02d} Hit', f'Band {i:02d}'))
+    covs = [('Band 00', 'Band 00 Hit'), ('Miles Davis', 'Miles First'), ('Miles Davis', 'Miles Second')]
+    covs += [(f'Band {i:02d}', f'Band {i:02d} Hit') for i in range(2, 10)]
+    mc = opened([], art_list, alb_list, covers=covs, scope=CH_ARTISTS)
+    typed(mc, 'band')
+    alb_h = mc.call(PSYMS['se_eng_list'], a0=ALBUM, count=400000)
+    url = mc.alloc(80)
+    d0 = mc.deque_reads.get(alb_h, 0)
+    mc.calls = []
+    # Band 00 has album 0 missing and album 1 present -> finds album 1 with only 1 file probe for the hit key (not 2)
+    hit_path = art_file(album_key('Band 00', 'Band 00 Hit'))
+    ok0 = mc.call(PSYMS['se_eng_cover'], a0=0, a1=url, a2=0, count=4000000)
+    hit_probes = [c for c in mc.calls if c[0] in ('__xstat', 'fopen') and c[1] == hit_path]
+    expect(ok0 == 1 and _read_utf8(mc, url) == 'file://' + hit_path and len(hit_probes) == 1,
+           f'artist cover skips missing first album and probes hit file once ({ok0}, {len(hit_probes)})')
+    # Lookup remaining 9 Band rows: index already built, so album deque reads stay tiny (O(1) per artist, not 9 * 133)
+    d1 = mc.deque_reads.get(alb_h, 0)
+    for r in range(1, 10):
+        ok = mc.call(PSYMS['se_eng_cover'], a0=r, a1=url, a2=0, count=4000000)
+        if r == 1:
+            expect(ok == 0 and not _read_utf8(mc, url), 'missing artist cover returns 0 with empty URL')
+        else:
+            expect(ok == 1 and _read_utf8(mc, url) == 'file://' + art_file(album_key(f'Band {r:02d}', f'Band {r:02d} Hit')),
+                   f'Band {r:02d} resolves via artist index')
+    d2 = mc.deque_reads.get(alb_h, 0)
+    expect(d1 - d0 <= len(alb_list) + 4 and d2 - d1 < 30,
+           f'artist index scans album list once ({d1 - d0} build+first, {d2 - d1} for 9 more artists vs {9 * len(alb_list)})')
+    # Repeated lookup on Band 02 (its first album has a cover) uses cached cover key with 0 album deque reads
+    d3 = mc.deque_reads.get(alb_h, 0)
+    p_b2 = art_file(album_key('Band 02', 'Band 02 Hit'))
+    ok2_again = mc.call(PSYMS['se_eng_cover'], a0=2, a1=url, a2=0, count=400000)
+    expect(ok2_again == 1 and _read_utf8(mc, url) == 'file://' + p_b2 and mc.deque_reads.get(alb_h, 0) == d3,
+           f'cached first-album artist cover skips album deque completely ({mc.deque_reads.get(alb_h, 0) - d3} reads)')
+    # Band 00 previously fell back to its second album; once its first album gains a cover, first album wins and caches
+    p_b0_first = art_file(album_key('Band 00', 'Band 00 Missing'))
+    mc.present.add(p_b0_first); mc.files[p_b0_first] = 4096
+    expect(mc.call(PSYMS['se_eng_cover'], a0=0, a1=url, a2=0, count=400000) == 1 and _read_utf8(mc, url) == 'file://' + p_b0_first,
+           'newly built earlier album cover supersedes fallback second album')
+    d3b = mc.deque_reads.get(alb_h, 0)
+    expect(mc.call(PSYMS['se_eng_cover'], a0=0, a1=url, a2=0, count=400000) == 1 and _read_utf8(mc, url) == 'file://' + p_b0_first
+           and mc.deque_reads.get(alb_h, 0) == d3b,
+           'once first album hits, it is cached with zero album deque reads')
+    # Newly built cover for Band 01 appears on next lookup
+    p_b1 = art_file(album_key('Band 01', 'Band 01 Later'))
+    mc.present.add(p_b1); mc.files[p_b1] = 4096
+    expect(mc.call(PSYMS['se_eng_cover'], a0=1, a1=url, a2=0, count=400000) == 1 and _read_utf8(mc, url) == 'file://' + p_b1,
+           'newly built cover for previously missing artist appears')
+    # Case-insensitive match + cleared first album falls through to second, restoring first wins again, clearing all leaves empty
+    typed(mc, 'miles')
+    p_m1 = art_file(album_key('Miles Davis', 'Miles First'))
+    p_m2 = art_file(album_key('Miles Davis', 'Miles Second'))
+    expect(mc.call(PSYMS['se_eng_cover'], a0=0, a1=url, a2=0, count=400000) == 1 and _read_utf8(mc, url) == 'file://' + p_m1,
+           'case-insensitive artist matches first album in library order')
+    mc.files[p_m1] = 0
+    expect(mc.call(PSYMS['se_eng_cover'], a0=0, a1=url, a2=0, count=400000) == 1 and _read_utf8(mc, url) == 'file://' + p_m2,
+           'clearing cached first cover falls back to next album with cover')
+    mc.files[p_m1] = 4096
+    expect(mc.call(PSYMS['se_eng_cover'], a0=0, a1=url, a2=0, count=400000) == 1 and _read_utf8(mc, url) == 'file://' + p_m1,
+           'restoring first album cover supersedes fallback second album again')
+    mc.files[p_m1] = 0; mc.files[p_m2] = 0
+    expect(mc.call(PSYMS['se_eng_cover'], a0=0, a1=url, a2=0, count=400000) == 0 and not _read_utf8(mc, url),
+           'clearing all album covers leaves empty URL')
+    # Artist with zero albums does zero album deque reads
+    typed(mc, 'noalbumartist')
+    d4 = mc.deque_reads.get(alb_h, 0)
+    expect(mc.call(PSYMS['se_eng_cover'], a0=0, a1=url, a2=0, count=400000) == 0 and not _read_utf8(mc, url)
+           and mc.deque_reads.get(alb_h, 0) == d4,
+           'artist with no albums does zero album deque reads')
+    eng_close(mc)
+
+
 def perf_tests(ctx):
     """A big library: the first query (a full scan), an extending query, and a shortening one."""
     expect = ctx.expect
@@ -834,4 +996,4 @@ def perf_tests(ctx):
         expect(load < 3_000_000, f'{count} songs: initial load {load / 1e6:.2f} M')
 
 
-SECTIONS = [recent_tests, fold_tests, query_tests, pinyin_tests, rank_tests, incremental_tests, scope_tests, src_tests, split_tests, fav_star_tests, titles_tests, entry_tests, perf_tests]   # tools/check.py runs each as its own task
+SECTIONS = [recent_tests, fold_tests, query_tests, pinyin_tests, rank_tests, incremental_tests, scope_tests, src_tests, split_tests, fav_star_tests, titles_tests, entry_tests, warm_tests, perf_tests]   # tools/check.py runs each as its own task

@@ -30,7 +30,10 @@
 #include "icy.h"
 #include "fnv.h"
 #include "songops.h"
+#include "tdapi.h"
+#include "sbcache.h"
 #include "lift.h"
+#include "storage.h"
 
 #define RD_NAME_KEEP 120
 
@@ -1178,7 +1181,12 @@ int rd_start_player(void) {
     }
     rd.owns = 0; /* local music takes the mini bar back */
     so_started(); /* a new song: a run of missing files that was over lets the idle pass go again (patch/songops.c) */
-    return stock_start_player_trampoline();
+    pc_speed_sync(); /* spoken-audio speed applied (or music speed restored) before hciplayer opens the track */
+    if (td_start_player()) {
+        sbc_left();
+        return 1;
+    }
+    return sbc_start_player(stock_start_player_trampoline);
 }
 
 /* The output changes under a running station (a jack, a USB DAC, Bluetooth, the DSD mode): stock runs save_stop_player, set_outputchannel (and the volume), save_start_player in one
@@ -1187,8 +1195,11 @@ int rd_start_player(void) {
  * counted against the restart allowance. Stock's saved play status is never touched, so nothing of stock's restarts later. The UI-thread tick cannot fall between the two; a stop with no
  * start (Bluetooth pairing, linking) reads as an end in the next tick. With no radio both are one comparison and stock's function. */
 void rd_save_stop(void) {
+    storage_halt(); /* (stock unmounts the card next when it is Standby) */
     if (rd_running())
         mclStop();
+    else if (td_save_stop())
+        return;
     else {
         qsave_flush();
         stock_save_stop_trampoline();
@@ -1199,6 +1210,8 @@ void rd_save_start(int paused) {
     peqout_sync(0); /* the output just changed under the track: its EQ is in place before stock restarts it */
     if (rd_running())
         rd_apply(get_wifisignal() <= 0 ? RD_EV_NOWIFI : paused ? RD_EV_REROUTE_PAUSED : RD_EV_REROUTE);
+    else if (td_save_start(paused))
+        return;
     else
         stock_save_start_trampoline(paused);
 }
@@ -1209,6 +1222,7 @@ void rd_save_start(int paused) {
  * itself. Its result is not read by the caller. Otherwise so_auto_hold (one byte and stock's status while a song runs or the player is stopped), then stock. */
 int rd_auto_change(void) {
     if (rd.owns && rd.state != RD_IDLE && !home_off()) return 0;
+    if (td_auto_hold()) return 0;
     if (so_auto_hold())
         return 0; /* a run of missing queue files is over: stock's dialog and stop come next (patch/songops.c) */
     return xfade_auto_change();
@@ -1295,6 +1309,7 @@ int rd_play(const rd_list_t *l, int i) {
         rd_apply(
             RD_EV_NOWIFI); /* no connection: no attempt, no 20 s wait; local music keeps playing, the next tap after Wi-Fi is back starts */
     else {
+        tda_cancel_play();
         if (!rd_running())
             stop_player(); /* stock's own stop (a no-op when nothing plays): local music holds the PCM even paused */
         rd_apply(RD_EV_PLAY);
@@ -1473,6 +1488,7 @@ static struct {
     volatile int cancel, done;
     unsigned hash, n, failed[16], nfailed, refused; /* refused: the card took no marker, so no more downloads */
     char url[RD_FAV_MAX + 1];
+    net_conn_t conn; /* reused across consecutive logo downloads (worker joined before next start) */
 } lg __attribute__((section(".scratch")));
 
 unsigned rd_logo_hash(const char *url) {
@@ -1547,6 +1563,7 @@ static void *rd_logo_worker(void *unused) {
     lg.fd = open(RD_LOGO_SRC, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (lg.fd >= 0) {
         memset(&r, 0, sizeof r);
+        r.conn = &lg.conn;
         r.url = lg.url, r.write = rd_logo_write, r.xfer = rd_logo_xfer;
         r.flags = NET_FAIL;
         r.redirs = 3, r.connect_s = 5, r.total_s = 10;
@@ -1606,6 +1623,7 @@ int rd_logo_running(void) {
 void rd_logo_cancel(void) {
     if (lg.running) lg.cancel = 1;
     rd_logo_poll();
+    if (!lg.running) net_conn_close(&lg.conn);
 }
 
 int rd_logo_start(const char *url) {

@@ -41,7 +41,7 @@ level unless selection is active. In front, the page reads the card again when t
     search levels.
   - A sheet keeps its subject by show hash and episode key, not row index, and finds it again at the act and after a
     confirm, so a list moving under it cannot redirect the act.
-  - Remove Download keeps the playing file (toast, no confirm) and forgets resume and played state.
+  - Remove Download asks, but not for the playing file, which it keeps (toast); it forgets resume and played state.
 - **Home pin** ([pins](pins.md) "Show pins"): `podcasts_open_show(hash)` opens the show, Back leaving to Home; a
   show that is gone answers -1. `podcasts_play_latest(hash)` plays without the page. Unsubscribing drops the pin.
 - **Saved episodes** are stock `myfav` records, with no separate database. Now Playing's favourite is that bookmark
@@ -182,9 +182,11 @@ first, at most 300).
   `PC_DONE`; the card is mounted; its metadata has an enclosure URL (copied files are kept); and it is not Saved.
   The played mark stays. `pn_files_changed` makes open levels read the card again. `pc_restart` clears the ring key,
   so a restart never deletes.
-- **Speeds** 1x, 1.25x, 1.5x, 2x per show change RAM and player state without writing stock's PLAYSPEED; music
-  restores the previous mode. A change applies at the next track open; Now Playing's speed button restarts the
-  player so it is heard at once ([Now Playing](lvgl-player.md)).
+- **Speeds** 1x, 1.25x, 1.5x, 2x per show change RAM and player state without writing stock's PLAYSPEED; `pc_speed_sync`
+  in the `mclStartPlayer` hook ([payload](payload.md)) applies the show's speed for spoken audio and restores the
+  previous mode before `hciplayer` opens music (and blocks gapless preload across a speed change). A sheet change
+  applies at the next track open without disturbing playing music; Now Playing's speed button restarts the player so it
+  is heard at once ([Now Playing](lvgl-player.md)).
 
 ## Pins
 

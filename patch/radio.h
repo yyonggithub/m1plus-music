@@ -179,8 +179,6 @@ void rd_fetch_drop(void); /* the page is closing: cancel, wait for the worker an
 
 /* Radio Now Playing (patch/radionp.c). rn_open: 0 opened or already up, -1 not (no memory). */
 int rn_open(void);
-/* Station Info (patch/radioinfo.c), opened from Radio Now Playing's sheet for the station the engine has: 0 opened or already up, -1 not (no station, no memory). */
-int sinfo_open(void);
 /* A Now Playing entry while a station connects or plays: opens Radio Now Playing, 1; else 0 (stock's player is for the caller). */
 int rn_open_if_active(void);
 /* A Now Playing entry while a local, Subsonic or NetEase track is active: opens standalone LVGL Now Playing, 1; else 0 (stock's player is for the caller). */

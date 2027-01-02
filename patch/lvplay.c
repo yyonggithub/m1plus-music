@@ -20,6 +20,7 @@
 #include "necover.h"
 #include "neplay.h"
 #include "nelyric.h"
+#include "fnv.h"
 #include "grid.h"
 #include "libsrc.h"
 #include "picker.h"
@@ -31,9 +32,13 @@
 #include "radio.h"
 #include "sbapi.h"
 #include "sbsrc.h"
+#include "tdapi.h"
+#include "tdsrc.h"
+#include "lvtd.h"
 #include "songinfo.h"
 #include "songops.h"
 #include "lvhost.h"
+#include "lvextra_pages.h"
 #include "lvlyr.h"
 #include "queueshare.h"
 
@@ -42,8 +47,10 @@
 #define LVP_SOON_FOR 700
 #define LVP_NOTE_MS 500 /* the listen's clock (recent_note), as the stock-drawn page's tick */
 #define LVP_NONE_MS 2000 /* stock starts on a new track's cover within this long: no cover before that means nothing */
+#define LVP_DRAWN_MS 500 /* a new cover has turned in by then (patch/lvgl/lvnow.c TURN_MS) */
 #define LVP_STALE_MS 6000 /* a cover stock does not say is this track's is another's, for this long */
 #define LVP_GAP_MS 2000 /* a track change leaves the player without a length for a moment: the last times stay */
+#define LVP_STOP_MS 1200 /* a track change leaves mclGetPlayStatus() at NP_STOPPED for a moment: hold playing/cover */
 #define LVP_BACK_MS 2000 /* a track this soon after Previous is the one before */
 #define LVP_IDLE_MS 10000 /* Idle Display inactivity timeout */
 #define LVP_AB_MS 250 /* background A-B Repeat check period (active only while state == 2) */
@@ -78,7 +85,8 @@ enum {
     MODE_LYRICS,
     MORE_GOEP,
     MORE_RD_FAV,
-    MORE_RD_INFO
+    MORE_RD_INFO,
+    MORE_RADIO
 };
 #define LVP_DEL_FILE 0x14 /* stock confirminfo_dialog answer: delete file too (patch/playmore.c PM_DEL_FILE) */
 #define LVP_DEL_PATH 768
@@ -95,22 +103,26 @@ static struct {
         since; /* the track shown; the one just started, which the player does not report yet; what played before; when */
     unsigned
         sheet_track; /* track key when the "..." sheet opened, so Delete never targets a track that changed under it */
-    unsigned sig; /* the cover file shown (np_cover_sig), 1 for none */
+    unsigned sig, fkey; /* the cover file shown (np_cover_sig), 1 for none; np_file_key of the cover file shown */
     char ne_path[128]; /* cached NetEase cover path while its version/token is unchanged */
     unsigned ne_gen, ne_ver;
     int ne_ready;
-    unsigned *fit, *last_fit; /* whole non-square artwork for idle, including the outgoing track during a turn */
-    int need_fit; /* non-square file, not yet requested by Idle Display */
+    unsigned *fit,
+        *last_fit; /* whole non-square or 320 px artwork for idle, including the outgoing track during a turn */
+    int need_fit; /* uncropped or > m.art file, not yet requested by Idle Display */
+    unsigned cgen; /* sba_cover_gen when a server track's cover file was last looked for */
     int tile; /* COVER_REAL, or COVER_PLACE_* of the theme lvp.art's p_default was decoded in */
     int small_tile; /* COVER_REAL, or COVER_PLACE_* of the theme lvp.small's p_default was decoded in */
     unsigned tone; /* lvp_colour's, and the theme it was for */
     int light;
     int saw; /* stock was seen at work on this track's cover */
     int snap_cover; /* next decoded cover snaps in place (track changed out of sight while locked/dark) */
+    int cover_src; /* COVER_SRC (-2 remote) when cover_of settled, -1 to force a re-check */
+    unsigned cover_of, cover_at; /* the track m.cover is known to be of, and since when */
     int tags; /* 1 once PLAYSONG_ID3INFO matched the current track */
     int tipw; /* 1 while the first-use close hint (NPTIP_FILE) is still to be shown */
     int rest; /* the page stood still a tick ago */
-    unsigned opened, next, note, soon, gap;
+    unsigned opened, next, note, soon, gap, stop_at;
     int shrink; /* the setting Cover Shrink */
     void *strip; /* the page's rows on the status bar (m.over) */
     int shown; /* they are over it */
@@ -134,6 +146,7 @@ static struct {
 } lvp_ab __attribute__((section(".scratch")));
 
 int lvp_on(void) { return lvp.on; }
+int lvp_ab_active(void) { return lvp_ab.state == 2 && lvp_ab.b > lvp_ab.a; }
 
 static unsigned lvp_key(void *rec) {
     unsigned h[2];
@@ -197,10 +210,8 @@ static int lvp_kind(void *rec) {
     if (bk_is_path(p)) return LVN_BOOK;
     return LVN_MUSIC;
 }
-static int lvp_server(void *rec) {
-    return rec && (ne_rec_ours(rec) || ne_cache_path_ours(cc_str(rec, REC_PATH)) ||
-                   sba_rec_track(*(int *)((char *)rec + REC_ID))[0] != 0);
-}
+static int lvp_server(void *rec) { return rec && (ls_rec_server(rec) || ne_cache_path_ours(cc_str(rec, REC_PATH))); }
+static int lvp_stream(void) { return sbs_playing_stream() || tda_playing_stream(); }
 static int lvp_speed(void) {
     int mode = *(volatile int *)PLAYSPEED_MODE;
     return mode < 0 || mode >= PC_SPEEDS ? 0 : mode;
@@ -209,6 +220,7 @@ static int lvp_speed(void) {
 int lvp_fav(void *rec) {
     ls_row_t x;
     const char *p;
+    const lib_src_t *src;
     if (!rec) return -1;
     p = cc_str(rec, REC_PATH);
     if (bk_is_path(p) || (!pc_is_path(p) && qp_stream())) return -1;
@@ -218,9 +230,10 @@ int lvp_fav(void *rec) {
         return ne_likes_ready() ? liked : -1;
     }
     if (ne_cache_path_ours(p)) return -1;
-    if (!lvp_server(rec)) return fs_has_rec(rec) != 0;
+    src = ls_rec_source(rec);
+    if (!src) return fs_has_rec(rec) != 0;
     memset(&x, 0, sizeof x);
-    lib_nd.row(&lib_nd, rec, &x);
+    src->row(src, rec, &x);
     return x.fav != 0;
 }
 
@@ -318,14 +331,15 @@ static void lvp_track(void *rec) {
     lvp_meta_sync(rec);
     if (ne_rec_ours(rec)) ne_likes_sync();
     lvp.m.fav = lvp_fav(rec);
-    lvp.fav_gen = ne_rec_ours(rec) ? ne_likes_gen() : sba_gen();
+    lvp.fav_gen = ne_rec_ours(rec) ? ne_likes_gen() : sba_gen() + tda_gen();
     lvp.m.home = lvt_on() ? (!lvp_server(rec) && lvt_home(rec))
                           : lvp.m.home && !lvp.since; /* (a list lends the cover it opened from) */
     if (!lvp_server(rec) && *cc_str(rec, REC_ALBUM) && m1_tone_get(cc_album_key(rec), &tone))
         lvp_colour(tone);
     else if (lvp_server(rec))
         lvp_colour(NP_NEUTRAL); /* (a server track never takes the library's album tone of its name) */
-    lvp.since = time_now_ms() | 1, lvp.saw = 0, lvp.snap_cover = 0;
+    lvp.since = time_now_ms() | 1, lvp.saw = 0, lvp.snap_cover = 0, lvp.cover_src = -1;
+    if (lvp.m.playing) lvp.stop_at = lvp.since;
     lvp.ne_ready = 0, lvp.ne_path[0] = 0, lvp.ne_gen = 0, lvp.ne_ver = 0;
     lvp.m.back = lvp.back && time_now_ms() - lvp.back < LVP_BACK_MS, lvp.back = 0;
     lvp_notes_load(rec);
@@ -347,22 +361,53 @@ static void lvp_fit(cc_picture_t pic) {
     lvp.m.fit_w = pic.w, lvp.m.fit_h = pic.h;
 }
 
-/* The cover of the playing track, once stock has written it (not the last track's). */
+static void lvp_cover_known(int done, int src) {
+    if (!done) return;
+    if (lvp.cover_of != lvp.track) lvp.cover_of = lvp.track, lvp.cover_at = time_now_ms();
+    lvp.cover_src = src;
+}
+
+int lvp_shows(void *rec) {
+    return !lvp.on || lvp.radio || !rec ||
+           (!lvp.expect && lvp_key(rec) == lvp.track && lvp.cover_of == lvp.track &&
+            time_now_ms() - lvp.cover_at >= LVP_DRAWN_MS);
+}
+
+static int lvp_cover_live(void) {
+    return lvp.m.cover && lvp.tile == COVER_REAL && (lvp.m.cover == lvp.art[0] || lvp.m.cover == lvp.art[1]);
+}
+
+/* The cover of the playing track, once parseplaycover_thd (hook 59) has written it (not the last track's). */
 static int lvp_cover(void *rec) {
     cc_picture_t pic = {0};
     char url[NP_COVER_URL];
-    int busy = 0, k, side = lvp.m.art;
+    int busy = 0, k, side = lvp.m.art, same_file, inplace, ok = 0;
     int ne = ne_rec_ours(rec);
-    int remote = lvp_server(rec) || ne;
+    int remote = lvp_server(rec);
+    int cur_src = remote ? -2 : *(volatile int *)COVER_SRC;
+    unsigned ne_g = 0, ne_v = 0;
+    int ne_stale = 0, fresh;
+    if (ne) {
+        ne_g = ne_cover_gen();
+        ne_v = ne_rec_cover_ver(rec);
+        ne_stale = !lvp.ne_ready || lvp.ne_gen != ne_g || lvp.ne_ver != ne_v || !lvp.ne_path[0];
+    }
+    fresh = remote && (ne ? ne_stale : lvp.cgen != sba_cover_gen());
+    if (fresh && !ne) lvp.cgen = sba_cover_gen();
+    if (cur_src == COVER_SRC_BUSY) lvp.cover_src = -1;
+    int settled;
+    /* Settled with a confirmed real cover for this track and source: skip fopen/fseek/ftell on the 200 ms poll. */
+    settled = lvp.cover_of == lvp.track && lvp.m.cover && lvp.tile == COVER_REAL && lvp.sig &&
+              lvp.cover_src == cur_src && cur_src != COVER_SRC_BUSY;
+    if (settled && !fresh && !(lvp.need_fit && lvn_idle_mode() == LVN_IDLE_COVER)) return 1;
+    /* Until then a tile (or another file) only stands in for it. Asked before the file is looked for: it may land in between. */
+    int ready = np_cover_ready(rec);
+    int done = lvp.cover_of == lvp.track || ready || (!remote && (int)(time_now_ms() - lvp.since) >= LVP_STALE_MS);
     const char *server = (const char *)0;
     if (ne) {
-        unsigned gen = ne_cover_gen(), ver = ne_rec_cover_ver(rec);
-        if (lvp.ne_ready && lvp.ne_gen == gen && lvp.ne_ver == ver && lvp.ne_path[0]) {
-            server = lvp.ne_path;
-        } else {
+        if (ne_stale) {
             const char *p = ne_now_cover(rec);
-            lvp.ne_gen = ne_cover_gen();
-            lvp.ne_ver = ver;
+            lvp.ne_gen = ne_g, lvp.ne_ver = ne_v;
             if (p && p[0]) {
                 unsigned n = 0;
                 while (p[n] && n + 1 < sizeof lvp.ne_path) {
@@ -371,18 +416,24 @@ static int lvp_cover(void *rec) {
                 }
                 lvp.ne_path[n] = 0;
                 lvp.ne_ready = 1;
-                server = lvp.ne_path;
             } else {
                 lvp.ne_ready = 0;
                 lvp.ne_path[0] = 0;
             }
         }
-    } else {
-        lvp.ne_ready = 0;
-        server = remote ? sba_now_cover(rec) : (const char *)0;
+        if (lvp.ne_ready && lvp.ne_path[0]) server = lvp.ne_path;
+    } else if (remote) {
+        server = ls_now_cover(rec);
     }
-    const char *path = server ? server : remote ? (const char *)0 : np_cover_resolve(&busy, (const char *)0);
-    unsigned sig, fit, t, *to, now = time_now_ms();
+    if (remote && server) done = 1;
+    if (settled && remote && !server) return 1; /* (its file went: the picture stays) */
+    const char *path = server ? server : np_cover_resolve(&busy, (const char *)0);
+    const char *hi = !server && !remote && (lvp.m.kind != LVN_MUSIC || !qp_stream())
+                         ? cc_play_hi_file(cc_str(rec, REC_PATH))
+                         : (const char *)0;
+    const char *use = hi ? hi : path;
+    int confirmed = remote ? server != (const char *)0 : ready;
+    unsigned sig, fkey = 0, fit, t, *to, now = time_now_ms();
     if (busy) lvp.saw = 1;
     if (busy) return 0;
     if (!server && (path && !remote && (lvp.m.kind != LVN_MUSIC || !qp_stream())
@@ -390,43 +441,67 @@ static int lvp_cover(void *rec) {
                               (int)(now - lvp.since) < LVP_STALE_MS
                         : !lvp.saw && (int)(now - lvp.since) < LVP_NONE_MS))
         return 0; /* (the last track's still) */
-    sig = path ? np_cover_sig(path, server ? 0 : *(volatile int *)COVER_SRC) : 1;
+    sig = use ? np_cover_sig(use, server ? 0 : *(volatile int *)COVER_SRC) : 1;
+    if (!sig && hi && path) hi = (const char *)0, use = path, sig = np_cover_sig(use, *(volatile int *)COVER_SRC);
     if (!sig) {
         if (ne) lvp.ne_ready = 0;
         return 1;
     }
-    if (sig == lvp.sig && !cover_place_stale(lvp.tile)) {
-        if (path && lvp.need_fit && lvn_idle_mode() == LVN_IDLE_COVER) {
+    same_file = sig == lvp.sig;
+    if (!same_file && use && lvp.m.cover && lvp.tile == COVER_REAL && lvp.fkey) {
+        fkey = np_file_key(use);
+        same_file = fkey != 0 && fkey == lvp.fkey;
+    }
+    if (same_file && !cover_place_stale(lvp.tile)) {
+        lvp.sig = sig;
+        lvp_cover_known(done, confirmed ? cur_src : -1);
+        if (use && lvp.need_fit && lvn_idle_mode() == LVN_IDLE_COVER) {
             lvp.need_fit = 0;
-            snprintf(url, sizeof url, "file://%s", path);
-            if (cc_decode_cover(lvp.win, url, 0, (unsigned *)0, LVU_W, &pic) && pic.pixels) {
+            snprintf(url, sizeof url, "file://%s", use);
+            if (!(cc_decode_cover(lvp.win, url, 0, (unsigned *)0, LVU_W, &pic) && pic.pixels) && hi && path) {
+                snprintf(url, sizeof url, "file://%s", path);
+                cc_decode_cover(lvp.win, url, 0, (unsigned *)0, LVU_W, &pic);
+            }
+            if (pic.pixels) {
                 lvp_fit(pic);
                 lvn_changed(1);
             }
         }
         return 1;
     }
+    inplace = lvp_cover_live() && settled && remote; /* (a server track's larger file) */
     k = lvp.art[0] && lvp.m.cover == lvp.art[0]; /* (not the one on the screen) */
     if (!lvp.art[k]) lvp.art[k] = calloc(NP_ART_TALL * NP_ART_TALL, 4);
     to = lvp.art[k];
     if (!to) return 0;
     lvp.sig = sig, lvp.tile = COVER_REAL;
     t = lvh_us();
-    if (path) snprintf(url, sizeof url, "file://%s", path);
     fit = lvn_idle_mode() == LVN_IDLE_COVER ? LVU_W : 0;
-    if (path && cc_decode_cover(lvp.win, url, (unsigned)side, to, fit, &pic))
+    if (hi) ok = cc_decode_cover(lvp.win, "file://" CC_PLAY_HI_TMP, (unsigned)side, to, fit, &pic);
+    if (!ok && path) {
+        use = path;
+        snprintf(url, sizeof url, "file://%s", path);
+        ok = cc_decode_cover(lvp.win, url, (unsigned)side, to, fit, &pic);
+    }
+    if (ok) {
+        lvp.fkey = use ? (fkey && use == (hi ? hi : path) ? fkey : np_file_key(use)) : 0;
         lvp_colour(lvh_tone(!lvp_server(rec) && *cc_str(rec, REC_ALBUM) ? cc_album_key(rec) : 0, to, side * side));
-    else {
+    } else {
         cc_decode(lvp.win, GRID_PLACEHOLDER, 0, (unsigned)side, 1, to);
         lvp.tile = cover_place_kind();
+        lvp.fkey = 0;
         lvp_colour(NP_NEUTRAL);
     }
     t = lvh_us() - t;
     ++lvp.decodes, lvp.decode_sum += t;
     if (t > lvp.decode_max) lvp.decode_max = t;
     lvp.need_fit = pic.w && !fit;
-    if (!lvp.m.cover || !lvp_same(to, lvp.m.cover) || (fit && (pic.pixels || lvp.fit))) lvp.m.cover = to;
+    if (inplace)
+        memcpy((unsigned *)lvp.m.cover, to, (unsigned)(side * side) * 4);
+    else if (!lvp.m.cover || !lvp_same(to, lvp.m.cover) || (fit && (pic.pixels || lvp.fit)))
+        lvp.m.cover = to;
     lvp_fit(pic);
+    lvp_cover_known(done, confirmed ? cur_src : -1);
     lvn_changed(1);
     if (lvp.snap_cover) {
         lvp.snap_cover = 0;
@@ -470,6 +545,25 @@ static int lvp_relight_small(void) {
 
 /* The player. */
 static int lvp_small(int status) { return lvp.shrink && (status == NP_PAUSED || status == NP_STOPPED); }
+static int lvp_starting(void) { return !lvp.radio && tda_resolving(); }
+
+/* Visual playing icon and cover-shrink state: holds full size through TIDAL URL resolution and a brief
+ * LVP_STOP_MS window after a track switch, while lvp.m.stopped and A-B seek always use the real player status. */
+static void lvp_play_state(int st, int wait, int may_arm, unsigned now, int *playing, int *small) {
+    if (wait || lvp_starting() || st == MB_PLAYING) {
+        lvp.stop_at = 0;
+        *playing = 1, *small = 0;
+    } else if (st == NP_PAUSED) {
+        lvp.stop_at = 0;
+        *playing = 0, *small = lvp.shrink;
+    } else {
+        if (may_arm && !lvp.stop_at) lvp.stop_at = now | 1;
+        if (lvp.stop_at && (int)(now - lvp.stop_at) < LVP_STOP_MS)
+            *playing = 1, *small = 0;
+        else
+            lvp.stop_at = 0, *playing = 0, *small = lvp_small(st);
+    }
+}
 
 static int lvp_info(void *rec, int again) {
     return lvin_update(&lvp.m, np_pos_setting(), lvp.idx_codec, lvp.idx_val, rec, again);
@@ -497,10 +591,10 @@ static void lvp_look(void) {
         lvp_track(rec), what = info = 1;
     else if (!wait && !lvp.tags && lvp_meta_sync(rec))
         what = info = 1;
-    if (!wait && (lvp_server(rec) || ne_rec_ours(rec))) {
+    if (!wait && lvp_server(rec)) {
         int ne = ne_rec_ours(rec);
         if (ne) ne_likes_sync();
-        unsigned g = ne ? ne_likes_gen() : sba_gen();
+        unsigned g = ne ? ne_likes_gen() : sba_gen() + tda_gen();
         if (g != lvp.fav_gen) {
             int fv = lvp_fav(rec);
             lvp.fav_gen = g;
@@ -508,13 +602,13 @@ static void lvp_look(void) {
         }
     }
     if (!wait && lvp_ab_sync()) what = 1;
-    playing = wait || st == MB_PLAYING, small = !wait && lvp_small(st);
+    lvp_play_state(st, wait, lvp.m.playing, now, &playing, &small);
     if (lvp.m.kind != LVN_MUSIC) {
         int sp = lvp_speed();
         if (sp != lvp.m.speed) lvp.m.speed = sp, what = 1;
     }
     if (playing != lvp.m.playing || small != lvp.m.shrunk || mode != lvp.m.mode) what = 1;
-    lvp.m.playing = playing, lvp.m.shrunk = small, lvp.m.mode = mode, lvp.m.stopped = !wait && st == 1;
+    lvp.m.playing = playing, lvp.m.shrunk = small, lvp.m.mode = mode, lvp.m.stopped = !wait && st == NP_STOPPED;
     if (!wait && get_playtimeandlength(&pos, &len) == 1 && len > 0)
         lvp.gap = 0;
     else if (!lvp.gap)
@@ -522,7 +616,7 @@ static void lvp_look(void) {
     pos = lvly_sought(pos);
     if (!lvp.gap || (int)(now - lvp.gap) >= LVP_GAP_MS) {
         pos = pos < 0 ? 0 : pos > len ? len : pos;
-        if (!wait && lvp_ab.track == lvp.track && lvp.m.playing && lvp_ab_should_seek(pos, len, now)) {
+        if (!wait && lvp_ab.track == lvp.track && st == MB_PLAYING && lvp_ab_should_seek(pos, len, now)) {
             pos = lvp_ab.a;
             lvp_ab.seek_at = now | 1;
             lvly_seek(pos);
@@ -590,7 +684,7 @@ static int lvp_rd_logo_card(unsigned *to, int side, const char *path) {
     unsigned *lg = calloc((unsigned)(gs * gs), 4);
     char url[80];
     snprintf(url, sizeof url, "file://%s", path);
-    if (!lg || !cc_decode(lvp.win, url, 1, (unsigned)gs, 1, lg)) {
+    if (!lg || !cc_decode(lvp.win, url, 1, (unsigned)gs, 4, lg)) {
         free(lg);
         return 0;
     }
@@ -670,7 +764,7 @@ static void lvp_started(void *queue, int idx, int cls) {
     *(unsigned char *)FORCE_REFRESH = 1;
     if (!lvp.track) lvp_first(rec); /* (a shuffle) */
     if (lvp_key(rec) != lvp.track) lvp_track(rec);
-    lvp.expect = lvp.track, lvp.since = time_now_ms() | 1, lvp.saw = 0;
+    lvp.expect = lvp.track, lvp.since = time_now_ms() | 1, lvp.saw = 0, lvp.stop_at = 0;
     lvp.idle = 0, lvp.m.empty = 0, lvp.m.playing = 1, lvp.m.shrunk = 0, lvp.m.stopped = 0;
     lvp.m.pos = lvp.m.len = 0;
 }
@@ -875,7 +969,11 @@ int lvp_now(void *win, int item) {
     st = mclGetPlayStatus();
     if (!lvp_open(win, rec, item, (lvp_start_t)0, 0, 0)) return 0;
     if (!lvt_on()) lvp.m.home = item >= 0;
-    lvp.m.playing = st == MB_PLAYING, lvp.m.shrunk = lvp_small(st), lvp.m.stopped = st == 1;
+    {
+        int res = lvp_starting();
+        lvp.stop_at = 0;
+        lvp.m.playing = res || st == MB_PLAYING, lvp.m.shrunk = !res && lvp_small(st), lvp.m.stopped = st == NP_STOPPED;
+    }
     if (get_playtimeandlength(&lvp.m.pos, &lvp.m.len) != 1) lvp.m.pos = lvp.m.len = 0;
     lvn_settle();
     return 1;
@@ -968,9 +1066,9 @@ static void lvp_idle(unsigned now) {
         lvp.idle_at = now;
         vupage_open_idle();
     }
-    if (lvp.need_fit && lvn_idle_mode() == LVN_IDLE_COVER) {
+    if (lvn_idle_mode() == LVN_IDLE_COVER) {
         void *rec = cc_playing();
-        if (rec && !lvp.expect && lvp_key(rec) == lvp.track) lvp_cover(rec);
+        if (rec && !lvp.expect && lvp_key(rec) == lvp.track && lvp.need_fit) lvp_cover(rec);
     }
 }
 
@@ -1014,7 +1112,6 @@ int lvp_work(void) {
     }
     if (lvk_work()) return 1;
     if ((int)(now - lvp.next) < 0) return 0;
-    lvp.next = now + ((int)(lvp.soon - now) > 0 ? LVP_SOON_MS : LVP_LOOK_MS);
     if (lvp.radio)
         lvp_radio_look(0);
     else {
@@ -1022,6 +1119,10 @@ int lvp_work(void) {
         lvp_tip_poll(now);
         lvp_idle(now);
     }
+    lvp.next = now + ((int)(lvp.soon - now) > 0 || (!lvp.radio && !lvp.expect && lvp.cover_of != lvp.track &&
+                                                    (int)(now - lvp.since) < LVP_NONE_MS)
+                          ? LVP_SOON_MS
+                          : LVP_LOOK_MS);
     return 0;
 }
 
@@ -1039,6 +1140,7 @@ int lvp_front(void) {
     void *rec;
     if (!lvp.on) return 0;
     lvp.shown = 0; /* (the window in front took it off) */
+    lvp.cover_src = -1; /* re-verify once on return (e.g. after Cover & Lyrics) */
     lvp.shrink = np_shrink_setting();
     lvp_shape();
     lvp.next = lvp.idle_at = time_now_ms();
@@ -1052,13 +1154,15 @@ int lvp_front(void) {
     rec = cc_playing();
     if (rec) {
         int st = mclGetPlayStatus(), pos = 0, len = 0;
+        unsigned key = lvp_key(rec);
+        if (lvp.expect && (key == lvp.expect || key != lvp.was)) /* the player has moved since (lvp_look) */
+            lvp.expect = lvp.was = 0, lvp.since = time_now_ms() | 1;
         lvp.m.fav = lvp_fav(rec);
-        lvp.fav_gen = ne_rec_ours(rec) ? ne_likes_gen() : sba_gen();
+        lvp.fav_gen = ne_rec_ours(rec) ? ne_likes_gen() : sba_gen() + tda_gen();
         lvp.m.speed = lvp_speed();
         lvp.m.mode = ps_playmode();
-        lvp.m.playing = lvp.expect || st == MB_PLAYING;
-        lvp.m.shrunk = !lvp.expect && lvp_small(st);
-        lvp.m.stopped = !lvp.expect && st == 1;
+        lvp_play_state(st, lvp.expect != 0, 0, lvp.next, &lvp.m.playing, &lvp.m.shrunk);
+        lvp.m.stopped = !lvp.expect && st == NP_STOPPED;
         if (!lvp.expect && get_playtimeandlength(&pos, &len) == 1 && len > 0) {
             pos = lvly_sought(pos);
             lvp.m.pos = pos < 0 ? 0 : pos > len ? len : pos;
@@ -1072,11 +1176,14 @@ int lvp_front(void) {
                 lvp.lent[0] = 0;
                 lvp_first(rec);
                 lvp.m.cover = (const unsigned *)0;
-                lvp.sig = 0;
+                lvp.sig = 0, lvp.fkey = 0;
                 lvp.snap_cover = 1;
             }
         } else if (!lvp.expect && !lvp.tags)
             lvp_meta_sync(rec);
+        /* Put away between the new title and its cover: the last track's is still there, or a tile. */
+        if (!lvp.expect && lvp.m.cover && (lvp.cover_of != lvp.track || lvp.tile != COVER_REAL) && np_cover_ready(rec))
+            lvp.saw = 1, lvp_cover(rec);
         /* A parked page can come back again after its temporary frame, without an intervening lvp_work. */
         if (!lvp.expect && ((!lvp.m.cover && (!lvp.snap_cover || np_cover_parsed(cc_str(rec, REC_PATH)))) ||
                             (cover_place_stale(lvp.tile) && !lvp.snap_cover)))
@@ -1126,14 +1233,16 @@ void lvp_fav_add(void *rec) {
 }
 
 static void lvp_star(void *rec) {
+    const lib_src_t *src;
     if (ne_rec_ours(rec) || ne_cache_path_ours(cc_str(rec, REC_PATH))) { /* NetEase likes are read-only */
         lvh_toast(TR("NetEase likes are read-only"), 1200);
         return;
     }
-    if (lvp_server(rec)) {
+    src = ls_rec_source(rec);
+    if (src) {
         int was = lvp_fav(rec);
         if (was < 0) return;
-        ls_favorite(&lib_nd, rec, was);
+        ls_favorite(src, rec, was);
     } else { /* stock's manage_myfav */
         if (checkFavExist(rec))
             deleteMusicFromFav(rec);
@@ -1142,7 +1251,7 @@ static void lvp_star(void *rec) {
         fs_dirty();
     }
     lvp.m.fav = lvp_fav(rec);
-    lvp.fav_gen = sba_gen();
+    lvp.fav_gen = sba_gen() + tda_gen();
     lvn_changed(1);
 }
 
@@ -1200,8 +1309,7 @@ static void lvp_delete_song(void *rec) {
     void *cur;
     unsigned i;
     int id, cue, ans;
-    if (!rec || sbs_playing_stream() || lvp_kind(rec) != LVN_MUSIC ||
-        (lvp.sheet_track && lvp_key(rec) != lvp.sheet_track)) {
+    if (!rec || lvp_stream() || lvp_kind(rec) != LVN_MUSIC || (lvp.sheet_track && lvp_key(rec) != lvp.sheet_track)) {
         pod_toast(TR("msg_delsongfailed"));
         return;
     }
@@ -1222,7 +1330,7 @@ static void lvp_delete_song(void *rec) {
     if (ans != CONFIRM_YES && ans != LVP_DEL_FILE) return;
     cur = cc_playing();
     if (!cur || lvp_kind(cur) != LVN_MUSIC || *(int *)((char *)cur + REC_ID) != id ||
-        *(int *)((char *)cur + REC_CUE_START) != cue || strcmp(cc_str(cur, REC_PATH), path) || sbs_playing_stream()) {
+        *(int *)((char *)cur + REC_CUE_START) != cue || strcmp(cc_str(cur, REC_PATH), path) || lvp_stream()) {
         pod_toast(TR("msg_delsongfailed"));
         return;
     }
@@ -1268,15 +1376,17 @@ static void lvp_build_sheet(void *rec, int brief, lvl_choice *p0, int *n0, lvl_c
     }
     /* Music: 2 swipeable pages on Now Playing, or a trimmed single page from Queue header */
     {
-        int st = qp_stream(), sb_st = sbs_playing_stream(), srv = rec && lvp_server(rec), ne = rec && ne_rec_ours(rec);
+        int st = qp_stream(), sb_st = lvp_stream(), srv = rec && lvp_server(rec), ne = rec && ne_rec_ours(rec);
         int can_art = get_wifisignal() > 0 && !srv && !st && !ne;
         int no_file = st || sb_st || ne;
         /* Page 1: everyday actions */
         if (!st) {
-            lvp_add_row(p0, n0, TR("player_albuminfo"), (const char *)0, "player_albuminfo", MORE_ALBUM, 0, 0, 0);
-            lvp_add_row(p0, n0, TR("player_songerinfo"), (const char *)0, "player_songerinfo", MORE_ARTIST, 0, 0, 0);
-            lvp_add_row(p0, n0, TR("Add to Playlist"), (const char *)0, "rm_ic_add", MORE_ADD, 1, sb_st || ne ? 2 : 0,
-                        0);
+            lvp_add_row(p0, n0, TR("Go to Album"), (const char *)0, "player_albuminfo", MORE_ALBUM, 0, 0, 0);
+            lvp_add_row(p0, n0, TR("Go to Artist"), (const char *)0, "player_songerinfo", MORE_ARTIST, 0, 0, 0);
+            lvp_add_row(p0, n0, TR("Add to Playlist"), (const char *)0, "rm_ic_add", MORE_ADD, 0,
+                        ne || (!srv && sb_st) ? 2 : 0, 0);
+            if (rec && ls_rec_source(rec) == &lib_td)
+                lvp_add_row(p0, n0, TR("Go to Track Radio"), (const char *)0, "pod_ic_sh_radio", MORE_RADIO, 0, 0, 0);
         }
         if (brief) return;
         lvp_add_row(p0, n0, TR("Display Mode"), (const char *)0, "pod_ic_mode", MORE_MODE, !st, 0, LVM_ROW_CHEV);
@@ -1286,11 +1396,8 @@ static void lvp_build_sheet(void *rec, int brief, lvl_choice *p0, int *n0, lvl_c
                     LVM_ROW_VAL | LVM_ROW_STAY);
         lvp_add_row(p1, n1, TR("player_abrepeat"), lvp.ab_val, "p_abrepeat", MORE_AB, 0, 0, LVM_ROW_VAL | LVM_ROW_STAY);
         lvp_add_row(p1, n1, TR("Cover & Lyrics"), (const char *)0, "pod_ic_art", MORE_ART, 1, can_art ? 0 : 2, 0);
-        lvp_add_row(p1, n1, TR("Get Info"), (const char *)0, "rm_ic_info", MORE_INFO, 0, no_file ? 2 : 0, 0);
-        lvp_add_row(p1, n1, TR("Delete"), (const char *)0, "pod_ic_trash_red", MORE_DELETE, 1,
-                    ne        ? 2
-                    : no_file ? 2
-                              : 1,
+        lvp_add_row(p1, n1, TR("Get Info"), (const char *)0, "rm_ic_info", MORE_INFO, 0, no_file && !srv ? 2 : 0, 0);
+        lvp_add_row(p1, n1, TR("Delete"), (const char *)0, "pod_ic_trash_red", MORE_DELETE, 1, ne || no_file ? 2 : 1,
                     0);
     }
 }
@@ -1344,7 +1451,7 @@ static void lvp_more_act(int act) {
         return;
     }
     if (act == MORE_RD_INFO) {
-        sinfo_open();
+        lvradioinfo_open();
         return;
     }
     rec = cc_playing();
@@ -1356,8 +1463,16 @@ static void lvp_more_act(int act) {
     else if (act == MORE_ALBUM || act == MORE_ARTIST) {
         if (!pm_goto(act == MORE_ARTIST)) pod_toast(TR("Not found"));
     } else if (act == MORE_ADD) {
-        if (sbs_playing_stream() || ne_rec_ours(rec)) return;
+        if (ne_rec_ours(rec) || ne_cache_path_ours(cc_str(rec, REC_PATH))) return;
+        if (lvp_server(rec)) {
+            ls_pl_pick_rec(rec);
+            return;
+        }
+        if (lvp_stream()) return;
         if (player_addplayList() < 0 || picker_open_rec(CLASS_ALL_SONGS, rec) < 0) pod_toast(TR("msg_addfailed"));
+    } else if (act == MORE_RADIO) {
+        td_track_t t;
+        if (tds_track(rec, &t) && t.id[0]) tds_open_radio(0, t.id, t.title);
     } else if (act == MORE_INFO)
         songinfo_open(rec);
     else if (act == MORE_LYRICS)
@@ -1474,10 +1589,13 @@ int lvp_act(int what, int arg) {
                     fwd ? (pos + 30 > len - 5 ? (len - 5 > pos ? len - 5 : pos) : pos + 30) : (pos > 15 ? pos - 15 : 0);
                 lvp.m.pos = to, lvly_seek(to), lvn_changed(0);
             }
-        } else if (what == LVN_NEXT)
+        } else if (what == LVN_NEXT) {
+            if (lvp.m.playing) lvp.stop_at = ev[2] | 1;
             lvp.expect = lvp.was = 0, lvp.back = 0, next_quick_click(ev, 0);
-        else
+        } else {
+            if (lvp.m.playing) lvp.stop_at = ev[2] | 1;
             lvp.expect = lvp.was = 0, lvp.back = ev[2] | 1, prev_quick_click(ev, 0);
+        }
     } else if (what == LVN_MODE) {
         if (lvp.m.kind != LVN_MUSIC) {
             if (np_speed_step()) lvp.m.speed = lvp_speed(), lvn_changed(1);
@@ -1527,7 +1645,10 @@ static int lvp_solo_begin(void *win) {
             lvp.m.playing = 1, lvp.m.shrunk = 0, lvp.m.stopped = 0;
             lvp.m.pos = lvp.m.len = 0;
         } else {
-            lvp.m.playing = st == MB_PLAYING, lvp.m.shrunk = lvp_small(st), lvp.m.stopped = st == 1;
+            int res = lvp_starting();
+            lvp.stop_at = 0;
+            lvp.m.playing = res || st == MB_PLAYING, lvp.m.shrunk = !res && lvp_small(st),
+            lvp.m.stopped = st == NP_STOPPED;
             if (get_playtimeandlength(&lvp.m.pos, &lvp.m.len) != 1) lvp.m.pos = lvp.m.len = 0;
         }
     }

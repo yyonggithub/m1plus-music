@@ -11,6 +11,7 @@
 #include "i18n.h"
 #include "home.h"
 #include "podcasts.h"
+#include "pcfeed.h"
 #include "fnv.h"
 #include "utf8.h"
 #include "scrobble.h"
@@ -161,13 +162,18 @@ void pc_when(unsigned pub, unsigned now, char *out, unsigned size) {
     static const char *const mon[12] = {"Jan %d", "Feb %d", "Mar %d", "Apr %d", "May %d", "Jun %d",
                                         "Jul %d", "Aug %d", "Sep %d", "Oct %d", "Nov %d", "Dec %d"};
     long t = (long)pub, n = (long)now;
-    int tm[9], i, year_now;
+    int tm[9], i, year_now, mon_i, day, year;
     const int *p;
     unsigned d;
     out[0] = 0;
-    p = localtime(&n);
-    year_now = p ? p[5] + 1900 : 0;
-    if (year_now >= 2024 && pub <= now + 60) {
+    if (now <= 0x7fffffffu) {
+        p = localtime(&n);
+        year_now = p ? p[5] + 1900 : 0;
+    } else {
+        int m_now, d_now;
+        pf_civil(now / 86400u, &year_now, &m_now, &d_now);
+    }
+    if (year_now >= 2024 && (pub <= now || pub - now <= 60u)) {
         d = pub >= now ? 0 : now - pub;
         if (d < 60)
             pm_cpy(out, size, TR("Just now"));
@@ -179,14 +185,23 @@ void pc_when(unsigned pub, unsigned now, char *out, unsigned size) {
             pc_fmt(out, size, TR("%dd ago"), d / 86400);
         if (out[0]) return;
     }
-    p = localtime(&t);
-    if (!p) return;
-    for (i = 0; i < 9; ++i) tm[i] = p[i]; /* (localtime's one buffer) */
-    pc_fmt(out, size, TR(mon[tm[4] < 0 || tm[4] > 11 ? 0 : tm[4]]), (unsigned)tm[3]);
-    if (tm[5] + 1900 != year_now) {
+    if (pub <= 0x7fffffffu) {
+        p = localtime(&t);
+        if (!p) return;
+        for (i = 0; i < 9; ++i) tm[i] = p[i]; /* (localtime's one buffer) */
+        mon_i = tm[4] < 0 || tm[4] > 11 ? 0 : tm[4];
+        day = tm[3];
+        year = tm[5] + 1900;
+    } else {
+        /* 32-bit localtime() treats time_t as signed and wraps negative past 2038-01-19: use unsigned UTC civil date. */
+        pf_civil(pub / 86400u, &year, &mon_i, &day);
+        mon_i = mon_i >= 1 && mon_i <= 12 ? mon_i - 1 : 0;
+    }
+    pc_fmt(out, size, TR(mon[mon_i]), (unsigned)day);
+    if (year != year_now) {
         char yr[24];
         unsigned o = strlen(out);
-        pc_fmt(yr, sizeof yr, TR(", %d"), (unsigned)(tm[5] + 1900));
+        pc_fmt(yr, sizeof yr, TR(", %d"), (unsigned)year);
         if (o + strlen(yr) + 1 <= size) memcpy(out + o, yr, strlen(yr) + 1);
     }
 }
@@ -1135,25 +1150,20 @@ static unsigned pm_be32(const unsigned char *b) {
     return (unsigned)b[0] << 24 | (unsigned)b[1] << 16 | (unsigned)b[2] << 8 | b[3];
 }
 
-int pc_pic_info(const char *path, unsigned *pw, unsigned *ph, unsigned *psof) {
+int pc_pic_info_at(void *f, unsigned base, unsigned size, unsigned *pw, unsigned *ph, unsigned *psof) {
     unsigned char b[32];
     unsigned w = 0, h = 0, sofm = 0;
     int kind = 0, steps = 0;
-    void *f = fopen(path, "rb");
     *pw = *ph = *psof = 0;
-    if (!f) return 0;
-    if (fread(b, 1, 24, f) != 24) {
-        fclose(f);
-        return 0;
-    }
+    if (!f || size < 24 || fseek(f, (long)base, 0) || fread(b, 1, 24, f) != 24) return 0;
     if (b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G') { /* PNG: IHDR's width and height at 16 and 20 */
         w = pm_be32(b + 16), h = pm_be32(b + 20), kind = 2;
     } else if (b[0] == 0xff && b[1] == 0xd8) { /* JPEG: the segments up to a start-of-frame */
-        long at = 2;
+        unsigned at = 2;
         kind = 1;
-        while (steps++ < 64) {
+        while (steps++ < 64 && at + 4 <= size) {
             unsigned len, marker;
-            if (fseek(f, at, 0) || fread(b, 1, 4, f) != 4) break;
+            if (fseek(f, (long)(base + at), 0) || fread(b, 1, 4, f) != 4) break;
             if (b[0] != 0xff) break;
             marker = b[1];
             if (marker == 0xff) { /* fill byte */
@@ -1165,18 +1175,31 @@ int pc_pic_info(const char *path, unsigned *pw, unsigned *ph, unsigned *psof) {
                 continue;
             }
             len = pm_be16(b + 2);
-            if (marker == 0xd9 || marker == 0xda || len < 2) break;
+            if (marker == 0xd9 || marker == 0xda || len < 2 || len > size - at - 2) break;
             if (marker >= 0xc0 && marker <= 0xcf && marker != 0xc4 && marker != 0xc8 && marker != 0xcc) {
                 unsigned char sof[5];
-                if (fseek(f, at + 5, 0) || fread(sof, 1, 4, f) != 4) break;
+                if (at + 9 > size || fseek(f, (long)(base + at + 5), 0) || fread(sof, 1, 4, f) != 4) break;
                 h = pm_be16(sof), w = pm_be16(sof + 2), sofm = marker;
                 break;
             }
             at += 2 + len;
         }
     }
-    fclose(f);
     *pw = w, *ph = h, *psof = sofm;
+    return kind;
+}
+
+int pc_pic_info_fp(void *f, unsigned *pw, unsigned *ph, unsigned *psof) {
+    return pc_pic_info_at(f, 0, 0x7fffffff, pw, ph, psof);
+}
+
+int pc_pic_info(const char *path, unsigned *pw, unsigned *ph, unsigned *psof) {
+    void *f = fopen(path, "rb");
+    int kind;
+    *pw = *ph = *psof = 0;
+    if (!f) return 0;
+    kind = pc_pic_info_fp(f, pw, ph, psof);
+    fclose(f);
     return kind;
 }
 
@@ -1208,8 +1231,6 @@ static struct {
     unsigned
         again_ms; /* until then the player's second may still be the one of before a restart of the same episode (pc_restart) */
     unsigned save_ms;
-    unsigned
-        apply_ms; /* when the page last set the speed for an episode about to start (the music of before is seen playing until it does) */
     int book; /* the episode in cur is an audiobook part */
     int speed_on, orig; /* we changed playspeed_mode; the mode it was */
 } pcs __attribute__((section(".scratch")));
@@ -1475,7 +1496,6 @@ void pc_speed_apply(unsigned show) {
         mclSetPlaySpeed(mode);
     }
     pcs.speed_on = mode != pcs.orig;
-    pcs.apply_ms = time_now_ms();
 }
 
 static void pm_speed_back(void) {
@@ -1483,6 +1503,32 @@ static void pm_speed_back(void) {
     pcs.speed_on = 0;
     *(volatile int *)PLAYSPEED_MODE = pcs.orig;
     mclSetPlaySpeed(pcs.orig);
+}
+
+/* Hook 16 (rd_start_player, right before hciplayer opens the track): match the player's speed to the track about to
+ * start. Spoken audio gets its show's or book's speed; music puts the saved mode back before the open so the new song
+ * never inherits a podcast's or book's speed. Music with no override active does only a prefix check and a flag read
+ * (no I/O, no kill-switch check). */
+void pc_speed_sync(void) {
+    void *t;
+    const char *path;
+    if (!*(void **)PLAY_QUEUE && !pcs.speed_on) return;
+    t = cc_playing();
+    path = t ? cc_str(t, REC_PATH) : "";
+    if (pc_spoken_path(path)) {
+        if (!home_off()) pc_speed_apply(bk_is_path(path) ? bk_book_of(path) : pc_show_of(path));
+    } else if (pcs.speed_on && !home_off()) {
+        pm_speed_back();
+    }
+}
+
+int pc_speed_override(void) { return pcs.speed_on; }
+
+int pc_speed_differs(const char *path) {
+    int cur = *(volatile int *)PLAYSPEED_MODE;
+    int want = pc_spoken_path(path) ? pc_speed_get(bk_is_path(path) ? bk_book_of(path) : pc_show_of(path))
+                                    : (pcs.speed_on ? pcs.orig : cur);
+    return want != cur;
 }
 
 /* Hook 42: save_memoryplay_info's mclGetPlayType (0x4e37b4). Spoken audio plays as the Songs class (0xf001, so the Queue page's Clear works), but boot's memeory_startplayer reloads
@@ -1594,8 +1640,8 @@ void pc_note(void *t) {
             if (pc_state(h, &p, &l) == PC_PROGRESS && p >= PC_EDGE_S) pcs.pend = 1, pcs.pend_pos = p, pcs.pend_ms = now;
         }
     }
-    if (!h) { /* music again: the speed we changed goes back, unless the page has just set one for an episode that has not started yet */
-        if (pcs.speed_on && now - pcs.apply_ms > PC_SEEK_WAIT_MS) pm_speed_back();
+    if (!h) {
+        if (pcs.speed_on) pm_speed_back();
         return;
     }
     if (get_playtimeandlength(&pos, &len) != 1 || len <= 0 || pos < 0) return;

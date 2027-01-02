@@ -2,7 +2,7 @@
 """The palette's model (docs/modules/accent.md): the one colour mapping (background, then accent), Light Mode's flip of a neutral colour and the classification of a theme image, as
 patch/palette.c does them at run time.
 
-patch/palette.c is the C twin of this file and test/pod/palette.py runs the compiled C against it; the previews (tools/preview/preview_settings.py) draw with this one. The constants are read from
+patch/palette.c is the C twin of this file and test/pod/palette.py runs the compiled C against it; the previews draw with this one. The constants are read from
 patch/offsets.inc (LIGHT_*), the name lists are below and pod.py writes them into stock.h for the payload, so there is one source for each.
 
   map_colour(c, bg, ac) the one entry point: a colour as the painter gets it for a background ('black', 'tinted' or 'light') and an accent (ACCENTS; the role colours, below)
@@ -106,12 +106,12 @@ ACCENT_PRESS = tuple(f'pod_cd_{p}_down' for p in ('single', 'top', 'mid', 'bot')
 ACCENT_DISC = ('drop_wifiopen', 'drop_btopen', 'drop_keylockopen', 'drop_eqopen', 'drop_usbaudio', 'drop_usbdac', 'drop_usbstorage', 'drop_playsetdown', 'drop_syssetdown', 'drop_highgain', 'drop_lo', 'drop_sleepopen', 'drop_airplayopen', 'drop_dlnaopen', 'drop_darkon',
                'drop_cc_pm_one', 'drop_cc_pm_shuffle', 'drop_cc_pm_all', 'drop_cc_eq_on', 'drop_cc_sleep_on', 'drop_cc_speed_on', 'drop_cc_station_on')
 # GLYPH, by name prefix: every row glyph is white art, tinted at decode: every colour becomes the accent, alpha kept. The M1+ Music rows' (the main menu, Shuffle, Extras and Main Menu pages), the Folders list's own
-# (fo_ic_sd, pod_ic_usbmode, fo_ic_file), the track rows' "..." sheet's (rm_ic_*: Play Next, Play After, Add to Playlist, Favorite, Undo Favorite, Get Info; patch/rowmenu.c: a prefix, cheaper through the hook than six exact names) and the Settings cards' (pod_ci_*, tools/mod_icons.py CARD_GLYPHS; the accent swatches pod_sw* are not). The two tiles (a rounded square with its own colour behind the glyph,
+# (fo_ic_sd, pod_ic_usbmode, fo_ic_file), the Files page's (fi_ic_*), the track rows' "..." sheet's (rm_ic_*: Play Next, Play After, Add to Playlist, Favorite, Undo Favorite, Get Info; patch/rowmenu.c: a prefix, cheaper through the hook than six exact names) and the Settings cards' (pod_ci_*, tools/mod_icons.py CARD_GLYPHS; the accent swatches pod_sw* are not). The two tiles (a rounded square with its own colour behind the glyph,
 # patch/podcasts.c) are not glyphs. GLYPH_STOCK, by exact name (plain white art, alpha kept): the More sheet's stock row glyphs (Look up album, Look up artist, Add to playlist, Speed, A-B repeat; patch/playmore.c),
 # the Podcasts sheets' (pc_ic_*: all but pc_ic_unsub, already red; pc_ic_trash is the Remove Download row's), the Playlists "..." menu's (pl_ic_new, pl_ic_import, pl_ic_export, pl_ic_delete),
 # the multi-select Add dialog's (batchadd_fav, batchadd_playlist) and the selection checks: the Songs sort card's tick (sg_tick) and the stock Select All navbar button's checked state (mulselected). So every
 # row of those sheets is the accent, the destructive rows' glyphs too (their labels do not change: Delete Song's stays red). Not p_onlinesearch (never shown) and not selected (also the Delete dialog's "also delete the file" checkbox).
-ACCENT_GLYPH = ('pod_ic_', 'fo_ic_', 'pod_ci_', 'rm_ic_', 'pod_sb_download')
+ACCENT_GLYPH = ('pod_ic_', 'fo_ic_', 'pod_ci_', 'rm_ic_', 'pod_sb_download', 'fi_ic_')
 ACCENT_GLYPH_STOCK = ('player_albuminfo', 'player_songerinfo', 'p_add', 'p_multiple', 'p_abrepeat', 'p_delete',
                       'pc_ic_import', 'pc_ic_speed', 'pc_ic_refresh', 'pc_ic_select', 'pc_ic_check', 'pc_ic_down', 'pc_ic_undo', 'pc_ic_trash',
                       'pl_ic_new', 'pl_ic_import', 'pl_ic_export', 'pl_ic_delete', 'batchadd_fav', 'batchadd_playlist', 'sg_tick', 'mulselected',
@@ -304,21 +304,6 @@ def tint_surface(name):
     return plain(name) and name.startswith(TINT_SURFACE)
 
 
-PA_TRACK_A, DL_TRACK_R, DL_ARC_R = C['PA_TRACK_A'], C['PA_DL_TRACK_R'], C['PA_DL_ARC_R']   # pc_atlas' rings: the Podcasts ring's track alpha, the download ring's track and arc greys
-
-
-def ring_pixel(p, ac):
-    """patch/podcasts.c pg_ring_tint: a pixel (r, g, b, a) of a Podcasts progress ring cell under an accent: above the track's alpha the share that is arc goes from white to the accent."""
-    if ac == 'neutral' or p[3] <= PA_TRACK_A: return tuple(p)
-    f = (p[3] - PA_TRACK_A) * 255 // (255 - PA_TRACK_A)
-    return tuple((255 * (255 - f) + c * f + 127) // 255 for c in ACCENT_RGB[ac]) + (p[3],)
-
-
-def dl_ring_pixel(p, ac):
-    """patch/libsrc.c ls_ring_tint: a pixel of a source row's download ring step: its grey above the track's says how much is arc, which goes from the track grey to the accent."""
-    if ac == 'neutral' or not p[3] or p[0] <= DL_TRACK_R: return tuple(p)
-    f = min(255, (p[0] - DL_TRACK_R) * 255 // (DL_ARC_R - DL_TRACK_R))
-    return tuple((DL_TRACK_R * (255 - f) + c * f + 127) // 255 for c in ACCENT_RGB[ac]) + (p[3],)
 
 
 def render_image(name, im, bg='black', ac='neutral'):

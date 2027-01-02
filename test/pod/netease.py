@@ -12,7 +12,7 @@ def registry_tests(ctx):
     """Pages, menu item, quality and persistence."""
     expect = ctx.expect
     P = pod_pages
-    expect(getattr(P, 'ACT_NEMUSIC', None) == 235
+    expect(getattr(P, 'ACT_NEMUSIC', None) == 236
            and not any(hasattr(P, x) for x in ('ACT_NEQUAL', 'ACT_NEQUALSET', 'ACT_NECACHE', 'ACT_NECACHESET')),
            'NetEase keeps its menu action; the removed AWTK settings card actions are gone')
     expect(P.ITEMS[-1].label == 'NetEase Cloud Music' and P.ITEMS[-1].action == P.ACT_NEMUSIC and len(P.ITEMS) == 26,
@@ -40,7 +40,7 @@ def registry_tests(ctx):
         expect(tok not in src, f'the removed NetEase/AWTK symbol {tok} is gone from patch sources')
     expect(all(sym not in PSYMS for sym in ('keyboard_set_categories', 'nerowmenu_zone_x', 'm1_sync_chevron', 'vs_bind')),
            'the removed NetEase/AWTK helper symbols are not in the payload')
-    expect('netease-quality' in P.SETTING_FILES and 'netease-cache' in P.SETTING_FILES and P.INFO_SFOLD == P.INFO_SF + 85 and P.INFO_DUR == P.INFO_SFOLD + 1,
+    expect('netease-quality' in P.SETTING_FILES and 'netease-cache' in P.SETTING_FILES and P.INFO_SFOLD == P.INFO_SF + 87 and P.INFO_DUR == P.INFO_SFOLD + 1,
            'the quality and cache setting files are listed and the Settings Files rows still fit')
 
     m = Machine()
@@ -545,11 +545,11 @@ def format_tests(ctx):
     req = m.alloc(128)
     def run(flags=0, post=None, plen=0):
         m.u.mem_write(req, bytes(128))
-        m.setword(req + 0, m.cstr('https://interface.music.163.com/api/login/qrcode/unikey'))
-        m.setword(req + 4, 0)    # write callback (empty body: never called)
-        m.setword(req + 80, flags)
+        m.setword(req + 4, m.cstr('https://interface.music.163.com/api/login/qrcode/unikey'))
+        m.setword(req + 8, 0)    # write callback (empty body: never called)
+        m.setword(req + 96, flags)
         if post is not None:
-            m.setword(req + 84, m.cstr(post)); m.setword(req + 88, len(post.encode()) if plen == 'len' else plen)
+            m.setword(req + 48, m.cstr(post)); m.setword(req + 52, len(post.encode()) if plen == 'len' else plen)
         opts.clear()
         rc = m.call(PSYMS['net_perform'], a0=req, count=20_000_000)
         return rc, opts[-1] if opts else {}
@@ -2295,7 +2295,7 @@ PAGE_NAMES = ('nemusic_listview', 'nemusic_scrollview', 'nemusic_view', 'label_s
               'vs_scrim', 'vs_card', 'vs_hair', 'vs_glyph4', 'vs_glyph5', 'vs_glyph6', 'vs_glyph7')
 PAGE_NAMES += tuple(f'vs_item{i}' for i in range(8)) + tuple(f'vs_label{i}' for i in range(8)) + tuple(f'vs_tick{i}' for i in range(6)) + tuple(f'vs_sub{i}' for i in range(4))
 PAGE_NAMES += tuple(f'rm_item{i}' for i in range(8)) + tuple(f'rm_label{i}' for i in range(8)) + tuple(f'rm_icon{i}' for i in range(8)) + tuple(f'rm_hair{i}' for i in range(4))
-PAGE_NAMES += tuple(f'rp_item{i}' for i in range(O['RM_POPUP_ROWS'])) + tuple(f'rp_label{i}' for i in range(O['RM_POPUP_ROWS'])) + tuple(f'rp_icon{i}' for i in range(O['RM_POPUP_ROWS'])) + ('rp_hair0', 'rp_hair1')
+PAGE_NAMES += tuple(f'rp_item{i}' for i in range(5)) + tuple(f'rp_label{i}' for i in range(5)) + tuple(f'rp_icon{i}' for i in range(5)) + ('rp_hair0', 'rp_hair1')
 NE_ICON_NAMES = ('pod_ic_netease', 'pod_ic_lsstats', 'pod_ic_artists', 'pod_ic_podcasts', 'pod_ic_fav', 'pod_ic_eq', 'pod_ic_playlists', 'pod_ic_search',
                  'pod_ic_recentadd', 'pod_ic_rd_browser', 'pod_ic_recent', 'pod_ic_albums', 'pod_ic_songs', 'pod_ic_vssettings', 'pod_ic_folders')
 
@@ -3620,7 +3620,7 @@ def isolation_tests(ctx):
     iso, state, calls = ne_stubs(m, {pmid}, cover=(-1, None))
     m.tick(60); m.settle(); m.did.clear(); m.calls = []
     m.tap_at(276, 328); m.settle(); rows = lvmod.menu(m)
-    expect('Add to Playlist' in rows and 'player_albuminfo' in rows and 'player_songerinfo' in rows,
+    expect('Add to Playlist' in rows and 'Go to Album' in rows and 'Go to Artist' in rows,
            f'More: NetEase page 1 keeps its rows ({rows})')
     m.calls = []; lvmod.pick(m, 'Add to Playlist'); m.settle()
     expect(not [c for c in m.calls if c[0] in ('player_addplayList', 'picker_open_rec')],

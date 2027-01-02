@@ -501,8 +501,11 @@ const char *bk_speed_word(unsigned h) { return bk_speed_name[pc_speed_get(h)]; }
 
 void bk_speed_cycle(unsigned h) {
     int mode = (pc_speed_get(h) + 1) % PC_SPEEDS;
-    if (!pc_speed_set(h, mode)) pod_toast(TR("Storage unavailable"));
-    pc_speed_apply(h);
+    if (!pc_speed_set(h, mode)) {
+        pod_toast(TR("Storage unavailable"));
+        return;
+    }
+    if (bk_book_playing(h)) pc_speed_apply(h);
 }
 
 /* Whether the player is on a file of the book keyed h. */
@@ -586,13 +589,8 @@ int bk_delete_ask(bk_t *s, int b) {
     s->del_hash = h;
     s->del_dir[0] = 0;
     bk_cat(s->del_dir, sizeof s->del_dir, s->books[b].dir);
-    if (bk_dl_kind(s->del_hash) == DR_RUN) {
-        bd_pause(
-            s->del_hash); /* (the queue goes on with the next book: the tick deletes when this one no longer runs) */
-        return 0;
-    }
-    bd_pause(s->del_hash); /* a book waiting leaves the queue; nothing holds its files */
-    return 1;
+    bd_pause(s->del_hash); /* atomic: a waiting book leaves the queue; an active one stops */
+    return bd_active() == s->del_hash ? 0 : 1; /* 0: still active, the tick deletes once it stops */
 }
 
 /* Playing */
@@ -658,7 +656,6 @@ void *bk_play_queue(const bk_t *bkm, int from, int again) {
         for (i = 0; i < bkm->nparts; ++i) pc_mark(bkm->parts[i].hash, 0);
     } else
         pc_restart(bkm->parts[from].hash);
-    pc_speed_apply(b->hash);
     pod_set_in_order();
     *(int *)G_CLASS_TYPE = CLASS_ALL_SONGS;
     return queue;

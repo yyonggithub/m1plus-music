@@ -1,12 +1,14 @@
 # Getting Started
 
-M1+ Music replaces the Shanling M1 Plus interface with a fast, modern music player built on the official V2.3 firmware. Stock settings and Tidal remain accessible whenever you need them. M1+ Music is open source: releases, the source code and issue reports are on [GitHub](https://github.com/imfing/m1plus-music).
+M1+ Music replaces the Shanling M1 Plus interface with a fast, modern music player built on the official V2.3 firmware. It has its own Tidal app, and the stock settings remain accessible whenever you need them. M1+ Music is open source: releases, the source code and issue reports are on [GitHub](https://github.com/imfing/m1plus-music).
 
 ## At a glance
 
 Home lists your library—Cover Flow, Albums, Artists, Songs, Playlists and Extras—with **Daily Mix**, **Recently Played** and your **Last 7 Days** listening card below. While music plays, the floating mini player at the bottom shows the track and its controls.
 
-<!-- shots: home-shelf | M1+ Music Home: the library rows, Recently Played and the mini player. -->
+It comes in a dark and a light look: choose **Black**, **Light** or **Auto** (light during the day) in **Settings → Appearance → Background** (see [Light Mode](10-connectivity-display-power.md#light-mode)).
+
+<!-- shots: home-shelf:Home in Black, home-shelf-light:Home in Light | M1+ Music Home in Black and in Light: the library rows, Recently Played and the mini player. -->
 
 ## Install M1+ Music
 

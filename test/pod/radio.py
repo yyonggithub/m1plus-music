@@ -8,7 +8,6 @@ from harness import *   # noqa: F401,F403  (test/patch.py initialises the harnes
 
 PCP = sibling('podcasts')
 PCN = sibling('pcnet')   # the podcast network machine: the card, libcurl and libjpeg mocks the logo worker runs on
-KB = sibling('keyboard')
 CA, RADIO_DIR = '/etc/m1plus-cacert.pem', '/mnt/mmc/Radio'
 KILL, KILL_DATA = '/mnt/mmc/m1plus-off', '/mnt/data/m1plus-off'   # the kill switch on the card and in flash (home_off reads both)
 FAVS, RECENT = RADIO_DIR + '/favourites.m3u', '/mnt/data/m1plus/radio-recent'
@@ -29,6 +28,7 @@ class RM(PCN.NM):
         self.ptype = 0              # mclGetPlayType (0 list, 1 folder; 2, 3, 0xf0, 0xf1 streams)
         self.proc = []              # ('start', url) and ('mclStop',) in order
         self.speeds = []            # mclSetPlaySpeed's arguments in order (not in proc or calls: they stay what the tests below compare)
+        self.speed_seq = []         # ('speed', mode) and ('start',) in order for mclStartPlayer speed-sync checks
         self.wifi = 3
         self.wall = 1_800_000_000
         self.status = 1             # nothing plays
@@ -62,7 +62,7 @@ class RM(PCN.NM):
         elif name == 'mclStop':
             self.proc.append(('mclStop',)); self.calls.append(('mclStop',)); ret = 0xffffffff if not self.run else 0
             self.run, self.ps, self.hs = 0, 1, 0
-        elif name == 'mclSetPlaySpeed': self.speeds.append(a0); ret = 1
+        elif name == 'mclSetPlaySpeed': self.speeds.append(a0); self.speed_seq.append(('speed', a0)); ret = 1
         elif name == 'mclGetPlayStatus': ret = self.ps
         elif name == 'mclGetHciplayerStatus': ret = self.hs
         elif name == 'mclGetPlayType': ret = self.ptype
@@ -75,7 +75,7 @@ class RM(PCN.NM):
         elif name == 'mclGetOutputWay': ret = self.out_way
         elif name == 'access' and self.read_cstr(a0) in self.dirs: ret = 0
         elif name == 'access' and self.read_cstr(a0) in self.fs: ret = 0
-        elif name == 'stock_start_player_trampoline': ret = 1
+        elif name == 'stock_start_player_trampoline': self.speed_seq.append(('start',)); ret = 1
         elif name == 'lvradio_open' or name == 'lvradio_open_at': ret = -1
         elif name == 'mclAutoChange': self.calls.append(('mclAutoChange',)); self.proc.append(('mclAutoChange',)); ret = 7
         elif name == 'stock_save_stop_trampoline': self.calls.append(('stock_save_stop',)); ret = 0
@@ -593,8 +593,9 @@ def stop_tests(ctx):
     expect(fail(m, 0) == 0xffffffff, 'a song played between: the run starts again')
     m = queue(n=40)
     expect(all(fail(m, i) == 0xffffffff for i in range(20)) and fail(m, 20) == 0, 'at most 20 failures in a row (SO_SKIP_MAX), whatever the queue size')
-    m = queue(ptype=1); expect(fail(m) == 0xffffffff, 'folder playback: taken')
-    for t in (2, 3, 0xf0, 0xf1):
+    for t in (1, 0xf001, 0xf003, 0xf00a, 0xff10, 0xff13):   # mclLoadPlayList keeps the list's class as the play type
+        m = queue(ptype=t); expect(fail(m) == 0xffffffff, f'folder playback and a list of the library, play type {t:#x}: taken')
+    for t in (2, 3, 0xf0, 0xf1, 0xffffffff):
         m = queue(ptype=t); expect(fail(m) == 0 and '/tmp/notfile' in m.fs, f'stream play type {t:#x}: stock')
     m = queue(); del m.fs['/tmp/mmc_add']; expect(fail(m) == 0 and '/tmp/notfile' in m.fs, 'no card: stock')
     m = queue(); m.ps = 1; expect(fail(m) == 0 and '/tmp/notfile' in m.fs, 'the player stopped (the idle pass would not advance): stock')
@@ -666,6 +667,36 @@ def stop_tests(ctx):
     expect(m.speeds == [1], 'Stop from Error sends nothing (the radio was not running)')
     m = machine(); m.setword(PLAYSPEED, 2); play(m, '#EXTINF:-1,Bad\nftp://x/a\n')
     expect(m.speeds == [], 'a refused address never touched the speed')
+    # ---- podcast speed sync at mclStartPlayer: music restores before hciplayer opens the track
+    sh = PCP.pc_hash('Alpha Show')
+    m = machine(); m.call(PSYMS['pc_speed_set'], a0=sh, a1=1, count=30000000)
+    m.track(f'{PCP.ROOT}/Alpha Show/ep1.mp3'); m.speed_seq = []; m.speeds = []
+    m.call(PSYMS['rd_start_player'], count=40000000)
+    expect(m.speed_seq == [('speed', 1), ('start',)] and m.word(PLAYSPEED) == 1,
+           f'podcast start applies show speed before stock mclStartPlayer ({m.speed_seq})')
+    m.play([m.record(path='/mnt/mmc/Music/song.flac')], 0); m.speed_seq = []; m.speeds = []
+    m.call(PSYMS['rd_start_player'], count=40000000)
+    expect(m.speed_seq == [('speed', 0), ('start',)] and m.word(PLAYSPEED) == 0,
+           f'music start after 1.25x podcast restores 1x before stock mclStartPlayer ({m.speed_seq})')
+    # user's non-1x stock speed (1) -> podcast (3) -> music restores 1 before open
+    m = machine(); m.setword(PLAYSPEED, 1); m.call(PSYMS['pc_speed_set'], a0=sh, a1=3, count=30000000)
+    m.track(f'{PCP.ROOT}/Alpha Show/ep1.mp3'); m.call(PSYMS['rd_start_player'], count=40000000)
+    m.play([m.record(path='/mnt/mmc/Music/song.flac')], 0); m.speed_seq = []; m.speeds = []
+    m.call(PSYMS['rd_start_player'], count=40000000)
+    expect(m.speed_seq == [('speed', 1), ('start',)] and m.word(PLAYSPEED) == 1,
+           f'music restores user stock speed (1) before open ({m.speed_seq})')
+    # podcast (1) -> Radio -> music restores 0 (not 1) before open
+    m = machine(); m.call(PSYMS['pc_speed_set'], a0=sh, a1=1, count=30000000)
+    m.track(f'{PCP.ROOT}/Alpha Show/ep1.mp3'); m.call(PSYMS['rd_start_player'], count=40000000)
+    up(m); m.play([m.record(path='/mnt/mmc/Music/song.flac')], 0); m.speed_seq = []; m.speeds = []
+    m.call(PSYMS['rd_start_player'], count=40000000)
+    expect(m.speed_seq[-2:] == [('speed', 0), ('start',)] and m.word(PLAYSPEED) == 0,
+           f'podcast -> radio -> music restores 1x before open ({m.speed_seq})')
+    # kill switch: rd_start_player does not touch speed
+    m = machine(); m.call(PSYMS['pc_speed_set'], a0=sh, a1=2, count=30000000)
+    m.fs[KILL] = b''; m.track(f'{PCP.ROOT}/Alpha Show/ep1.mp3'); m.speed_seq = []; m.speeds = []
+    m.call(PSYMS['rd_start_player'], count=40000000)
+    expect(m.speeds == [] and m.word(PLAYSPEED) == 0, 'kill switch: rd_start_player leaves speed untouched')
 
 def reroute_tests(ctx):
     """5b. The output changes under a station (docs/modules/radio.md "Output changes"): save_stop_player / save_start_player hooks."""
@@ -1001,9 +1032,8 @@ def page_machine(window=0x20001000, view=b'1\n', cls=None):
         m.handlers[PSYMS['lvradio_open_at']] = 'lvradio_open_at'
     if view is not None: m.fs[VIEW] = view
     m.window = window
-    m.nav_asset = os.path.join(UI_DIR, 'm1plus_radio.bin')   # every call ends with the navbar's capsule whole (harness capsule_breaks)
     m.load_image = 0
-    KB.keyboard_machine(m)   # the keyboard's pad, strip and field widgets with their geometry (keyboard_attach finds them by name)
+    m.mem_geometry = True
     for w in PAGE_WIDGETS: Machine.widget(m, w)
     m.canvas = m.alloc(0x80); m.oy_canvas = m.canvas
     for n in ICONS: m.images[n] = (24, 24, bytes((0xee, 0xee, 0xee, 255)) * (24 * 24))
@@ -1324,32 +1354,6 @@ def entry_machine(**kw):
 INFO_CSV = ('name,url,url_resolved,favicon,country,codec,bitrate\nLogo FM,http://a.example/s,,https://l.example/a.png,Germany,MP3,128\n'
             'Bare FM,http://b.example/s,,,,,0\n')
 
-def _trap_lvradioinfo(m, rc=0):
-    seen = []
-    orig = m._hook
-    at = PSYMS['lvradioinfo_open']
-    m.handlers[at] = 'lvradioinfo_open_trap'
-
-    def hook(u, address, size, d):
-        if address != at: return orig(u, address, size, d)
-        seen.append(1)
-        u.reg_write(UC_MIPS_REG_V0, rc & 0xffffffff)
-        u.reg_write(UC_MIPS_REG_PC, u.reg_read(UC_MIPS_REG_RA))
-
-    m._hook = hook
-    return seen
-
-def info_tests(ctx):
-    """12a. Station Info: sinfo_open forwards directly to lvradioinfo_open (LVGL)."""
-    expect = ctx.expect
-    for rc in (0, -1):
-        m = machine()
-        seen = _trap_lvradioinfo(m, rc)
-        m.calls.clear()
-        got = m.call(PSYMS['sinfo_open'], count=4000000) & 0xffffffff
-        expect(seen == [1] and got == (rc & 0xffffffff) and ('window_open', 'm1plus_radioinfo') not in m.calls,
-               f'sinfo_open forwards directly to lvradioinfo_open (rc={rc}, got={got:#x})')
-
 def entry_tests(ctx):
     """12. Stock Now Playing entry hook (patch/radionp.c): rn_open, rn_open_if_active, rn_backtoplayer (hook 17), m1_open_now_playing, m1_on_player and Home Now Playing row."""
     expect = ctx.expect
@@ -1607,7 +1611,7 @@ def retry_tests(ctx):
     expect(r == E['OK'] and 'pthread_create' in m.names(), 'rd_fetch: a podcast download running alone (no job) does not refuse the fetch: it starts beside it')
 
 def icy_tests(ctx):
-    """21. ICY stream metadata (patch/icy.c, patch/icy.h, patch/radio.c, radionp.c, radioinfo.c, minibar.c):
+    """21. ICY stream metadata (patch/icy.c, patch/icy.h, patch/radio.c, radionp.c, lvextra_pages.c, minibar.c):
     hciplayer's read-only tap (HTTP mp_msg + HTTPS av_opt_set), pins, parser edge cases, and end-to-end UI."""
     expect = ctx.expect
     import json, mod_player
@@ -1837,4 +1841,4 @@ def icy_tests(ctx):
     m.call(PSYMS['rd_start_player'], count=40000000)
     expect(ICY_FILE not in m.fs, 'local playback handover unlinks ICY mark')
 
-SECTIONS = [parsers_tests, table_tests, play_tests, poll_tests, stop_tests, reroute_tests, fetch_tests, card_tests, asset_tests, helpers_tests, logo_tests, info_tests, entry_tests, nowifi_tests, retry_tests, icy_tests]
+SECTIONS = [parsers_tests, table_tests, play_tests, poll_tests, stop_tests, reroute_tests, fetch_tests, card_tests, asset_tests, helpers_tests, logo_tests, entry_tests, nowifi_tests, retry_tests, icy_tests]

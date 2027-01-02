@@ -17,7 +17,7 @@ RED = (190, 50, 55)
 NAMES = ['So What', 'Freddie Freeloader', 'Blue in Green', 'All Blues', 'Flamenco Sketches', 'Flamenco Sketches (Alt)', 'So What (Alt)', 'Blue in Green (Alt)']
 WIDGETS = ('view_grid', 'btn_return', 'btn_backtoplayer', 'btn_selall', 'sg_bar', 'sg_add', 'sg_del', 'btn_play', 'btn_shuffle', 'label_status', 'label_row_num', 'label_row_title', 'label_row_dim', 'label_row_disc', 'label_row_val',
            'ab_title', 'ab_title2', 'ab_artist', 'ab_meta', 'ab_foot', 'ab_spin', 'ab_glyph', 'ab_play_text', 'label_title', 'img_ah_tint',
-           'btn_more', 'vs_scrim', 'vs_card', 'vs_hair') + tuple(f'vs_item{i}' for i in range(9)) + tuple(f'vs_label{i}' for i in range(9)) + tuple(f'vs_tick{i}' for i in range(6)) + tuple(f'vs_sub{i}' for i in range(4)) + tuple(f'vs_glyph{i}' for i in range(4, 9)) + ('rp_scrim', 'rp_card', 'rp_hair0', 'rp_hair1') + tuple(f'rp_{k}{i}' for k in ('item', 'icon', 'label') for i in range(O['RM_POPUP_ROWS']))
+           'btn_more', 'vs_scrim', 'vs_card', 'vs_hair') + tuple(f'vs_item{i}' for i in range(9)) + tuple(f'vs_label{i}' for i in range(9)) + tuple(f'vs_tick{i}' for i in range(6)) + tuple(f'vs_sub{i}' for i in range(4)) + tuple(f'vs_glyph{i}' for i in range(4, 9)) + ('rp_scrim', 'rp_card', 'rp_hair0', 'rp_hair1') + tuple(f'rp_{k}{i}' for k in ('item', 'icon', 'label') for i in range(5))
 
 
 class AM(SG.SongsMachine):
@@ -87,8 +87,7 @@ def album_machine(n=8, album=ALBUM, artist=ARTIST, rgb=RED, cover='file', titles
     m.load_image = 0
     for w in WIDGETS: Machine.widget(m, w)
     m.canvas = m.alloc(0x80); m.oy_canvas = m.canvas
-    m.images = {'p_default': (24, 24, bytes((0x40, 0x40, 0x40, 255)) * (24 * 24)), 'unselect': (26, 26, struct.pack('<I', 0xff111111) * 676), 'selected': (26, 26, struct.pack('<I', 0xff2222ee) * 676),
-                'ah_wave': (12, 12, b''.join(struct.pack('<I', 0xff0000ee if 4 <= x < 7 else 0xff000000) for y in range(12) for x in range(12)))}   # (a bar at columns 4..6, flattened over black as cc_decode gives it)
+    m.images = {'p_default': (24, 24, bytes((0x40, 0x40, 0x40, 255)) * (24 * 24)), 'unselect': (26, 26, struct.pack('<I', 0xff111111) * 676), 'selected': (26, 26, struct.pack('<I', 0xff2222ee) * 676)}
     m.setword(SEL_VEC, m.alloc(8))
     m.stock_songlist = True
     recs = []
@@ -143,8 +142,8 @@ def asset_tests(ctx):
     for icon in ('ah_nav_back', 'pod_nav_more', 'ah_nav_play'):
         expect(os.path.exists(os.path.join(xx, icon + '.png')) and os.path.exists(os.path.join(xx, icon + '_down.png')),
                f'{icon} and {icon}_down are in the tree')
-    expect(all(os.path.exists(os.path.join(xx, n + '.png')) for n in ('sg_bar_add', 'sg_bar_add_down', 'sg_bar_add_off', 'sg_bar_del', 'sg_bar_del_off', 'sg_selall_glass')),
-           'select mode glass capsule and Select All pill images are in the tree')
+    expect(all(os.path.exists(os.path.join(xx, n + '.png')) for n in ('sg_bar_add', 'sg_bar_add_down', 'sg_bar_add_off', 'sg_bar_del', 'sg_bar_del_off')),
+           'select mode glass capsule images are in the tree')
 
 
 SECTIONS = [asset_tests]

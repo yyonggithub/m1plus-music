@@ -13,6 +13,7 @@
 #include "podcasts.h"
 #include "radio.h"
 #include "lvlists.h"
+#include "lvconfirm.h"
 
 enum { LRD_ROOT, LRD_DIR, LRD_PICK, LRD_LIST, LRD_SEARCH, LRD_ADDURL, LRD_LEVELS };
 enum { LRD_BACK = LVL_OWN, LRD_FIND, LRD_TOGGLE, LRD_RETRY };
@@ -118,7 +119,7 @@ static void lrd_item(int i, lvl_item *out) {
     out->sub = sub;
 }
 
-static void lrd_heading(int s, char out[32]) { out[0] = (char)lrd.az.sec_letter[s], out[1] = 0; }
+static void lrd_heading(int s, char out[LVL_HDR_MAX]) { out[0] = (char)lrd.az.sec_letter[s], out[1] = 0; }
 static void lrd_rail_text(int i, char out[8]) { out[0] = (char)lrd.az.sec_letter[i], out[1] = 0; }
 
 /* The navbar, as rp_nav has it: Back; Search, the grid / list toggle or "..."; Now Playing. */
@@ -604,7 +605,8 @@ static void lrd_pick(int id) {
         lrd_add_enter();
     else if (id == LRD_GRID || id == LRD_AS_LIST)
         lrd_view(id == LRD_AS_LIST);
-    else if ((id == LRD_IMPORT && rp_import() > 0) || (id == LRD_CLEAR && rp_clear_recent()))
+    else if ((id == LRD_IMPORT && rp_import() > 0) ||
+             (id == LRD_CLEAR && lvconfirm_ask(TR("Clear Recently Played?"), TR("Clear")) && rp_clear_recent()))
         lrd_reread();
     else if (id == LRD_REMOVE && lrd.held < lrd.list.n && rp_remove_one(&lrd.list, lrd.held) >= 0) {
         lvl_removing(lrd.held);

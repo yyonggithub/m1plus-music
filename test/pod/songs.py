@@ -136,7 +136,6 @@ def songs_machine(songs, sort=0, albums=(), cached=True, window=0x20001000, big=
     """The page's widgets as widget structs (window > list_view > scroll_view > view_grid, and the rail, for demo's own widget_to_local), the library's songs
     [(title, artist, album, initial)], and a cover file for every album (those in cover_missing excepted)."""
     m = SongsMachine()
-    m.nav_asset = ui_asset('m1plus_songs')
     m.fs[AZRAIL_FILE] = b'1\n'   # Index Rail on: the rail tests below (the switch defaults on)
     m.window = window
     m.load_image = 0
@@ -209,7 +208,7 @@ def asset_tests(ctx):
     expect(not hasattr(mod_icons, 'GLASS_SORT') and not os.path.exists(os.path.join(mod_icons.PNG, 'sg_glass.png')) and not os.path.exists(os.path.join(xx, 'sg_glass.png'))
            and os.path.exists(os.path.join(mod_icons.PNG, 'pl_glass.png')),
            'the old Songs sort glass (sg_glass) is gone; the Playlists glass stays for its own page')
-    expect(all(os.path.exists(os.path.join(xx, n + '.png')) for n in ('sg_play', 'sg_shuffle', 'sg_bar_add', 'sg_bar_del', 'sg_selall_glass', 'ah_shuffle', 'ah_shuffle_down', 'ah_pill', 'ah_pill_down', 'ah_play')),
+    expect(all(os.path.exists(os.path.join(xx, n + '.png')) for n in ('sg_play', 'sg_shuffle', 'sg_bar_add', 'sg_bar_del', 'ah_shuffle', 'ah_shuffle_down', 'ah_pill', 'ah_pill_down', 'ah_play')),
            'the Songs and playlist header glyphs and pills are in the tree')
 
 

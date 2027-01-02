@@ -857,6 +857,10 @@ class XM(Machine):
             u.reg_write(UC_MIPS_REG_V0, self.play_type & 0xffffffff)
             u.reg_write(UC_MIPS_REG_PC, u.reg_read(UC_MIPS_REG_RA))
             return
+        if name == 'mclSetPlaySpeed':
+            u.reg_write(UC_MIPS_REG_V0, 1)
+            u.reg_write(UC_MIPS_REG_PC, u.reg_read(UC_MIPS_REG_RA))
+            return
         return super()._hook(u, address, size, d)
 
 
@@ -1085,6 +1089,143 @@ def demo_tests(ctx):
     call_c(m, 'xfade_on_preload_cancel')
     expect(read_rt(m)[1] == 0, 'xfade_on_preload_cancel clears runtime crossfade record to 0')
 
+    # Gapless ON + speed changes: decline preload (-1) in the last 6 s whenever the next track wants a different speed
+    sh1, sh2 = fnv_fold('Alpha Show') or 1, fnv_fold('Bravo Show') or 1
+    speed_tab = b'PCS1' + struct.pack('<5I', 2, sh1, 2, sh2, 3)   # Alpha Show: 1.5x (2), Bravo Show: 2x (3)
+
+    def speed_preload_case(p0, p1, cur_speed=0, override_show=0, play_time=(195, 200), pos=0, kill=False):
+        m = XM(); m.fs[SET_FILE] = b'E\n'; m.fs[AUTO_FILE] = b'1\n'
+        m.fs['/mnt/mmc/.m1plus/podcasts/speed'] = speed_tab
+        if kill: m.present.add(KILL)
+        m.setword(pod.DATA['PLAYSPEED_MODE'][0], cur_speed)
+        if override_show: m.call(PSYMS['pc_speed_apply'], a0=override_show, count=4000000)
+        recs = [m.record(album='A', path=p0)]
+        if p1: recs.append(m.record(album='B', path=p1))
+        m.setword(pod.DATA['PLAY_QUEUE'][0], m.new_deque(recs))
+        m.u.mem_write(pod.DATA['HCI_RUNNING'][0], b'\x01')
+        m.u.mem_write(pod.DATA['MCL_GAPLESS'][0], b'\x01')
+        m.setword(pod.DATA['MCL_PRELOAD'][0], 0)
+        m.play_pos = pos; m.play_status = 2; m.mode = 0; m.play_time = play_time
+        m.calls = []
+        call_c(m, 'xfade_auto_change')
+        return m
+
+    ep_a1, ep_a2 = '/mnt/mmc/Podcasts/Alpha Show/ep1.mp3', '/mnt/mmc/Podcasts/Alpha Show/ep2.mp3'
+    ep_b1, ep_c1 = '/mnt/mmc/Podcasts/Bravo Show/ep1.mp3', '/mnt/mmc/Podcasts/Gamma Show/ep1.mp3'
+    song = '/mnt/mmc/Music/song.flac'
+    m = speed_preload_case(ep_a1, song, override_show=sh1)
+    expect(m.s32(pod.DATA['MCL_PRELOAD'][0]) == -1,
+           '1.5x podcast -> music (last 6 s): declines preload (-1) so mclStartPlayer restores speed')
+    m = speed_preload_case(ep_a1, ep_a2, override_show=sh1)
+    expect(m.s32(pod.DATA['MCL_PRELOAD'][0]) == 0 and not any(c[0] in ('access', 'mclGetPlayTime') for c in m.calls),
+           '1.5x podcast -> same show: keeps gapless preload (0) with no access or play-time calls')
+    m = speed_preload_case(song, ep_a1)
+    expect(m.s32(pod.DATA['MCL_PRELOAD'][0]) == -1,
+           'music 1x -> 1.5x podcast (last 6 s): declines preload (-1) so mclStartPlayer applies show speed')
+    m = speed_preload_case(ep_c1, ep_b1)
+    expect(m.s32(pod.DATA['MCL_PRELOAD'][0]) == -1,
+           '1x podcast -> 2x other show (last 6 s): declines preload (-1) so mclStartPlayer applies new speed')
+    m = speed_preload_case(ep_a1, song, override_show=sh1, play_time=(100, 200))
+    expect(m.s32(pod.DATA['MCL_PRELOAD'][0]) == 0 and not any(c[0] == 'access' for c in m.calls),
+           '1.5x podcast -> music early in track (> 6 s left): does not check kill switch or lock preload')
+    m = speed_preload_case(ep_a1, None, override_show=sh1)
+    expect(m.s32(pod.DATA['MCL_PRELOAD'][0]) == 0 and not any(c[0] in ('access', 'mclGetPlayTime') for c in m.calls),
+           '1.5x podcast with no next track: no access or play-time calls on idle pass')
+    m = speed_preload_case(ep_a1, song, override_show=sh1, kill=True)
+    expect(m.s32(pod.DATA['MCL_PRELOAD'][0]) == 0, 'kill switch: leaves gapless preload untouched')
+
+
+def tidal_tests(ctx):
+    """The preload into a TIDAL track: the file on the card for the player, none for a stream, and the hand-off."""
+    expect = ctx.expect
+    TD = sibling('tidal')
+    cache = '/mnt/mmc/.m1plus/tidal/cache'
+    PLAYER_CALLS = ('mclStop', 'mcl_tidalStartPlayer', 'stop_player', 'set_outputchannel', 'mclSetPcmMode', 'mclSetMute', 'set_devicevolume', 'mclSetDacPwr')
+
+    def run(on_card=(), sec=0, play_time=(195, 200), preload=0, running=1, playing_file=0):
+        m = XM()
+        m.wifi = 0
+        m.fs[SET_FILE] = f'{chr(ord("a") + sec - 1) if sec else "E"}\n'.encode()
+        m.fs[AUTO_FILE] = b'0\n'
+        m.call(PSYMS['tda_quality_set'], a0=2, count=TD.BIG)
+        for t in on_card: m.fs[f'{cache}/{t}_q2.flac'] = TD._fake_flac()
+        m.listing[cache] = [(f'{t}_q2.flac', 8) for t in on_card]
+        recs = [TD._rec_at(m, 'td://' + t, rid=m.call(PSYMS['tda_queue_add'], a0=TD._track(m, t)), meta='t\t200\t\t\t\t0', album=t)
+                for t in ('701', '702')]
+        m.setword(pod.DATA['PLAY_QUEUE'][0], m.new_deque(recs))
+        m.u.mem_write(pod.DATA['HCI_RUNNING'][0], bytes([running]))
+        m.u.mem_write(pod.DATA['MCL_GAPLESS'][0], b'\1')
+        m.setword(pod.DATA['MCL_PRELOAD'][0], preload)
+        m.play_pos, m.play_status, m.mode, m.play_time = 0, 2, 0, play_time
+        sent, orig = [], m._hook
+        def hook(u, address, size, d):
+            if m.handlers.get(address) == 'mcl_gapless_preload': sent.append(m.read_cstr(m.word(recs[1] + O['REC_PATH'])))
+            if m.handlers.get(address) in PLAYER_CALLS:
+                u.reg_write(UC_MIPS_REG_V0, 1); u.reg_write(UC_MIPS_REG_PC, u.reg_read(UC_MIPS_REG_RA)); return
+            return orig(u, address, size, d)
+        m._hook = hook
+        if playing_file:
+            m.setword(pod.DATA['HCI_SOCK_FD'][0], 5)
+            m.call(PSYMS['td_start_player'], count=TD.BIG)
+            m.u.mem_write(pod.DATA['HCI_RUNNING'][0], bytes([running]))
+            m.setword(pod.DATA['MCL_PRELOAD'][0], preload)
+            m.play_status, m.play_time = 2, play_time
+        m.calls = []
+        m.call(PSYMS['xfade_auto_change'], count=TD.BIG)
+        return m, sent, m.word(pod.DATA['MCL_PRELOAD'][0]), m.read_cstr(m.word(recs[1] + O['REC_PATH']))
+    m, sent, state, path = run(on_card=('702',))
+    expect(sent == [cache + '/702_q2.flac'] and state == 1 and path == 'td://702',
+           f'gapless: the player gets the file, the record keeps its own path ({sent}, {state}, {path})')
+    m, sent, state, path = run()
+    expect(sent == [] and state == 0xffffffff, f'a stream is not preloaded: it starts by itself at the end ({sent}, {state:#x})')
+    m, sent, state, path = run(on_card=('702',), play_time=(100, 200))
+    expect(sent == [] and state == 0, 'nothing before the last seconds')
+    m, sent, state, path = run(on_card=('701', '702'), sec=5, play_time=(191, 200), playing_file=1)
+    expect(sent == [cache + '/702_q2.flac'] and read_rt(m)[1] == 5, f'Crossfade joins two tracks on the card ({sent}, {read_rt(m)})')
+    m, sent, state, path = run(on_card=('702',), sec=5, play_time=(191, 200))
+    expect(sent == [] and read_rt(m)[1] == 0, f'and stays out of a stream ({sent}, {read_rt(m)})')
+
+
+def subsonic_tests(ctx):
+    """The same joins between Subsonic songs of the queue (ndq://<id>, patch/sbcache.c)."""
+    expect = ctx.expect
+    TD, SB = sibling('tidal'), sibling('sbsrc')
+    path = lambda t: f'{SB.AUDIO}/{SB.stem_of(t)}.flac'
+
+    def run(on_card=(), sec=0, play_time=(195, 200), preload=0, running=1, playing_file=0):
+        m = XM()
+        m.fs[SB.SA.CONF] = b'http://nd.example:4533|alice|secret'
+        m.fs['/dev/urandom'] = bytes(range(1, 65))
+        m.fs[SET_FILE] = f'{chr(ord("a") + sec - 1) if sec else "E"}\n'.encode()
+        m.fs[AUTO_FILE] = b'0\n'
+        for t in on_card: m.fs[path(t)] = b'x' * 64
+        m.listing[SB.AUDIO] = [(path(t).rsplit('/', 1)[1], 8) for t in on_card]
+        m.call(PSYMS['sbc_make_path'], a0=m.alloc(80), a1=80, a2=m.cstr('s1'))
+        recs = [TD._rec_at(m, SB.Q(t), rid=-9, album=t, title=t + '.flac') for t in ('s1', 's2')]
+        m.setword(pod.DATA['PLAY_QUEUE'][0], m.new_deque(recs))
+        m.u.mem_write(pod.DATA['MCL_GAPLESS'][0], b'\1')
+        m.play_pos, m.play_status, m.mode, m.play_time = 0, 2, 0, play_time
+        if playing_file: m.call(PSYMS['sbc_start_player'], a0=PSYMS['sbc_active'], count=TD.BIG)
+        m.u.mem_write(pod.DATA['HCI_RUNNING'][0], bytes([running]))
+        m.setword(pod.DATA['MCL_PRELOAD'][0], preload)
+        sent, orig = [], m._hook
+        def hook(u, address, size, d):
+            if m.handlers.get(address) == 'mcl_gapless_preload': sent.append(m.read_cstr(m.word(recs[1] + O['REC_PATH'])))
+            return orig(u, address, size, d)
+        m._hook = hook
+        m.call(PSYMS['xfade_auto_change'], count=TD.BIG)
+        return m, sent, m.word(pod.DATA['MCL_PRELOAD'][0]), m.read_cstr(m.word(recs[1] + O['REC_PATH']))
+    m, sent, state, own = run(on_card=('s2',))
+    expect(sent == [path('s2')] and state == 1 and own == SB.Q('s2'), f'gapless: the player gets the cached file, the record keeps its own path ({sent}, {state}, {own})')
+    m, sent, state, own = run()
+    expect(sent == [] and state == 0xffffffff, f'a stream is not preloaded: it starts by itself at the end ({sent}, {state:#x})')
+    m, sent, state, own = run(on_card=('s2',), play_time=(100, 200))
+    expect(sent == [] and state == 0, 'nothing before the last seconds')
+    m, sent, state, own = run(on_card=('s1', 's2'), sec=5, play_time=(191, 200), playing_file=1)
+    expect(sent == [path('s2')] and read_rt(m)[1] == 5, f'Crossfade joins two songs on the card ({sent}, {read_rt(m)})')
+    m, sent, state, own = run(on_card=('s2',), sec=5, play_time=(191, 200), playing_file=1)
+    expect(sent == [] and read_rt(m)[1] == 0, f'and stays out of a stream ({sent}, {read_rt(m)})')
+
 
 # ---- 8. Settings UI & Settings Files integration
 def ui_tests(ctx):
@@ -1094,14 +1235,14 @@ def ui_tests(ctx):
     gi = labels.index('Gapless')
     expect(labels[gi + 1] == 'Crossfade' and PS.rows[gi + 1].action == P.ACT_XFADE == 215
            and PS.rows[gi + 1].arg == P.PSXFADE_PAGE_INDEX and P.PAGES[P.PSXFADE_PAGE_INDEX] is XF
-           and P.row_kind(PS.rows[gi + 1]) == 'value' and P.VALUE_INIT[P.ACT_XFADE] == 'Off',
+           and P.row_kind(PS.rows[gi + 1]) == 'value',
            'Playback Settings: Crossfade value row directly below Gapless opening m1plus_psxfade')
     expect([(r.label, r.action, r.arg) for r in XF.rows] == [('Crossfade', P.ACT_XFADESET, 0), ('Keep Albums Gapless', P.ACT_XFADEAUTO, 0)] and P.ACT_XFADESET == 216
            and P.ACT_XFADESET in P.SWITCH_ACTIONS and P.ACT_XFADESET not in P.CHECK_ACTIONS and {P.ACT_XFADESET, P.ACT_XFADEAUTO} <= set(P.NOGLYPH_ACTIONS),
            'm1plus_psxfade: the Crossfade switch and the Keep Albums Gapless switch (no glyphs)')
     kinds = [type(x).__name__ for x in XF.layout]
-    expect(kinds == ['Row', 'Hdr', 'XfadeCard', 'Row', 'Note', 'Note'] and XF.layout[-1].lines == 4 and not getattr(XF.layout[0], 'start_hidden', 0) and all(x.start_hidden for x in XF.layout[1:]) and XF.layout[1].text == 'Crossfade Duration',
-           'm1plus_psxfade: the switch card, then the header, the duration card, Keep Albums Gapless and the two notes (the second four lines), hidden until the switch is on')
+    expect(kinds == ['Row', 'Hdr', 'XfadeCard', 'Row', 'Note', 'Note'] and XF.layout[1].text == 'Crossfade Duration',
+           'm1plus_psxfade: the switch card, then the header, the duration card, Keep Albums Gapless and the two notes')
     # Settings Files entries
     expect('playback-crossfade' in P.SETTING_FILES and 'playback-crossfade-auto' in P.SETTING_FILES,
            'Settings Files lists playback-crossfade and playback-crossfade-auto')
@@ -1504,7 +1645,7 @@ class StockAuto(Machine):
 
     def __init__(self, gapless, tracks=3):
         super().__init__()
-        for n in ('mclAutoChange', 'mclGetPlayTime', 'mclGetPlayPos', 'mclGetPlayStatus', 'mclGetPlayType', 'mclGetPlayMode'): self.handlers.pop(pod.FUNCTIONS[n][2])
+        for n in ('mclAutoChange', 'mclNextSong', 'mclGetPlayTime', 'mclGetPlayPos', 'mclGetPlayStatus', 'mclGetPlayType', 'mclGetPlayMode'): self.handlers.pop(pod.FUNCTIONS[n][2])
         self.handlers.update(STOCK_STUBS)
         self.handlers[MCL_ASK_STATUS] = 'ask_status'
         self.handlers[pod.START_PLAYER] = 'mclStartPlayer'
@@ -1576,4 +1717,4 @@ def stock_tests(ctx):
     expect(m.got() == (0, 0, 1, 0, (198, 200)), 'stopped with a preload open: nothing moves, the play time stands')
 
 
-SECTIONS = [pin_tests, rec_tests, mix_tests, resample_tests, native_tests, flac_seek_tests, edge_tests, sticky_tests, skip_tests, rate_tests, handoff_tests, demo_tests, stock_tests, ui_tests]
+SECTIONS = [pin_tests, rec_tests, mix_tests, resample_tests, native_tests, flac_seek_tests, edge_tests, sticky_tests, skip_tests, rate_tests, handoff_tests, demo_tests, tidal_tests, subsonic_tests, stock_tests, ui_tests]

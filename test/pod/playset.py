@@ -236,7 +236,7 @@ def settings_tests(ctx):
     expect(P.PAGES[P.PLAYSET_PAGE_INDEX] is PS and all(P.PAGES[i_] is p_ for i_, p_ in zip((P.PSMODE_PAGE_INDEX, P.PSMEM_PAGE_INDEX, P.PSGAIN_PAGE_INDEX, P.PSRG_PAGE_INDEX, P.PSFILTER_PAGE_INDEX, P.PSDSD_PAGE_INDEX, P.PSUSB_PAGE_INDEX), pickers))
            and all(P.PAGES[i_] is p_ for i_, p_ in ((P.PSMAXVOL_PAGE_INDEX, P.PSMAXVOL_PAGE), (P.PSBOOTVOL_PAGE_INDEX, P.PSBOOTVOL_PAGE), (P.PSBAL_PAGE_INDEX, P.PSBAL_PAGE))) and PS.key == 'm1plus_playset' and PS.title == 'Playback'
            and [p.key for p in pickers] == ['m1plus_psmode', 'm1plus_psmem', 'm1plus_psgain', 'm1plus_psrg', 'm1plus_psfilter', 'm1plus_psdsd', 'm1plus_psusb'], 'the page, its seven pickers and the three loudness pages are in the page table at their indexes')
-    expect([(r.label, r.action, r.arg) for r in PS.rows] == [('Play Mode', P.ACT_PLAYMODE, P.PSMODE_PAGE_INDEX), ('Continue Playing', P.ACT_NEXTALBUM, P.NEXTALBUM_PAGE_INDEX), ('Folder Skip', P.ACT_FOLDERSKIP, 0), ('Resume', P.ACT_MEMPLAY, P.PSMEM_PAGE_INDEX),
+    expect([(r.label, r.action, r.arg) for r in PS.rows] == [('Play Mode', P.ACT_PLAYMODE, P.PSMODE_PAGE_INDEX), ('Continue Playing', P.ACT_NEXTALBUM, P.NEXTALBUM_PAGE_INDEX), ('Folder Skip', P.ACT_FOLDERSKIP, 0), ('Auto-Resume', P.ACT_MEMPLAY, P.PSMEM_PAGE_INDEX),
                                                            ('Gapless', P.ACT_GAPLESS, 0), ('Crossfade', P.ACT_XFADE, P.PSXFADE_PAGE_INDEX), ('Volume & Sound', P.ACT_PAGE, P.PSVOLUME_PAGE_INDEX), ('Output', P.ACT_PAGE, P.PSOUTPUT_PAGE_INDEX)]
            and [P.row_kind(r) for r in PS.rows] == ['value', 'value', 'switch', 'value', 'switch', 'value', 'link', 'link'], 'the hub\'s rows and their kinds')
     VS, OP = P.PSVOLUME_PAGE, P.PSOUTPUT_PAGE
@@ -249,7 +249,7 @@ def settings_tests(ctx):
            'the Output page: its rows, kinds and place in the page table')
 
     def lay(p): return [x.text if isinstance(x, P.Hdr) else 'gap' if x is P.GAP else x.label for x in p.layout]
-    expect(lay(PS) == ['Queue', 'Play Mode', 'Continue Playing', 'Folder Skip', 'Resume', 'Transitions', 'Gapless', 'Crossfade', 'Audio', 'Volume & Sound', 'Output']
+    expect(lay(PS) == ['Queue', 'Play Mode', 'Continue Playing', 'Folder Skip', 'Auto-Resume', 'Transitions', 'Gapless', 'Crossfade', 'Audio', 'Volume & Sound', 'Output']
            and lay(VS) == ['Volume', 'Gain', 'Max Volume', 'Default Volume', 'ReplayGain', 'Stereo', 'Channel Balance', 'Mono Audio', 'Crossfeed']
            and lay(OP) == ['Digital Filter', 'DSD Output Mode', 'USB & Digital', 'USB Mode', 'USB Volume', 'Digital Output'],
            f'the hub: Queue, Transitions and Audio groups; Volume & Sound: Volume and Stereo; Output: a card, then USB & Digital ({lay(PS)}, {lay(VS)}, {lay(OP)})')
@@ -272,11 +272,11 @@ def settings_tests(ctx):
            and P.row_kind(next(r for r in LIB.rows if r.label == 'Folder Album Cover')) == 'switch', 'Settings > Library: the Folder Album Cover switch under a Folders header, before Cover Flow')
     import pod_i18n
     import mod_icons
-    keys = ['Playback Settings', 'Play Mode', 'List Play', 'Repeat Track', 'Repeat All', 'Gapless', 'Resume', 'Track', 'Location', 'Folder Skip', 'Low', 'High', 'ReplayGain', 'Digital Filter', 'DSD Output Mode',
+    keys = ['Playback Settings', 'Play Mode', 'List Play', 'Repeat Track', 'Repeat All', 'Gapless', 'Auto-Resume', 'Track', 'Location', 'Folder Skip', 'Low', 'High', 'ReplayGain', 'Digital Filter', 'DSD Output Mode',
             'D2P', 'DOP', 'Native', 'Digital Output', 'USB Volume', 'Fixed', 'Variable', 'Folder Album Cover', 'Max Volume', 'Default Volume', 'Channel Balance', 'Volume Memory', 'Memory', 'Volume & Sound', 'Output', 'Volume', 'Stereo', 'USB & Digital'] + list(P.FILTER_VALUES)
     for loc in pod_i18n.LOCALES:
         expect(all(pod_i18n.TEXT[k][loc] for k in keys), f'the page texts have a translation in {loc}')
-    expect([mod_icons.CARD_GLYPHS[k] for k in ('Playback Settings', 'Play Mode', 'Gapless', 'Resume', 'Folder Skip', 'Continue Playing', 'Gain', 'Max Volume', 'Default Volume', 'Channel Balance', 'ReplayGain', 'Digital Filter', 'DSD Output Mode', 'USB Volume', 'Digital Output', 'Folder Album Cover', 'Volume Memory', 'Volume & Sound', 'Output')]
+    expect([mod_icons.CARD_GLYPHS[k] for k in ('Playback Settings', 'Play Mode', 'Gapless', 'Auto-Resume', 'Folder Skip', 'Continue Playing', 'Gain', 'Max Volume', 'Default Volume', 'Channel Balance', 'ReplayGain', 'Digital Filter', 'DSD Output Mode', 'USB Volume', 'Digital Output', 'Folder Album Cover', 'Volume Memory', 'Volume & Sound', 'Output')]
            == ['headphones', 'repeat', 'infinity', 'history', 'folder', 'skip-forward', '+gain-high', 'gauge', 'volume-1', 'sliders-horizontal', 'scale', 'waves', 'audio-lines', 'monitor-speaker', 'cable', 'image', 'memory-stick', 'volume-2', 'monitor-speaker'], 'the glyphs')
 
     def val_str(m, act, arg=0):
@@ -332,10 +332,10 @@ def stereo_rows_tests(ctx):
     labels = [r.label for r in PS.rows]
     bi = labels.index('Channel Balance')
     expect(labels[bi + 1:bi + 3] == ['Mono Audio', 'Crossfeed'] and [x.text for x in PS.layout if isinstance(x, P.Hdr)] == ['Volume', 'Stereo'] and (P.ACT_MONO, P.ACT_XFEED, P.ACT_XFEEDSET) == (145, 146, 147)
-           and P.row_kind(PS.rows[bi + 1]) == 'switch' and P.row_kind(PS.rows[bi + 2]) == 'value' and PS.rows[bi + 2].arg == P.PSXFEED_PAGE_INDEX and P.VALUE_INIT[P.ACT_XFEED] == 'Off'
+           and P.row_kind(PS.rows[bi + 1]) == 'switch' and P.row_kind(PS.rows[bi + 2]) == 'value' and PS.rows[bi + 2].arg == P.PSXFEED_PAGE_INDEX
            and P.ACT_MONO in P.SWITCH_ACTIONS and P.ACT_XFEED in P.VALUE_ACTIONS and P.ACT_XFEEDSET in P.CHECK_ACTIONS, 'Mono Audio (a switch) and Crossfeed (a value row) follow Channel Balance under the Stereo header of Volume & Sound')
     expect(P.PAGES[P.PSXFEED_PAGE_INDEX] is X and X.title == 'Crossfeed' and [(r.label, r.action, r.arg) for r in X.rows] == [(t, P.ACT_XFEEDSET, i) for i, t in enumerate(('Off', 'Low', 'Medium', 'High'))]
-           and all(P.row_kind(r) == 'check' for r in X.rows) and X.layout[-1].text == 'For headphones and Bluetooth. Not applied to Line Out, USB DAC or DSD.' and X.layout[-1].lines == 2 and P.PAGE_ORDER[P.PSXFEED_PAGE_INDEX] == 'm1plus_psxfeed',
+           and all(P.row_kind(r) == 'check' for r in X.rows) and X.layout[-1].text == 'For headphones and Bluetooth. Not applied to Line Out, USB DAC or DSD.' and P.PAGE_ORDER[P.PSXFEED_PAGE_INDEX] == 'm1plus_psxfeed',
            'the picker: four check rows and the note under the card')
     for loc in pod_i18n.LOCALES:
         expect(all(pod_i18n.TEXT[k][loc] for k in ('Mono Audio', 'Crossfeed', 'Off', 'Low', 'Medium', 'High', X.layout[-1].text)), f'the texts have a translation in {loc}')

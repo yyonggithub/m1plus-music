@@ -17,10 +17,10 @@ a Pod-designed level is left out.
 
 Layout, colours and metrics are the `IP_*` constants and `patch/ipod_theme.c`. The constraints behind them:
 
-- **The screen is white in both appearances** (as a real iPod).
+- **Dark is dark throughout:** the case, the wheel and the screen ([Appearance](#appearance)).
 - All text is the device font (Inter Medium); hierarchy is size and colour only. A list never mixes weights:
   the bold face has no CJK, so row titles are regular and Now Playing uses bold only when the whole string is
-  Latin (`ly_latin`). Pod text uses the soft coverage gamma while the page is in front (`tg_soften`,
+  Latin (`ly_latin`). The text gamma goes by the Pod's own screen, not the system's (`tg_soften`,
   [fonts](fonts.md)). Text that does not fit is cut with an ellipsis.
 - The title bar has no clock. The battery is read from stock's `*system_bar` widgets (`ip_battery`), so no new
   stock function is needed.
@@ -38,7 +38,7 @@ appears or goes the cursor stays on the same item.
 ## Now Playing
 
 Placed after Apple's iPod classic screenshot (user guide): the tilted cover with a reflection (`ip_tilt`, one
-bitmap per cover change), text column, queue place, play mode mark and progress bar. The rating row stays empty.
+bitmap per cover or theme change), text column, queue place, play mode mark and progress bar. The rating row stays empty.
 
 - **Never blinks:** while the player changes track it briefly has no time or track, so the last bar, text and
   cover stay for `IP_NP_GONE` looks before `Not Playing` and the placeholder.
@@ -55,6 +55,14 @@ bitmap per cover change), text column, queue place, play mode mark and progress 
   within a second of the last.
 - Lists have **hard stops**: no wrap. Only long lists (more than `IP_LONG` rows) accelerate. A drag that began
   on the centre button turns nothing.
+- **The fast turn's letter** (`ip_letter_step`, `ip_paint_letter`): on Artists, Albums, Songs, Genres and
+  Composers a step that moves the cursor more than one row puts the selected row's letter up in the middle of
+  the screen (a turn held against an end moves nothing and shows none). It follows the cursor and goes
+  `IP_LETTER_MS` after the last such step, with a level change, or when the list is read again. The letters
+  are the full pages' sections ([artists](artists.md), `az_sections` over the stock order), so a row out of
+  place keeps the letter around it; they are made on a list's first such step. A list under one letter shows
+  none. Songs come in the stock sort the Songs page left (`sort_flag`) and have letters only in its Title
+  order. The other lists are not in A-Z order and have none.
 - A long press of MENU pops to the main menu. A hold of `|<<` / `>>|` on Now Playing scans.
 
 **Hold-to-scan** (`ip_scan_tick`, `ip_scan_seek`, `ip_scan_commit`): the scan moves a target of its own, never
@@ -82,9 +90,11 @@ Album art edge to edge under the menu's shadow. All pane work is on the page's t
 
 - Up to 8 random albums with a cached cover rotate, panning and cross-fading; the playing album's cover
   replaces them and stays still. No cached covers: the placeholder.
-- **Sharp sources:** the playing album uses stock's `/tmp/coverpic.jpg` or `externpic.jpg` when ready; the next
-  rotation album is extracted into one RAM file `/tmp/m1plus-pane.jpg` by the shared builder's worker, never
-  onto the card. Otherwise the cache file ([covercache](covercache.md)).
+- **Sharp sources:** the playing album uses stock's `/tmp/coverpic.jpg` or `externpic.jpg` as soon as
+  `COVER_PARSED` matches (or after the busy/timeout guard). When hook 59 already extracted the playing track
+  (`cc_play_ours`, [covercache](covercache.md#playing-cover)), FLAC front covers are already right; only a
+  fallback FLAC embedded cover or the next rotation album is extracted into `/tmp/m1plus-pane.jpg` by the shared
+  builder's worker, never onto the card. Smaller cache files are enlarged with `cc_smooth` ([covercache](covercache.md)).
 - On the main menu's Podcasts row the pane shows `ipod_podcasts` (`No Podcasts` when no show has an episode
   file), after the selection rests there, so a fast turn past does not flash it.
 
@@ -124,8 +134,8 @@ list while it is the one the stock queries last made (`ip_valid`).
 
 ## Settings level
 
-Three rows: Shuffle (Off / Songs), Repeat (Off / One / All), Appearance (Light / Dark). Other settings are
-absent: their setters are not pinned.
+Three rows: Shuffle (Off / Songs), Repeat (Off / One / All), Theme (Light / Dark / System). Other settings
+are absent: their setters are not pinned.
 
 **Shuffle and Repeat are independent**, as the Queue page's two pills ([queue](queue.md)): the Shuffle row
 reads the flag (`pod_shuffle_kind`) and the Repeat row stock's mode (`mclGetPlayMode`), never the combined
@@ -134,17 +144,25 @@ shuffle slider.
 
 ## Appearance
 
-Light is the default. Dark turns only the case behind the wheel and the wheel image (`ipod_wheel_dark`).
-`/mnt/data/m1plus/pod-appearance` holds `0` or `1` (atomic write; missing or malformed is Light; a failed save
-leaves the live appearance).
+Light, the default, is a white screen in a silver case; Dark is white text on black in a black case
+(`ipod_wheel_dark`). System follows the player's Background, Auto included (`pal_light`,
+[accent](accent.md)). The Accent and Tinted do not reach the Pod. `/mnt/data/m1plus/pod-appearance` holds `0` Light,
+`1` Dark or `2` System (atomic write; missing or malformed is Light; a failed save leaves the live theme).
+
+- The colours are in `ip_theme_palette`, except the empty progress track (`ip_bar_grey`) and the shuffle
+  slider's groove (`ip_shuf_strip`). The selection, the battery's fill, the album card's header and the
+  placeholder cover are the same in both.
+- `ip_work` calls `ip_theme_sync`, so a Background change reaches the open Pod. `ip_retheme` renews what was made
+  in the old colours; the track, the view and the lyrics' place stay. Cover Flow compares the background itself.
 
 ## Library artwork
 
 Cover rows use a pool of `IP_ROW_SLOTS` page-owned bitmaps keyed by the record's identity, so a row that stays
-on screen or comes back is not decoded again and never shows another row's cover. At most one decode per tick;
-visible rows come before prefetch; paint only copies. Missing covers go to the shared builder for visible rows
-only and only when it is idle; the Pod stops only its own worker ([covercache](covercache.md)). Without card,
-art or memory the placeholder stays and navigation works.
+on screen or comes back is not decoded again and never shows another row's cover. Visible rows burst within a
+tick budget (`IP_DECODE_BUDGET_MS`) before one-per-tick prefetch; paint only copies. Missing covers copy the
+pre-decoded placeholder and go to the shared builder for visible rows only when it is idle; the Pod stops only
+its own worker ([covercache](covercache.md)). Without card, art or memory the placeholder stays and navigation
+works.
 
 The placeholder (`ipod_placeholder`, from `assets/icons/ipod-placeholder-256.png`, supplied by the user: the
 classic iTunes Cover Flow note) serves everything without art.

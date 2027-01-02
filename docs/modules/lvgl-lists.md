@@ -58,10 +58,11 @@ What every scrolling page drawn by [LVGL](lvgl.md) shares: touch, momentum, cell
 - A page is one file on the stock side: `begin` fills the model and calls `lvl_give`, `act` answers what the list asks
   (`LVL_*`), `work` calls `lvs_work`. The "..." button asks `LVL_MORE`, a held item `LVL_HOLD`: the page answers with
   `lvm_card` or `lvm_sheet` and gets the row taken as `LVL_PICK`. `patch/lvalbums.c` is the example.
-- `lvs_t` holds the pictures: one is decoded a tick (two small ones at rest in a wall), nearest to the middle
-  first. While the list coasts, those where it will stop come first (`lvl_landing`), then the passing ones below
-  400 px a second; at rest also a screen's worth around the view. The shared worker builds missing covers, for a
-  long list only those within `reach` of the view.
+- `lvs_t` holds the pictures: nearest to the middle first, bursting visible tiles up to `LVS_BURST_MAX` within
+  `LVS_BURST_MS` when stationary (progressive multi-tick tiles like playlist mosaics still advance one step per
+  tick). While the list coasts, those where it will stop come first (`lvl_landing`), then the passing ones at one
+  a tick below 400 px a second; at rest also one offscreen cover a tick around the view. The shared worker builds
+  missing covers, for a long list only those within `reach` of the view.
 - An album or Now Playing opens from an item's picture in the same window (`lvs_album`, `lvs_player`, `lvp_play` with
   the page's own way to start the player); `lvs_layers` does their work.
 - A press lights a row or shrinks a grid cover to 96%. Dragging cancels taps and holds.
@@ -71,9 +72,10 @@ What every scrolling page drawn by [LVGL](lvgl.md) shares: touch, momentum, cell
 - The rail and its touch area fit between the navbar and toolbar. All 27 sections fit at 12 px pitch in select
   mode (normally 13 px). Letters bend left by 14 px under the finger, tapering to zero four entries away.
   The bubble follows the finger. Letters return in 150 ms.
-- A pull from rest at the top of a list whose "..." card has Search (the library's Albums, Artists) shows a
-  magnifier and Search in the gap, white past 65 px of the band's travel; a release there opens the card's Search.
-  A release on the way up, short of it, or a fling into the top does nothing.
+- A pull from rest at the top of a list with `m.search` (Albums, Artists, Songs, Playlists, a non-empty playlist
+  or a podcast show) shows a magnifier and Search in the gap, white past 65 px of the band's travel; a release
+  there asks `LVL_PICK` with `search_id`. A folded title counts as the top: the same pull brings it, then the
+  gap. A release on the way up, short of it, or a fling into the top does nothing.
 - Rows of the local song lists and of Albums as a list swipe (`lvl_model.swipe`): right is Play Next, left is
   Favorite / Undo Favorite for a song and Add to Playlist for an album, by the sheet's own code and toasts. More
   than 12 px across, and 1.5 times the travel down, before a drag began makes the contact the row's; the strip
@@ -92,7 +94,8 @@ What every scrolling page drawn by [LVGL](lvgl.md) shares: touch, momentum, cell
   reorder grips. The rows slide right and the bar rises in 200 ms. A tap anywhere on a row asks `LVL_MARK`; swipe,
   hold, "..." and the head's pills do nothing, and the edge pull is refused.
 - The page gives the navbar (`lvs_select`: x or check, "N Selected", the Select All capsule) and up to two bar
-  pills (`lvl_model.bar`, `bar_on` a bit each). The marks are an `m1_sel_t` of [selmode](selmode.md).
+  pills (`lvl_model.bar`, `bar_on` a bit each). `bar_word` puts words in the bar instead, also outside
+  select mode (Files' Cancel and Move Here). The marks are an `m1_sel_t` of [selmode](selmode.md).
 - A grip lifts its row, the others stand aside, the list scrolls at either end; letting it go asks `LVL_DROP`
   (`lvl_drag`).
 - `lvl_model.edit` puts a badge on the head's picture and a pencil by its name; a tap asks `LVL_HEAD`.
@@ -116,7 +119,7 @@ The Albums, album, Artists, Songs and Playlists pages take the [library source](
 - Rows are `src->list`'s deque, which the page destroys. With none, `src->state` picks the spinner (`wf_spin0..7`)
   or the empty, failed or offline text.
 - The page's work callback looks at `gen` every `LS_GEN_MS`: the list is read again when `gen_rows` (or the
-  Downloaded list's `dl_rows`) moved and the page is at rest, else the rows are repainted.
+  Downloaded lists' and a downloaded album's `dl_rows`) moved and the page is at rest, else the rows are repainted.
 - `ls_cover_wait` schedules retries every `LS_COVER_MS` up to `LS_COVER_POLLS` per batch.
   Pending covers show a spinner until arrival or timeout. Playlists recheck one cached mosaic per
   idle tick and keep partial artwork until its keys change.

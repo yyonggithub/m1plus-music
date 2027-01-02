@@ -1,4 +1,4 @@
-/* The track rows' "..." menu: Play Next, Play After, Add to Playlist, Favorite, Get Info (patch/rowmenu.c, docs/modules/rowmenu.md).
+/* The track rows' "..." menu (patch/rowmenu.c, docs/modules/rowmenu.md).
  * Shared by the pages of songs: the page's view shows the rows it is given (rowmenu_bind_view) and hands a tapped one back (rowmenu_tap).
  */
 #pragma once
@@ -28,26 +28,43 @@ typedef void (*rowmenu_queue_fn)(int row, int act);
 #define RMA_NEXT 4
 #define RMA_AFTER 5
 #define RMA_SELECT 6 /* the album page's Select */
+#define RMA_FAV 7 /* Favorite / Undo Favorite on a source album page */
+#define RMA_ARTIST 8 /* Go to Artist on the album page */
+#define RMA_INFO 9 /* Album Info (review) on a TIDAL album page */
+#define RMA_DELETE_DL 10 /* Remove downloaded album tracks on a TIDAL album page */
+#define RMA_CANCEL_DL 11 /* a row of TIDAL's Downloading page */
+#define RMA_EXPORT 12 /* a downloaded TIDAL album (patch/tdexport.h) */
 /* A row of a sheet opened with rowmenu_open_rows: its words, its glyph and the act it calls back with; text NULL (RM_GROUP) is a group break: a hairline between two groups, none inside one. */
 typedef struct {
     const char *text, *glyph;
     int act;
 } rowmenu_row_t;
 #define RM_GROUP {(const char *)0, (const char *)0, -1}
+#define RM_PAGE (-2) /* the act of a break after which the sheet's second page starts (the track sheet only) */
 
-#define RM_RED_GLYPH "pod_ic_remove_red" /* Remove from Playlist: its words are red too */
+#define RM_RED_GLYPH "pod_ic_remove_red" /* Remove from Playlist / Queue */
+#define RM_TRASH_GLYPH "pod_ic_trash_red" /* Remove Download on a sheet */
+#define RM_TRASH_CARD_GLYPH "pod_ic_vstrash" /* and on a card */
+int rowmenu_red(const char *glyph); /* one of those: the row's words are red too */
 
-/* The page shows the menu: n rows, translated, and RM_GROUP breaks, as the popup or as the sheet; rows NULL: the menu closes. A row tapped is
+/* The page shows the menu: n rows, translated, and RM_GROUP / RM_PAGE breaks, as the popup or as the sheet; rows NULL: the menu closes. A row tapped is
  * rowmenu_tap with its act; one closed by a touch beside it rowmenu_close. */
 typedef void (*rowmenu_show_fn)(const rowmenu_row_t *rows, int n, int popup);
 
+#define RM_SLOTS \
+    11 /* internal row slots: 0..6 (RM_ROWS) + Radio (7), Go to Album (8), Go to Artist (9), TIDAL Add to Playlist (10) */
+#define RM_RADIO_ROW 7
+#define RM_ALBUM_ROW 8
+#define RM_ARTIST_ROW 9
+#define RM_TD_ADD_ROW 10
+
 struct rowmenu {
     rowmenu_show_fn show;
-    const char *text[RM_ROWS],
+    const char *text[RM_SLOTS],
         *glyph
-            [RM_ROWS]; /* by row: 0 Play Next, 1 Play After, 2 Add to Playlist, 3 Favorite, 4 Get Info, RM_PIN_ROW, RM_REMOVE_ROW */
+            [RM_SLOTS]; /* by row: 0 Play Next, 1 Play After, 2 Add to Playlist, 3 Favorite, 4 Get Info, RM_PIN_ROW, RM_REMOVE_ROW, RM_RADIO_ROW, RM_ALBUM_ROW, RM_ARTIST_ROW */
     int popup; /* shown as the popup, not as the sheet */
-    signed char act[RM_ROWS]; /* what row i calls back with (rowmenu_open_rows) */
+    signed char act[RM_SLOTS]; /* what row i calls back with (rowmenu_open_rows) */
     void *
         rows; /* a deque of one stSongInfo, the row the open menu is for (a copy: the page's list may be replaced under the menu) */
     int fav; /* the open menu's row is a favourite (stock myfav) */
@@ -63,6 +80,7 @@ struct rowmenu {
     rowmenu_remove_fn remove; /* the page's Remove from Playlist (rowmenu_set_remove), NULL: the page has no such row */
     int rm_row; /* the open menu has the Remove from Playlist row */
     int no_next; /* set by the page before each rowmenu_open_src: the track sheet leaves out Play Next and Play After and the break before them (the Folders page when upnext_add would refuse) */
+    int no_album; /* set by the album page: omit Go to Album on a track sheet inside its own album */
     int dl; /* the third row's action for a source: LS_ACT_DOWNLOAD / LS_ACT_CANCEL_DL / LS_ACT_DELETE_DL */
 };
 
@@ -102,12 +120,12 @@ static inline int rowmenu_on(const rowmenu_t *rm) { return rm->on; }
 void *rowmenu_make_bmp(void *win, const char *image, unsigned size, unsigned rgb);
 
 /* Opens the sheet for the row `row` whose record is `rec`; `add` is the page's Add to Playlist; src is the row's library source (NULL or &lib_stock: the card's library).
- * 1 when the menu is open, 0 when it cannot be (not bound, open already, no memory). The five rows: Play Next, Play After (the source's queue record through upnext_add; an undownloaded DSD row asks
+ * 1 when the menu is open, 0 when it cannot be (not bound, open already, no memory). A source's rows: Play Next, Play After (the source's queue record through upnext_add; an undownloaded DSD row asks
  * "Download to Play?" first), Download / Cancel Download / Remove Download by the row's state, Favorite / Undo Favorite (the source's star), Get Info (the page for the source's data). */
 int rowmenu_open_src(rowmenu_t *rm, int row, void *rec, rowmenu_add_fn add, const lib_src_t *src);
 
 /* Closes the menu and drops the row copy. */
 void rowmenu_close(rowmenu_t *rm);
 
-/* The page's Remove from Playlist (a stock playlist's songs page, patch/songs.c): the sheet then has the row last (after Pin Song when that shows) for a playlist song record (PL_SONG_ROW). Call after rowmenu_bind_view; NULL takes it away. */
+/* The page's Remove from Playlist (a stock playlist's songs page, patch/songs.c): the sheet then has the row last for a playlist song record (PL_SONG_ROW). Call after rowmenu_bind_view; NULL takes it away. */
 void rowmenu_set_remove(rowmenu_t *rm, rowmenu_remove_fn fn);

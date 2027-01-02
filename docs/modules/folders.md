@@ -56,8 +56,10 @@ file's is its library album's cache file, a folder's the album of the first libr
 Only our [cache](covercache.md) is used and nothing is built: a `cover.jpg` or embedded art the library's covers
 lack, and files the library does not hold, show the glyph.
 
-One lookup a tick, rows in view only, never while the list moves; each is one `toolsQueryDbTable` range query on
-`fileurl` (a path over 300 bytes is not asked), so no library list is copied.
+Each directory level runs one `toolsQueryDbTable` prefix query (`fol_dir_covers`) on `fileurl` to map its direct
+files and folders to their album cover keys in memory without touching cover files (cache-file checks are deferred
+to visible rows; paths over 300 bytes and `.m3u8` levels fall back to per-row `fo_album_of`), so no library list
+is copied and scrolling triggers no further SQLite scans.
 
 ### Levels and play
 
@@ -65,7 +67,7 @@ One lookup a tick, rows in view only, never while the list moves; each is one `t
   keeps `msg_notfile`.
 - On return to the front the list is read again if another query replaced it.
 - **Play** is the first audio file in order; **Shuffle** a random file with Shuffle on ([shuffle](shuffle.md)).
-  A file's tap plays in order from it; a playlist file's track keeps the mode.
+  A tap starts at that file. Music keeps the play mode. [Spoken audio](shuffle.md#apple-style-shuffle) starts in order.
 
 ### Order
 
@@ -114,8 +116,8 @@ the UI thread and returns a new deque; NULL when nothing was found or memory ran
 A held row opens its sheet ([rowmenu](rowmenu.md)). No hold in select mode, at the root or on a playlist file's
 row; rows inside a playlist file get the track sheet.
 
-- **An audio file**: the track sheet (Pin Song, Add to Playlist, Favorite, Get Info | Play Next, Play After).
-  The record has a file name and no tags; Favorite keys on file name, url and CUE times.
+- **An audio file**: the [track sheet](rowmenu.md). The record has a file name and no tags, so there is no Go to Album or
+  Go to Artist; Favorite keys on file name, url and CUE times.
 - **A folder**: Play, Shuffle | Pin Folder / Unpin Folder (only where `pins_folder_ok`), Add to Playlist | Play
   Next, Play After.
   - **Add to Playlist**, **Play Next** and **Play After** use `fol_expand` recursively; none:

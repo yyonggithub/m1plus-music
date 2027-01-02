@@ -18,7 +18,9 @@ Adding a hook:
 - **Startup is critical.** Home init needs the crash marker. Hooks Memory Playback reaches at boot
   (tag reader, `mclStartPlayer`, library queries, player EQ filter) run stock's work first or pass
   through, and touch nothing else. EQ filter: one flash file read per track; passes DSD and kill
-  switch through. `mclStartPlayer` with no radio running: one comparison.
+  switch through. `mclStartPlayer` with no radio running: for music without an active speed override,
+  a prefix check and flag checks only; for a resumed podcast or audiobook (kill switch absent), one
+  bounded speed-table read and `mclSetPlaySpeed`.
 - **Keep each hook in scope:**
   - Tidal-icon recovery: only while `/mnt/data/m1plus-bad` exists.
   - Home ready path: changes the language's CJK cmap field and glyph-cache size, repeated by a timer
@@ -28,7 +30,7 @@ Adding a hook:
     untouched; album queries use track order so the first track supplies row and cover.
   - Scan hook: skips dot-folders (not on the boot path).
   - Scan's tag read (`st_scan_info`, `st_tag_close`): stock's calls alone with the kill switch present, read once a scan;
-    outside a scan the second is one comparison, also at boot ([sorttags](sorttags.md)).
+    outside a scan and [Get Info](songinfo.md#the-tags) the second is two comparisons, also at boot ([sorttags](sorttags.md)).
   - Scan finish hook: runs stock's refresh first, then writes one small record when the scan was not
     cancelled ([libupdate](libupdate.md)); not on the boot path.
   - Battery hook: runs stock first from the first status refresh. Only an enabled percentage setting
@@ -46,6 +48,10 @@ Adding a hook:
   - Pull-down hook: runs stock's init first (fallback when LVGL Control Center is unavailable or kill
     switch is on), after writing the "inside settings" flags (`syssetinto_flag`, `playsetinto_flag`)
     from the window stack.
+  - Playing cover hooks (`cc_play_embedded`, `cc_play_folder`, boot-reachable): pass straight to stock
+    before `home_ready()` or on kill switch; never lock `parse_cover_mutex` (stock already holds it),
+    use a private temp file and fall back to stock on unsupported or corrupt input
+    ([covercache](covercache.md)).
 
 ## Bluetooth and hciplayer
 

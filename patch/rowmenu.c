@@ -13,6 +13,11 @@
 #include "i18n.h"
 #include "upnext.h"
 #include "songinfo.h"
+#include "albums.h"
+#include "entries.h"
+#include "sbsrc.h"
+#include "tdsrc.h"
+#include "lvtd.h"
 #include "rowmenu.h"
 #include "songops.h"
 #include "pins.h"
@@ -132,7 +137,12 @@ static void rm_download(rowmenu_t *rm) {
     int what = rm->dl;
     rm->rows = (void *)0;
     rowmenu_close(rm);
-    if (rec && src && src->act) src->act(src, rec, what);
+    if (rec && src && src->act) {
+        if (what == LS_ACT_DELETE_DL)
+            ls_remove_dl(src, rec);
+        else
+            src->act(src, rec, what);
+    }
     if (rows) deque_destroy(rows);
 }
 
@@ -194,8 +204,65 @@ static void rm_info(rowmenu_t *rm) {
     if (rows) deque_destroy(rows);
 }
 
+/* Add to Playlist for a server track: the picker of the user's own playlists there. */
+static void rm_pl_add(rowmenu_t *rm) {
+    void *rows = rm->rows, *rec = rows ? deque_at(rows, 0) : (void *)0;
+    const lib_src_t *src = rm->src;
+    char id[64];
+    id[0] = 0;
+    if (rec && ls_pl(src) && src->rec_id) snprintf(id, sizeof id, "%s", src->rec_id(src, rec));
+    rm->rows = (void *)0;
+    rowmenu_close(rm);
+    if (rows) deque_destroy(rows);
+    if (id[0]) ls_pl_pick(src, id, "");
+}
+
+/* Go to Track Radio for a TIDAL track. */
+static void rm_radio(rowmenu_t *rm) {
+    void *rows = rm->rows, *rec = rows ? deque_at(rows, 0) : (void *)0;
+    const lib_src_t *src = rm->src;
+    char id[SBA_ID], title[SBA_TEXT];
+    id[0] = title[0] = 0;
+    if (rec && src == &lib_td && src->rec_id) {
+        snprintf(id, sizeof id, "%s", src->rec_id(src, rec));
+        snprintf(title, sizeof title, "%s", cc_str(rec, REC_TITLE));
+    }
+    rm->rows = (void *)0;
+    rowmenu_close(rm);
+    if (rows) deque_destroy(rows);
+    if (id[0]) tds_open_radio(0, id, title);
+}
+
+/* Go to Album (artist=0) / Go to Artist (artist=1). */
+static void rm_goto(rowmenu_t *rm, int artist) {
+    void *rows = rm->rows, *rec = rows ? deque_at(rows, 0) : (void *)0, *d = (void *)0;
+    const lib_src_t *src = rm->src;
+    rm->rows = (void *)0;
+    rowmenu_close(rm);
+    if (rec && !src) {
+        int ok = pm_goto_names(cc_str(rec, REC_ALBUM), cc_str(rec, REC_ARTIST), artist);
+        deque_destroy(rows);
+        if (!ok) pod_toast(TR("Not found"));
+        return;
+    }
+    if (rec && src == &lib_td)
+        d = artist ? tds_track_artist(rec) : tds_track_album(rec);
+    else if (rec && src == &lib_nd)
+        d = artist ? sbs_track_artist(rec) : sbs_track_album(rec);
+    if (rows) deque_destroy(rows);
+    if (!d) {
+        pod_toast(TR("Not found"));
+        return;
+    }
+    if (artist)
+        albums_open_src(src, deque_at(d, 0));
+    else
+        album_open_src(src, 0, deque_at(d, 0));
+    deque_destroy(d);
+}
+
 void rowmenu_tap(rowmenu_t *rm, int k) {
-    if (!rm->open || k < 0 || k >= RM_ROWS) return;
+    if (!rm->open || k < 0 || k >= RM_SLOTS) return;
     if (rm->alt) { /* a page's own rows: the page does the act once the sheet is gone */
         rowmenu_queue_fn fn = rm->queue;
         int row = rm->row, act = rm->act[k];
@@ -205,6 +272,12 @@ void rowmenu_tap(rowmenu_t *rm, int k) {
     }
     if (k == RM_REMOVE_ROW) {
         rm_remove(rm);
+    } else if (k == RM_TD_ADD_ROW) {
+        rm_pl_add(rm);
+    } else if (k == RM_RADIO_ROW) {
+        rm_radio(rm);
+    } else if (k == RM_ALBUM_ROW || k == RM_ARTIST_ROW) {
+        rm_goto(rm, k == RM_ARTIST_ROW);
     } else if (k == RM_PIN_ROW) {
         if (rm->pin) rm_pin_song(rm);
     } else if (rm->src && k == 2) {
@@ -231,14 +304,18 @@ void rowmenu_tap(rowmenu_t *rm, int k) {
     }
 }
 
-/* Shows the rows of `seq`, top to bottom: row indices, RM_BREAK between two groups. */
+/* Shows the rows of `seq`, top to bottom: row indices, RM_BREAK between two groups, RM_NEW_PAGE between two pages. */
 #define RM_BREAK (-1)
+#define RM_NEW_PAGE (-2)
 
 static void rm_layout(rowmenu_t *rm, const signed char *seq, int len) {
-    rowmenu_row_t rows[2 * RM_ROWS] = {{(const char *)0, (const char *)0, 0}};
+    rowmenu_row_t rows[2 * RM_SLOTS] = {{(const char *)0, (const char *)0, 0}};
     int i;
     for (i = 0; i < len; ++i)
-        if (seq[i] != RM_BREAK) rows[i] = (rowmenu_row_t){TR(rm->text[(int)seq[i]]), rm->glyph[(int)seq[i]], seq[i]};
+        if (seq[i] >= 0)
+            rows[i] = (rowmenu_row_t){TR(rm->text[(int)seq[i]]), rm->glyph[(int)seq[i]], seq[i]};
+        else
+            rows[i].act = seq[i] == RM_NEW_PAGE ? RM_PAGE : -1;
     rm->show(rows, len, rm->popup);
 }
 
@@ -248,7 +325,7 @@ static void rm_words(rowmenu_t *rm, int k, const char *text, const char *glyph) 
 }
 
 int rowmenu_open_rows(rowmenu_t *rm, int row, const rowmenu_row_t *rows, int n, rowmenu_queue_fn fn) {
-    signed char seq[2 * RM_ROWS];
+    signed char seq[2 * RM_SLOTS];
     int i, k = 0, len = 0;
     if (!rm->on || rm->open || !fn) return 0;
     for (i = 0; i < n && len < (int)sizeof seq; ++i) {
@@ -256,7 +333,7 @@ int rowmenu_open_rows(rowmenu_t *rm, int row, const rowmenu_row_t *rows, int n, 
             seq[len++] = RM_BREAK;
             continue;
         }
-        if (k >= RM_ROWS) break;
+        if (k >= RM_SLOTS) break;
         rm_words(rm, k, rows[i].text, rows[i].glyph);
         rm->act[k] = (signed char)rows[i].act;
         seq[len++] = (signed char)k++;
@@ -304,6 +381,10 @@ void rowmenu_bind_view(rowmenu_t *rm, int popup, rowmenu_show_fn show) {
     rm->show = show, rm->popup = popup;
     rm->on = rm->alt = 1; /* (alt: the track sheet's words are set as it first opens) */
     rm_words(rm, RM_REMOVE_ROW, "Remove from Playlist", RM_RED_GLYPH);
+    rm_words(rm, RM_RADIO_ROW, "Go to Track Radio", "pod_ic_sh_radio");
+    rm_words(rm, RM_ALBUM_ROW, "Go to Album", "player_albuminfo");
+    rm_words(rm, RM_ARTIST_ROW, "Go to Artist", "player_songerinfo");
+    rm_words(rm, RM_TD_ADD_ROW, "Add to Playlist", "rm_ic_add");
 }
 
 void rowmenu_free(rowmenu_t *rm) {
@@ -311,12 +392,17 @@ void rowmenu_free(rowmenu_t *rm) {
     memset(rm, 0, sizeof *rm);
 }
 
+int rowmenu_red(const char *glyph) {
+    return glyph &&
+           (!strcmp(glyph, RM_RED_GLYPH) || !strcmp(glyph, RM_TRASH_GLYPH) || !strcmp(glyph, RM_TRASH_CARD_GLYPH));
+}
+
 /* The third row's words and glyph: Add to Playlist for the stock library; for a source Download, Cancel Download (waiting or running) or Remove Download (on the card). */
 static void rm_third(rowmenu_t *rm, const ls_row_t *x) {
     const char *text = "Add to Playlist", *icon = "rm_ic_add";
     if (rm->src) {
         if (x->dl == LS_DL_DONE)
-            text = "Remove Download", icon = "pc_ic_trash", rm->dl = LS_ACT_DELETE_DL;
+            text = "Remove Download", icon = RM_TRASH_GLYPH, rm->dl = LS_ACT_DELETE_DL;
         else if (x->dl == LS_DL_WAIT || x->dl == LS_DL_ACTIVE)
             text = "Cancel Download", icon = "rm_ic_cxdl", rm->dl = LS_ACT_CANCEL_DL;
         else
@@ -325,22 +411,38 @@ static void rm_third(rowmenu_t *rm, const ls_row_t *x) {
     rm_words(rm, 2, text, icon);
 }
 
-/* The track sheet's rows in three groups: Pin Song / Unpin Song (a song of the card: no source, a path the pins can hold), Add to Playlist (a source's Download row), Favorite, Get Info | Play Next,
- * Play After (left out when the page sets no_next) | Remove from Playlist (a page that has it, rowmenu_set_remove, for a playlist song record: PL_SONG_ROW). */
+/* Where the song leads, where it can go and the queue on the first page, the rest on the second, what removes it last. Every list has these pages, whatever rows a song lacks. */
 static void rm_track_rows(rowmenu_t *rm, void *rec) {
+    const lib_src_t *src = rm->src;
     const char *path = cc_str(rec, REC_PATH);
-    signed char seq[2 * RM_ROWS];
-    int len = 0;
-    rm->pin = !rm->src && pins_song_ok(path, I(rec, REC_CUE_START));
-    if (rm->pin) {
+    signed char seq[2 * RM_SLOTS];
+    int len = 0, td = src == &lib_td, nd = src == &lib_nd;
+    int dl = src && src->caps & LS_CAP_DOWNLOAD, gone = dl && rm->dl == LS_ACT_DELETE_DL;
+    int id = (td || nd) && src->rec_id(src, rec)[0];
+    int album = td ? tds_track_has_album(rec) : nd ? sbs_track_has_album(rec) : !src && *cc_str(rec, REC_ALBUM);
+    int artist = td ? tds_track_has_artist(rec) : nd ? sbs_track_has_artist(rec) : !src && *cc_str(rec, REC_ARTIST);
+    rm->pin = !src && pins_song_ok(path, I(rec, REC_CUE_START));
+    rm->rm_row = rm->remove && ((!src && PL_SONG_ROW(rec)) || ls_pl(src));
+    if (album && !rm->no_album) seq[len++] = RM_ALBUM_ROW;
+    if (artist) seq[len++] = RM_ARTIST_ROW;
+    if (!src)
+        seq[len++] = 2;
+    else if (ls_pl(src) && id)
+        seq[len++] = RM_TD_ADD_ROW;
+    seq[len++] = 3;
+    if (!rm->no_next) seq[len++] = RM_BREAK, seq[len++] = 0, seq[len++] = 1;
+    seq[len++] = RM_NEW_PAGE;
+    if (rm->pin) { /* (a song of the card whose path the pins can hold) */
         int has = pins_has_song(path, I(rec, REC_CUE_START));
         rm_words(rm, RM_PIN_ROW, has ? "Unpin Song" : "Pin Song", has ? "rm_ic_unpin" : "rm_ic_pin");
         seq[len++] = RM_PIN_ROW;
     }
-    rm->rm_row = !rm->src && rm->remove && PL_SONG_ROW(rec);
-    seq[len++] = 2, seq[len++] = 3, seq[len++] = 4;
-    if (!rm->no_next) seq[len++] = RM_BREAK, seq[len++] = 0, seq[len++] = 1;
-    if (rm->rm_row) seq[len++] = RM_BREAK, seq[len++] = RM_REMOVE_ROW;
+    if (td && id) seq[len++] = RM_RADIO_ROW;
+    if (dl && !gone) seq[len++] = 2;
+    seq[len++] = 4;
+    if (gone || rm->rm_row) seq[len++] = RM_BREAK;
+    if (gone) seq[len++] = 2;
+    if (rm->rm_row) seq[len++] = RM_REMOVE_ROW;
     rm_layout(rm, seq, len);
 }
 
@@ -351,10 +453,14 @@ int rowmenu_open_src(rowmenu_t *rm, int row, void *rec, rowmenu_add_fn add, cons
     ls_row_t x;
     if (src == &lib_stock) src = (const lib_src_t *)0;
     if (!rm->on || rm->open || !rec) return 0;
-    if (rm->alt) { /* rowmenu_open_rows was the last: the track sheet's words again (rows 2, 3 and 5 are set below at every open; row 6 is never reworded: no such sheet has seven rows) */
+    if (rm->alt) { /* rowmenu_open_rows was the last: the track sheet's words again (rows 2, 3 and 5 are set below at every open) */
         rm_words(rm, 0, "Play Next", "rm_ic_next");
         rm_words(rm, 1, "Play After", "rm_ic_after");
         rm_words(rm, 4, "Get Info", "rm_ic_info");
+        rm_words(rm, RM_RADIO_ROW, "Go to Track Radio", "pod_ic_sh_radio");
+        rm_words(rm, RM_ALBUM_ROW, "Go to Album", "player_albuminfo");
+        rm_words(rm, RM_ARTIST_ROW, "Go to Artist", "player_songerinfo");
+        rm_words(rm, RM_TD_ADD_ROW, "Add to Playlist", "rm_ic_add");
         rm->alt = 0;
     }
     d = so_row_deque(rec); /* a copy (the page's list may be replaced while the menu is open) */
@@ -368,7 +474,7 @@ int rowmenu_open_src(rowmenu_t *rm, int row, void *rec, rowmenu_add_fn add, cons
     rm->src = src;
     rm->fav = src ? x.fav != 0 : checkFavExist(rec) != 0; /* (the sheet shows the state of this row now) */
     rm_third(rm, &x);
-    rm_words(rm, 3, rm->fav ? "Undo Favorite" : "Favorite", rm->fav ? "rm_ic_unfav" : "rm_ic_fav");
+    rm_words(rm, 3, ls_fav_word(src, rm->fav), rm->fav ? "rm_ic_unfav" : "rm_ic_fav");
     rm_track_rows(rm, rec);
     rm->rows = d, rm->row = row, rm->add = add, rm->open = 1;
     return 1;

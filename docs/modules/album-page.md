@@ -31,11 +31,12 @@ and Play; the tracks (number, title, favourite star, "..."); a footer with the t
 
 - The playing track (stock `is_playing`, pinned in `SONGS_PINS`) has three moving bars in place of its number.
   Their redraws do not count as motion (`LVU_AMBIENT`), so the host's timer still rests.
-- A track's "..." or a long press opens the [row menu](rowmenu.md): Pin Song, Add to Playlist, Favorite, Get
-  Info | Play Next, Play After.
-- The navbar "..." card: **Select** | **Pin Album** / **Unpin Album** (an album with a title; [pins](pins.md)),
-  **Add to Playlist** (every track) | **Play Next**, **Play After**. A server's album has **Download Album**
-  alone, once its tracks are loaded.
+- A track's "..." or a long press opens the [row menu](rowmenu.md), without Go to Album.
+- The navbar "..." card: **Select**, **Go to Artist** (when the album has an artist) | **Pin Album** /
+  **Unpin Album** (an album with a title; [pins](pins.md)), **Add to Playlist** (every track) | **Play Next**,
+  **Play After**. A server's album (`lvt_srv_rows`) has **Go to Artist** (when known), **Favorite** | **Play Next**,
+  **Play After** (the songs that can play now: all, or offline those on the card) | **Download**, **Album Info**
+  (TIDAL) | **Remove Download** (a downloaded album).
 - Year is the first track year in 1000..2999. CUE titles use the file name.
 - Numbers are positions in the list (in the disc, for a multi-disc album), not track tags. Discs come from
   `REC_DISC` (`songtable.cd_num`): stock's TagLib packs the disc into the high half of `taglib_tag_track` at
@@ -75,10 +76,10 @@ scrolls; the status bar takes its top row. Tones are cached in RAM only, 64 entr
 Track taps, Play and Shuffle use `so_play` inside `na_arm` / `na_disarm` ([nextalbum](nextalbum.md)). A missing
 starting file shows "Storage unavailable"; an unresolved queue starts nothing and changes no play mode.
 
-Play and track taps set an in-order mode: Shuffle and Repeat one become List play; List play and Repeat all are
-kept. Shuffle picks a random start and sets stock Shuffle mode. **Select** opens the Songs page in select mode on
-the album's tracks (`lvsongs_select`, [songs](songs.md)); the album stays under it and is read again when that
-list closes.
+A track tap keeps the play mode. Play sets an in-order mode: Shuffle and Repeat one become List play; List play and
+Repeat all are kept. Shuffle picks a random start and sets stock Shuffle mode. **Select** opens the Songs page in
+select mode on the album's tracks (`lvsongs_select`, [songs](songs.md)); the album stays under it and is read again
+when that list closes.
 
 `pod_open_player` follows the stock row handler's navigation: with `songerinfoflag` (`0xa08e57`) set it removes
 windows above an existing `playing_page`, closes that page, then opens Now Playing. The pop loop is bounded at

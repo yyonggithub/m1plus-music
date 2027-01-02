@@ -1,6 +1,6 @@
 # Streaming & Online Services
 
-Stream internet radio stations, connect to your self-hosted Subsonic music server, log listening history to ListenBrainz and Last.fm, and reach Tidal.
+Stream radio and music from Subsonic, Tidal and NetEase Cloud Music, and scrobble to ListenBrainz and Last.fm.
 
 ## Internet Radio
 
@@ -19,71 +19,73 @@ Open **My Stations → …** to organize your saved stations (stored in `Radio/f
 - **Edit:** Press and drag the **three-bar handle** on the right of a station to reorder it immediately (the list scrolls near the edges), or tick stations and tap the trash can to remove them. Tap the top-left checkmark when done. (In grid view, Edit temporarily switches to a list and restores the grid on Done.)
 - **Add by URL:** Enter a stream URL (`http://` or `https://`) and station name.
 - **Import from Card:** Copy `.m3u`, `.m3u8` or `.pls` files into `Radio/` on the card, then choose **Import from Card** to merge new stations without modifying your source files.
-- **Grid / List:** Switch views. **Recently Played** has the same, plus **Clear History**. You can also touch and hold any station to **Remove from My Stations**.
+- **Grid / List:** Switch views. **Recently Played** has the same, plus **Clear History** (asks first). You can also touch and hold any station to **Remove from My Stations**.
 
 ## Subsonic (Navidrome, Gonic, Airsonic)
 
-Open **Extras → Subsonic** to browse, stream and cache music from any Subsonic-compatible server, such as [Navidrome](https://www.navidrome.org), [Gonic](https://github.com/sentriz/gonic) or [Airsonic-Advanced](https://github.com/airsonic-advanced/airsonic-advanced).
+Open **Extras → Subsonic** over Wi-Fi to browse, stream and cache music from any Subsonic-compatible server, including [Navidrome](https://www.navidrome.org), [Gonic](https://github.com/sentriz/gonic) or [Airsonic-Advanced](https://github.com/airsonic-advanced/airsonic-advanced).
 
 <!-- shots: subsonic-root, subsonic-folders, subsonic-signin | From left: Subsonic library hub, server folder browser, and Add Server sign-in card. -->
 
 ### Connect a server
 
-1. Connect to Wi-Fi and open **Extras → Subsonic → Add Server**.
-2. Enter your server address (`http://` or `https://`, ports and subpaths supported), username and password, then tap **Sign In**.
-3. Browse right away while the library, covers and artist photos sync in the background.
+1. Open **Extras → Subsonic → Add Server**.
+2. Enter the server address (`http://` or `https://`, with ports and subpaths), username and password, then tap **Sign In**.
+3. Browse while the library, covers and artist photos sync in the background.
 
-> **Note:** Self-signed or untrusted HTTPS certificates are not supported. Use trusted HTTPS whenever possible (plain HTTP only on a trusted home network), and use a dedicated server account: the card stores a sign-in token, not the password, in `.m1plus/subsonic.conf`, and anyone with it can access the server. Leave the password field blank when editing the address or username to keep the existing token.
+> **Note:** Self-signed or untrusted HTTPS certificates are not supported. Use trusted HTTPS (plain HTTP only on a trusted home network) and a dedicated account: the card stores a sign-in token, not the password, in `.m1plus/subsonic.conf`; anyone with it can access the server. Leave the password blank when editing the address or username to keep the token.
 
 ### Browse, stream and download offline
 
-- Browse **Albums**, **Artists**, **Songs**, **Playlists**, **Folders** (the server's own directory tree, with instant cached views that refresh in the background) and **Favorites** (two-way synced with server stars), or tap the magnifier to search.
-- **Folders** starts with an A–Z index (or your music folders, if there are several). A level with songs offers **Play** and **Shuffle**.
-- A song's **…** menu has **Play Next**, **Play After**, **Download**, **Favorite** and **Get Info**. The line under the title shows the sync age or progress, **Not Connected**, or the songs downloading.
-- Streams play the original file with no transcoding. Tapping a DSD track asks **Download to Play?**.
-- Songs played for half their length or four minutes are reported back to the server (updating play counts and server-side scrobblers while Wi-Fi is connected).
-- **Download for offline listening:** Choose **… → Download Album** on an album, **… → Download Playlist** on a playlist, or **… → Download** on a song. Files save to `Subsonic/<artist>/<album>/` and also appear in your local library. Open **Downloaded** to view finished tracks and the **Downloading** queue (one at a time; open Subsonic on Wi-Fi to resume after a restart). Songs not downloaded are dimmed when offline.
-- A song's **…** menu offers **Cancel Download** or **Remove Download**; **Clear** beside **Downloading** cancels the queue but keeps finished files.
-- Open the main Subsonic page's **…** menu for **Sync Now** and **Server Settings** (edit account or **Sign Out**—signing out clears the cache while keeping finished downloads).
+- The Subsonic page opens **Albums**, **Artists**, **Songs**, **Playlists**, **Genres**, **Folders** (the server's directory tree), **Favorites** (two-way synced with server stars) and **Downloads**, with shelves for **Recently Added**, **Recently Played** and **Most Played** albums below. Tap the magnifier to search.
+- **Songs:** **…** sorts by **Recently Added**, **Title**, **Artist** or **Album** (saved across opens); pull down to filter.
+- **Artists:** A page shows the photo, **Play** (top tracks in order), **Info** (biography), then the first five **Top Tracks** and **Albums**, newest first; heading arrows open the whole list, and **…** has **Go to Artist Radio** and **Favorite**. Without top tracks there is no **Play**.
+- **Folders** starts with an A–Z index (or your music folders if there are several); a level with songs offers **Play** and **Shuffle**.
+- A song's **…** has two pages: **Go to Album**, **Go to Artist**, **Add to Playlist**, **Favorite**, **Play Next** and **Play After** | **Download** and **Get Info** (swipe left). An album's **…** has **Go to Artist**, **Favorite**, **Play Next**, **Play After** and **Download**. The line under the title shows sync progress, **Not Connected** or downloading songs; **Sync Now** in Server Settings shows the last sync time.
+- **Autoplay** adds similar songs when the last queued song starts; it is off by default in **… → Server Settings**.
+- The next song loads while one plays, so **Gapless** and **Crossfade** work and a short Wi-Fi loss does not stop playback. Heard songs stay on the card and play offline next time. Set **Audio Cache Size** in **Server Settings** (512 MB to 16 GB, 1 GB initially) or use **Clear Audio Cache**.
+- Lyrics come from the server when available and save as `.lrc` beside a downloaded song. Streams play the original file without transcoding; tapping a DSD track asks **Download to Play?**. Plays lasting half the song or four minutes are reported to the server while Wi-Fi is connected.
+- **Favorites and playlists:** Star albums and artists from their **…** pages. In **Playlists**, **+** creates one; long-press your own to **Rename** or delete it. Use **… → Add to Playlist** on a song (or in Now Playing), and **Remove from Playlist** inside your own playlists. Shared playlists are read only.
+- **Downloads:** Use **… → Download** on an album, playlist or song; files save to `Subsonic/<artist>/<album>/` and join your local library. **Downloads** has **Songs** / **Albums** views (via **…**), ordering and filtering, and a **Downloading** queue (one at a time; open Subsonic on Wi-Fi to resume after restart). Long-press a downloaded album for **Remove Download** (asks). A song's **…** offers **Cancel Download** or **Remove Download**; **Clear** beside **Downloading** cancels the queue but keeps finished files. Offline, undownloaded songs are dimmed.
+- The main **…** menu has **Sync Now** and **Server Settings** (account, Autoplay, audio cache, **Sign Out**; signing out clears the cache but keeps downloads). **Downloads** lists files for the signed-in server and user; other accounts' files remain on the card and reappear when you return.
 
-> **Limits:** Subsonic lists hold up to 10,000 songs; playlists and favourites hold up to 3,000 songs; a single play queue holds up to 500 songs (from the tapped song in a longer list).
+> **Limits:** Subsonic lists hold up to 10,000 songs; playlists and favourites up to 3,000; a play queue up to 500 (from the tapped song in a longer list).
 
 ## NetEase Cloud Music
 
-Open **Extras → NetEase Cloud Music** over Wi-Fi to browse your account, stream songs and keep music offline. NetEase pages follow M1+ Music's appearance settings (**Black**, **Light**, **Auto**, **Accent** and **Tinted**), and the same screens appear in both Dark and Light. NetEase collections are read-only on this player: browsing, playback, liked indicators, local cache, downloads and export are available, while playlist/album/like writes are disabled. NetEase music stays separate from your local library, Favorites, playlists, pinned items and listening history.
+Open **Extras → NetEase Cloud Music** over Wi-Fi to browse your account, stream and cache songs. Its pages follow M1+ Music's appearance settings in Dark and Light. Collections are read-only: browsing, playback, liked indicators, cache, downloads and export work, while playlist, album and like writes are disabled. NetEase is separate from your local library, Favorites, playlists, pins and history.
 
 <!-- shots: netease, netease-light | From left: the signed-in NetEase Cloud Music page in Dark and Light. -->
 
 ### Sign in and account
 
-- On the signed-out screen tap **Scan with NetEase Cloud Music** (or **… → Scan with NetEase Cloud Music**) and scan the QR code with the NetEase Cloud Music app. **Refresh QR Code** requests a new code after expiry; the page shows scanned and expired states; confirm the sign-in on your phone. The QR code stays black on a white card in both Dark and Light so it remains scannable.
-- To sign in with a cookie instead, create `.m1plus/netease-cookie-import.txt` on the card (up to 16 KiB, optional `Cookie:` prefix, `;`-separated pairs) and choose **Import Cookie**. The signed-out screen's **Import Cookie** button opens the page and imports immediately. The file is removed only after the cookie is verified; a bad file stays on the card and the session is unchanged. Verification requests also mention importing a cookie file.
-- Signed in, the root shows your account (nickname and membership), Recommendations, Charts, Artists, Search, Podcasts, My Music and Cached Songs; **Downloads** appears above Cached Songs while the queue is non-empty, and **Exporting...** appears while a move runs. The top **…** menu opens Account, Refresh Data, Settings, Select and (where available) Download. An offline/account error keeps the account view with the reason and **Retry**; **Sign Out** asks first (cancelling an active move before finishing), stops NetEase playback, clears the download queue and removes the session files; already cached audio stays on the card. A failed sign-out (including a download queue that cannot be saved empty) keeps you signed in with **Failed** and **Retry**.
+- Tap **Scan with NetEase Cloud Music** and scan the QR code with the app. **Refresh QR Code** requests a new code after expiry; QR codes stay black on white in both themes.
+- Or put `.m1plus/netease-cookie-import.txt` on the card (up to 16 KiB, optional `Cookie:` prefix, `;`-separated pairs) and choose **Import Cookie**. The file is removed only after the cookie verifies; a bad file stays and the session is unchanged.
+- Signed in, the root shows your account, Recommendations, Charts, Artists, Search, Podcasts, My Music and Cached Songs; **Downloads** and **Exporting...** appear when relevant. **…** opens Account, Refresh Data, Settings, Select and Download where available. An account error keeps the view with the reason and **Retry**. **Sign Out** asks first, stops playback, clears the download queue and removes session files; cached audio stays. A failed sign-out stays signed in with **Retry**.
 
 ### Browse, search and play
 
-- Lists show cached data immediately and refresh in the background when older than five minutes; **… → Refresh Data** refreshes the current page and keeps your scroll position. Failed pages show **Tap to Retry**; auth errors open sign-in and verification errors open cookie import directly. Failed next-page footers show the reason and **Tap to Retry**; tapping retries the next page.
-- On sortable lists, **…** opens the view/sort card: Grid/List, sort order, **Select** and **Refresh Data**. **Search** keeps the last query and category while the NetEase page is open; the on-screen keyboard appears with Artists, Albums, Songs and Playlists categories, and songs can be played, added to Play Next/After, downloaded or used in selection mode. **Cached Songs** groups cached audio by artist/album or shows a flat list, sorted by Recent/Most Played/A–Z, with usage and free-space info and **Clear All** (after a confirmation with count/size).
-- Selection follows the selected songs across refresh, sorting and paging, and selected groups (artists/albums) expand to their songs in display order.
-- Tapping a song starts playback; URL availability is refreshed in the background for the current and upcoming queue tracks. If Wi-Fi is unavailable, cached songs still play and uncached ones say **Connect to Wi-Fi first**.
-- In Now Playing and Queue, NetEase songs use the shared covers, lyrics, queue and playback controls. List rows show a star once your likes load; in Now Playing and Queue the star stays hidden until likes load, then shows the read-only liked or unliked state, and tapping it only shows that **NetEase likes are read-only**. Control Center shows no favourite star for NetEase songs. **… → Look up Album / Look up Artist** and the Queue row/header lookups open the matching NetEase album or artist page without closing Now Playing; Back returns to it. The lyrics page shows Loading, No lyrics, or Failed with **Try Again** when a lyric fetch can be retried.
-- **… → Settings → Audio Quality** picks Standard, Higher, Very High, Lossless, Hi-Res or Master; returned levels such as HD Effect, Immersive, Panorama or Dolby are shown in track info.
-- **… → Settings → Cache** chooses **While Playing** (default: stream the song while caching it, up to 8 GB, with usage/free shown) or **Off**. Cached songs can be played offline and are listed under Cached Songs.
+- Lists show cached data at once and refresh after five minutes; **… → Refresh Data** keeps your scroll position. Failed pages and next-page footers show **Tap to Retry**; auth errors open sign-in, verification errors open cookie import.
+- On sortable lists **…** opens Grid/List, sort order, **Select** and **Refresh Data**. **Search** remembers its query and category and has Artists, Albums, Songs and Playlists tabs. **Cached Songs** groups by artist/album or shows a flat list, sorted Recent/Most Played/A–Z, with usage, free space and **Clear All**.
+- Selection follows songs across refresh, sorting and paging; selected groups expand to their songs in display order.
+- Tap a song to play it; URL availability refreshes for the current and upcoming queue. Offline, cached songs play and others say **Connect to Wi-Fi first**.
+- NetEase songs share Now Playing, Queue, covers, lyrics and playback controls. Stars appear once likes load; in Now Playing and Queue they are read-only and tapping says **NetEase likes are read-only**. Control Center shows no star. **Go to Album / Go to Artist** and Queue lookups open the NetEase page without closing Now Playing; Back returns. Lyrics show Loading, No lyrics, or Failed with **Try Again**.
+- **… → Settings → Audio Quality** picks Standard, Higher, Very High, Lossless, Hi-Res or Master; returned levels such as HD Effect, Immersive, Panorama or Dolby appear in track info. **Cache** chooses **While Playing** (default, up to 8 GB) or **Off**.
 
 ### Downloads and export
 
-- Choose **Download** in a song's **…** sheet, **Download** from a list's **…** menu where available, or use **Select** and the download button in the bottom bar. Trial songs are skipped with a **Skipped** message; already cached songs say **Already downloaded**. The sheet switches to Pause/Resume/Retry/Cancel Download as the row changes.
-- The **Downloads** page summarises count, downloaded bytes and free space, and shows `Waiting`, `Downloading` (percent, or bytes when the total size is unknown), `Paused` (percent/bytes) and `Failed: <reason>`. Tap a row to pause or resume it; the sheet offers Pause/Resume/Retry/Cancel.
-- To move cached or downloaded songs onto the card, use **Cached Songs → … → Select**, tick songs or artist/album groups, tap the list-plus button in the bottom bar (Move to Folder), pick the destination and tap **Move Here**. You can enter any folder, including empty ones, before tapping **Move Here**; the picker starts at the card root. The player writes the audio with tags plus cover/lyric sidecars, removes the cached copy after success, and shows **Moving Songs** with the destination path, per-song progress and Cancel; after it finishes, failed rows can be restarted with **Retry**. If the destination file or folder cannot be confirmed saved, the song fails, its output is removed and the cached copy stays. If removing the cached copy fails, the song stays in cache marked **Cache kept** as a warning. An active move keeps running if you navigate away.
-- **Cached Songs → … → Refresh Data** reloads the list; **Clear All** removes all cached entries after confirming. Removing a cached song that is playing or queued asks first. Caches and NetEase state live under `.m1plus/` on the card; lists, covers, lyrics and stream files are trimmed automatically.
+- Choose **Download** in a song's **…**, a list's **…** or **Select**'s bottom button. Trial songs say **Skipped**, cached songs **Already downloaded**; the sheet switches to Pause/Resume/Retry/Cancel.
+- **Downloads** shows count, downloaded bytes and free space, with `Waiting`, `Downloading`, `Paused` and `Failed: <reason>`. Tap a row to pause or resume.
+- To move cached or downloaded songs, use **Cached Songs → … → Select**, tick songs or groups, tap **Move to Folder**, choose any folder (including empty ones) and **Move Here**. It writes audio with tags and cover/lyric sidecars, removes the cache copy on success and shows **Moving Songs** with progress and Cancel; failed rows have **Retry**. If the destination cannot be confirmed saved the song fails and output is removed; if deleting the cache fails the song stays marked **Cache kept**. A move keeps running when navigating away.
+- **Cached Songs → … → Refresh Data** reloads; **Clear All** confirms first. Removing a playing or queued cache asks first. Caches and state live under `.m1plus/` and trim automatically.
 
-> **Limits:** lists hold up to 1,000 rows; the audio cache is capped at 8 GB and 2,048 entries; the download queue holds up to 500 songs and transfers one at a time; a move handles up to 2,048 selected songs; only trusted HTTPS requests are sent; cookie and cache files are plain text. Background/traffic behaviour follows the same Wi-Fi and power rules as other network pages.
+> **Limits:** lists hold up to 1,000 rows; cache is capped at 8 GB and 2,048 entries; downloads queue 500 songs one at a time; a move handles 2,048 songs; only trusted HTTPS is used, and cookie/cache files are plain text.
 
 ## Listening Stats and Scrobbling
 
 ### Listening Stats
 
-By default, M1+ Music records every local song you listen to (half its length or four minutes heard, plus actual listening time) in `.m1plus/listens` on the card. Podcasts, audiobooks, radio and Subsonic streams are excluded. Toggle this in **Settings → Library → Listening Stats** (turning it off stops recording but keeps the history, which can still be viewed).
+By default, M1+ Music records every local song you listen to (half its length or four minutes heard, plus actual listening time) in `.m1plus/listens` on the card. Podcasts, audiobooks, radio, Subsonic and Tidal songs are excluded. Toggle this in **Settings → Library → Listening Stats** (turning it off stops recording but keeps the history, which can still be viewed).
 
 To see your stats, tap the **Last 7 Days** card on Home or open **Settings → Library → View Stats**. The page opens on the current week:
 
@@ -96,7 +98,7 @@ To see your stats, tap the **Last 7 Days** card on Home or open **Settings → L
 
 ### Scrobbling (ListenBrainz & Last.fm)
 
-Send your plays to [ListenBrainz](https://listenbrainz.org) or [Last.fm](https://www.last.fm). Enable **Settings → Library → Scrobbling → Scrobbling** (off by default) to log local songs longer than 30 seconds to `.scrobbler.log` at the card root once half the song or four minutes have been heard. Seeks and pauses do not count. Podcasts and songs with an empty or Unknown artist are not logged, and songs played entirely on stock Shanling screens may be missed. You can also upload the log from a computer.
+Send your plays to [ListenBrainz](https://listenbrainz.org) or [Last.fm](https://www.last.fm). Enable **Settings → Library → Scrobbling → Scrobbling** (off by default) to log local songs longer than 30 seconds to `.scrobbler.log` at the card root once half the song or four minutes have been heard. Seeks and pauses do not count. Podcasts, Subsonic and Tidal songs, and songs with an empty or Unknown artist are not logged, and songs played entirely on stock Shanling screens may be missed. You can also upload the log from a computer.
 
 1. On a computer, create `scrobble.ini` at the card root (UTF-8, under 4 KB, one unquoted value per line; `;` or `#` comments) with the section(s) you use. The ListenBrainz token is on your [ListenBrainz settings](https://listenbrainz.org/settings/) page; a Last.fm key and secret come from [Last.fm API accounts](https://www.last.fm/api/account/create).
 
@@ -124,4 +126,24 @@ Sent listens archive to `.scrobbler.log.sent` and permanently rejected entries t
 
 ## Tidal
 
-Tidal remains available from the menu and uses M1+ Music's on-screen keyboard in Tidal Search.
+Open **Tidal** from the menu over Wi-Fi with a subscription to stream tracks, cache them as you listen, or download them for offline playback.
+
+<!-- shots: tidal-for-you:For You, tidal-discover:Discover, tidal-collection:Collection | From left: the three views of Tidal's home: For You, Discover and Collection. -->
+
+1. Tap **Sign In**, scan the QR code with your phone or open the address in a browser, and confirm. The player signs in and loads your collection. If the code expires, tap **Try Again**.
+
+- **Home:** The bottom bar switches **For You**, **Discover** and **Collection**. It hides as you scroll down and returns scrolling up; tap the current view's icon to return to the top. Pull down to see the view's name as a large title. Tidal opens on **For You**, or **Collection** without Wi-Fi.
+- **For You:** Recommendations with shortcuts at the top, then rows of recently played, mixes and similar albums. Swipe rows, tap a cover, or tap a heading arrow for the whole list.
+- **Collection:** **Playlists**, **Albums**, **Tracks**, **Artists** and **Downloads**, then **Recent Activity** (played items, or **Recently Added** albums before you have history). Pull down inside the first four lists, or use **… → Search**, to filter locally, even offline.
+- **Discover:** **Genres** (A–Z), **Moods**, **Decades**, **New**, **Top**, **Rising** and **Hi-Res**, then **New Albums**, **Top Tracks**, editor picks, **Top Albums** and **Rising Albums**; heading arrows open the whole list.
+- **Tracks:** Use **…** to sort by **Recently Added**, **Title**, **Artist** or **Album** (remembered across opens), or pull down to filter.
+- **Downloads:** Choose **… → Download** on an album, playlist or track; files save on the card with cover art and lyrics and are never evicted by the cache. Open **Downloads** offline; **…** switches **Tracks** / **Albums**, order and search. Long-press an album for its page's **…** menu, including **Remove Download** (red, at the end). While downloading, a **Downloading** row opens the queue; cancel one track or **Clear** all. Offline, uncached tracks are dimmed and **Play** / **Shuffle** use only stored tracks. Downloads pause while browsing or starting a song, and resume on the next Tidal open with Wi-Fi. **Settings** manages cache and downloads.
+- **Playlists & collection:** Use **Add to Collection** / **Remove from Collection** in a track, album, artist or playlist's **…**, or swipe a track left. In **Playlists**, **+** creates one and long-press renames or deletes your own; **Rename** is also inside **…**. Use **… → Add to Playlist** on a track, and **Remove from Playlist** (second menu page, swipe left) in your own playlists. To keep a radio or mix, open it and use **… → Add to Playlist** at the top: its songs go to a Tidal playlist or a new one, skipping duplicates. A radio shows up to 50 songs; reload an incomplete one and try again.
+- **Artists:** A photo, **Play** (top tracks in order), **Info** (biography), and the first five **Top Tracks**, **Albums** and **Singles & EPs**; swipe rows or heading arrows for more.
+- **Track and album menus:** A track's **…** has two pages: **Go to Album**, **Go to Artist**, **Add to Playlist**, **Add to Collection**, **Play Next**, **Play After** | **Go to Track Radio**, **Download**, **Get Info** and **Remove Download** (red, at the end). An album's **…** has **Go to Artist**, **Add to Collection**, **Play Next**, **Play After**, **Download** and **Album Info**.
+- **Radio, info & credits:** Open **Go to Track Radio** / **Go to Artist Radio** (playlist-style view of the source track or artist), **Similar Artists** and **Album Info** from **…**. **Get Info** on a track shows year, track number, audio specs and **Credits**, plus lyrics once loaded; Hi-Res albums show **MAX**.
+- **Lyrics & Search:** Lyrics appear in Now Playing and scroll in time; downloads keep them offline. The magnifier searches tracks, albums, artists and playlists, saving recent queries on the card.
+- **Refresh:** The collection updates when opening Tidal and persists offline. **… → Refresh** after changes on another device; it also reloads **For You**, **Discover**, playlists and mixes next open.
+- **Settings & Quality:** **… → Settings** has **Playback** (**Autoplay**; **Streaming Quality**: Hi-Res, Lossless, High or Low; **Audio Cache Size** 512 MB to 16 GB, oldest evicted; **Clear Audio Cache**), **Downloads** (**Download Quality**, **Clear Downloads**), **Refresh Session** and **Sign Out**. Prefetched tracks, replays and downloads save 24-bit Hi-Res FLAC when available; live starts fall back to Lossless if only DASH is offered.
+- **Autoplay:** When the last queue track starts, similar songs are added and shown in **Up Next**; **Clear** there ends playback after the current song. It needs Wi-Fi and does nothing with Repeat on. On by default in **… → Settings → Playback**.
+- **Gapless & Crossfade:** Work between Tidal tracks on the card (downloaded, or cached before the current track ends). A queue holds 500 tracks; **Shuffle** on a longer list picks from the whole list.

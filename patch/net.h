@@ -1,5 +1,5 @@
 /* One HTTP request (patch/net.c): the only place of the payload that makes, sets up, runs and frees a libcurl easy handle. Podcasts and the jobs of its worker (patch/pcnet.c), the radio
- * (patch/radio.c) and Subsonic (patch/sbnet.c) fill a net_req_t and call net_perform from their own thread; what the answer means (a feed, JSON, a picture, a file on the card), the
+ * (patch/radio.c), Subsonic (patch/sbnet.c) and TIDAL (patch/tdnet.c) fill a net_req_t and call net_perform from their own thread; what the answer means (a feed, JSON, a picture, a file on the card), the
  * queues and the threads stay theirs. docs/modules/network.md.
  *
  * Every request: no signals, http(s) only, the app's user agent, the firmware's CA bundle with verification ON (no SSL_VERIFYPEER / SSL_VERIFYHOST option is ever set: libcurl's
@@ -28,8 +28,17 @@ enum {
 
 #define NET_NOHANDLE (-1) /* net_perform: libcurl gave no handle, nothing was sent */
 
+/* A reusable libcurl easy handle (owned by one worker thread at a time, never shared concurrently).
+ * Zero-initialise; set net_req_t.conn to keep HTTP Keep-Alive, TLS sessions and DNS/CA cache across
+ * idempotent requests (leave conn == 0 for non-idempotent mutations so libcurl cannot auto-retry them
+ * on a keep-alive EOF), and close with net_conn_close when the worker no longer needs it. */
+typedef struct net_conn {
+    void *h;
+} net_conn_t;
+
 typedef struct net_req {
     /* asked (zero the record first; url and write are needed, the rest is optional) */
+    net_conn_t *conn; /* reusable handle owned by the calling thread, or 0 for a one-shot handle */
     const char *url;
     net_write_fn write; /* the body */
     void *wdata;
@@ -40,6 +49,9 @@ typedef struct net_req {
     char *err; /* libcurl's words for a failure (160 bytes), or 0 */
     const char *range; /* "from-" of a resumed file, or 0 */
     void *headers; /* extra request headers, a curl_slist ({char *data; next}), or 0 */
+    const char *method; /* custom HTTP method ("POST", "DELETE"), or 0 for GET/HEAD */
+    const char *post_body; /* POST body (not copied; must outlive net_perform), or 0 */
+    unsigned post_len; /* bytes of post_body; 0 with post_body != 0 uses strlen(post_body) */
     char *type; /* the answer's Content-Type goes here (type_size bytes, "" when none), or 0 */
     char *loc; /* with NET_NOFOLLOW: the redirect's address (loc_size bytes, "" when none or too long), or 0 */
     unsigned type_size, loc_size;
@@ -48,8 +60,6 @@ typedef struct net_req {
     int total_s; /* seconds for the whole request, 0: no limit */
     int low_limit, low_time; /* a stall: under low_limit bytes a second for low_time seconds; 0: no stall check */
     unsigned flags; /* NET_* */
-    const char *post; /* a form body: NULL sends GET; "" with post_len 0 is an empty POST; NET_HEAD ignores it */
-    unsigned post_len;
     /* answered */
     void *h; /* the handle while the request runs (net_status, net_type from a callback) */
     int rc; /* libcurl's result (CURLE_*, patch/curlopts.h), or NET_NOHANDLE */
@@ -67,8 +77,12 @@ int net_http_passing(long http);
 
 /* libcurl's global state, counted and not thread safe: call on the UI thread before a request's thread is made (stock's own curl_init did it once already). 1 on success. */
 int net_init(void);
-/* Run r on a handle of its own, on the calling thread, to its end; the handle is gone when this returns. Returns r->rc. With NET_KEEP a successful handle returns to the shared pool owned by the calling thread; a failure cleans it at once. */
+/* Run r on the calling thread to its end. With r->conn == 0 a fresh handle is made and freed; with r->conn != 0
+ * the handle in r->conn is created on first use and kept across requests (mutable options reset each call).
+ * With NET_KEEP a successful one-shot handle returns to the shared pool owned by the calling thread; a failure cleans it at once. Returns r->rc. */
 int net_perform(net_req_t *r);
+/* Release a persistent handle created by net_perform (safe on NULL or empty). */
+void net_conn_close(net_conn_t *c);
 /* Drop only the idle pooled handles owned by this thread (call from a NetEase worker before it exits); borrowed handles transfer ownership on return. */
 void net_keep_drop(void);
 /* From a write or header callback of a running request: the HTTP status so far, and the Content-Type (owned by libcurl, NULL when none). */

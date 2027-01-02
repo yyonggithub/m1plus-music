@@ -60,6 +60,8 @@ int lvh_is_covered(void); /* a dialog or modal currently covers the active LVGL 
 int lvh_unready(void); /* an overlay can open in a moment: a page is closing, or the one in front is waking */
 int lvh_busy(void); /* an LVGL page is actively handling touch, scroll, slide or fade */
 const unsigned *lvh_under_pixels(void); /* 320 x 450 XRGB8888 frame of the directly parked LVGL page, or NULL */
+int lvh_under_shows(void *rec); /* 0: that page is Now Playing, and its frame is not (all of) this track's */
+int lvh_under_aged(void); /* that frame was drawn in another theme or accent */
 int lvh_under_refresh(void); /* draws that page again when it is Now Playing: 1 done, 0 not now, -1 cannot */
 int lvh_under_relight(void); /* any page under Control Center in the new theme, crossfading: 1, 0 later, -1 none */
 void lvh_turn(unsigned *px, int n); /* a stock page's picture from the other theme into this one */
@@ -79,6 +81,7 @@ void lvh_seed(const unsigned *px); /* seed overlay lvh.bitmap before first paint
 void lvh_relight(void); /* refresh LVGL palette and cached theme images in place after a live theme change */
 void lvh_morph_arm(int x, int y,
                    int side); /* next direct lvh_open morphs cover from (x, y, side) if view supports it */
+void lvh_morph_arm_from(const lvu_morph *from); /* the same with all lvu_morph says of the page that is left */
 void lvh_morph_clear(void); /* cancel an unused morph arm after a failed or non-LVGL open */
 unsigned *lvh_snap(void); /* copy current LVGL frame into a newly allocated LVU_W x LVU_H buffer (caller frees) */
 void lvh_under_bar(unsigned *rgb, const unsigned **bar_px); /* underlying page's status bar rgb or 320x30 strip */
@@ -90,7 +93,7 @@ unsigned lvh_rgb(unsigned bgr); /* a colour word (red in the low byte) as 0xRRGG
 void lvh_round(unsigned *px, int side, int r); /* a picture's corners cut in its alpha */
 unsigned lvh_tone(unsigned key, const unsigned *px, int n); /* the album's colour, from n pixels unless it is known */
 
-/* The album page's stock side (patch/lvalbum.c), for the page it opens over, which says fs_dirty when another window was in
+/* The album page's stock side (patch/lvalbum.c), for the page it opens over, which says fs_check when another window was in
  * front. */
 void lvt_from(int item); /* the item whose cover the album page came out of */
 int lvt_sleep(void), lvt_wake(void); /* another LVGL page opens over it; it is back: 1 when it is open */
@@ -102,6 +105,7 @@ const lvd_model *lvt_load(void *win, unsigned cls,
                           void *row); /* row: not of the stock list; NULL: not an album it can show */
 void lvt_act(int what, int arg); /* LVD_* */
 int lvt_work(void), lvt_front(void);
+void lvt_worker_poll(void); /* reap a finished album worker job while Now Playing stands over the album page */
 int lvt_menu(void); /* a row menu of the page is open */
 void lvt_pick(int row); /* LVM_ROW */
 /* For Now Playing over it. */
@@ -112,6 +116,10 @@ int lvt_home(void *rec); /* the open album is that track's */
 unsigned lvt_top(void); /* the open album page's first row, 0xRRGGBB; 0 with none */
 const unsigned *lvt_cover(void); /* its cover, AH_ART squared; NULL: none, or not yet */
 rowmenu_t *lvt_sheet(void *win); /* the window's track sheet */
+/* A server's album `rec`, for its page's card and a list's sheet: the rows (`songs`: its tracks are there), and what a taken one does, `list` its tracks. lvt_srv_act is 1 when the download was removed. */
+#define LVT_SRV_ROWS 12
+int lvt_srv_rows(const lib_src_t *src, void *rec, int songs, int sheet, rowmenu_row_t *rows);
+int lvt_srv_act(const lib_src_t *src, void *rec, void *list, int act);
 
 /* Now Playing over an LVGL page (patch/lvplay.c). */
 typedef int (*lvp_start_t)(int at, int how, void (*open)(void *queue, int idx, int cls)); /* as lvt_start */
@@ -127,11 +135,13 @@ void lvp_morph_clear(void);
 /* The next opening takes its first cover from this file ("file://...", "" none), as the row shows it. */
 void lvp_lend(const char *url);
 int lvp_on(void), lvp_work(void);
+int lvp_ab_active(void); /* 1 while A-B Repeat loop is armed and active */
 int lvp_fav(void *rec); /* playing track favorite/saved state (-1 hidden, 0 off, 1 on) */
 void lvp_fav_add(void *rec); /* addMyFav with PLAYSONG_ID3INFO tag fill for Folder tracks */
 int lvp_has_now(void); /* 1 when a track or radio station is active */
 int lvp_over(void); /* open, without the status bar: the screen's top is its own */
 int lvp_front(void); /* in front again; 1 when it is open */
+int lvp_shows(void *rec); /* the track and its own cover have been on the page long enough to be drawn */
 void lvp_bar_sync(void); /* sync status bar tint & ambient strip after an immediate redraw */
 void lvp_bar_rearm(void); /* re-bind Now Playing's status-bar cover strip before the first uncovered paint */
 const unsigned *lvp_under_strip(void); /* parked Now Playing's read-only 320x30 strip, or NULL */

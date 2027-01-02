@@ -1,8 +1,8 @@
 /* Sort tags (patch/sorttags.h, docs/modules/sorttags.md).
  *
  * Stock's scan keeps no sort names. Its insert path reads a file's tags with toolsGetMusicInfo, which opens the file with TagLib: st_scan_info stands in for that call and st_tag_close for the
- * taglib_file_free at its end, where the file is still open and the names are already in the caller's record. TagLib's property map gives one key per sort tag for every format (ID3v2 TSOP / TSO2 / TSOA,
- * MP4 soar / soaa / soal, Vorbis ARTISTSORT / ALBUMARTISTSORT / ALBUMSORT). Demo does not import the property calls: they are found from its bound slot of taglib_file_new, as patch/shuffle.c
+ * taglib_file_free at its end, where the file is still open and the names are already in the caller's record. TagLib's property map gives one key per sort tag for every format (ID3v2 TSOP / TSO2 / TSOA / TSOT,
+ * MP4 soar / soaa / soal / sonm, Vorbis ARTISTSORT / ALBUMARTISTSORT / ALBUMSORT / TITLESORT). Demo does not import the property calls: they are found from its bound slot of taglib_file_new, as patch/shuffle.c
  * cstl_pop_back finds deque_pop_back. toolsGetMusicInfo also runs for the player, on another thread: only a call below st_scan_info's own stack frame is the scan's.
  */
 #include "offsets.inc"
@@ -15,12 +15,13 @@
 
 #define ST_MAGIC 0x4e53314du /* "M1SN" */
 #define ST_HDR 16
-#define ST_MAX 32768u /* entries */
-#define ST_POOL (1024u * 1024u) /* bytes of sort names */
+#define ST_MAX 65536u /* entries */
+#define ST_POOL (2048u * 1024u) /* bytes of sort names */
 #define ST_NAME 96u /* a sort name is cut here (on a character) */
 #define ST_FRAME 0x400u /* toolsGetMusicInfo's frame (0x150) and st_tag_close's, with room */
 #define ST_PERSON 1u
 #define ST_ALBUM 2u
+#define ST_TITLE 3u
 
 typedef struct {
     unsigned h1, h2; /* two FNV-1a of the kind and the name, ASCII case folded (the library groups names NOCASE) */
@@ -96,15 +97,20 @@ int st_toggle(void) {
     return home_write_atomic(SORTTAGS_FILE, next ? "1\n" : "0\n") != 0 ? -1 : next;
 }
 
-void st_begin(void) {
+void st_sig(unsigned sig[4]) {
+    if (!st_setting() || !st_head(sig)) memset(sig, 0, 4 * sizeof *sig);
+}
+
+int st_begin(void) {
     unsigned h[4];
-    int on = st_setting() && st_head(h), lost;
-    if (on && st_mem.buf && st_same(h, st_mem.h)) return;
+    int on = st_setting() && st_head(h), lost = 0;
+    if (on && st_mem.buf && st_same(h, st_mem.h)) return 1;
     free(st_mem.buf);
     memset(&st_mem, 0, sizeof st_mem);
-    if (!on) return;
+    if (!on) return 1;
     memcpy(st_mem.h, h, sizeof h);
     st_mem.buf = st_read(&st_mem.t, h, &lost);
+    return !lost;
 }
 
 static st_ent_t *st_lookup(const st_tab_t *t, const unsigned h[2]) {
@@ -131,15 +137,9 @@ static const char *st_name(unsigned kind, const char *name) {
 
 const char *st_person(const char *name) { return st_name(ST_PERSON, name); }
 const char *st_album(const char *name) { return st_name(ST_ALBUM, name); }
+const char *st_title(const char *name) { return st_name(ST_TITLE, name); }
 
 /* The scan: names in the order met, the first sort name of a name wins. slot is an open-addressed index of ent (entry + 1). */
-/* libtag_c's property calls at the addresses the pinned library has them (tools/pod.py check_libtag_c): found once a scan (st_props). */
-typedef struct {
-    char **(*keys)(const void *);
-    char **(*get)(const void *, const char *);
-    void (*free)(char **);
-} st_prop_t;
-
 static struct {
     volatile unsigned frame; /* st_scan_info's frame while it runs, else 0 */
     const char *info; /* the record toolsGetMusicInfo fills */
@@ -244,6 +244,7 @@ static void sc_name(unsigned kind, const char *name, const char *sort) {
     sc_add(h[0], h[1], cc_nocase(name, sort) ? sort : "");
 }
 
+/* libtag_c's property calls at the addresses the pinned library has them (tools/pod.py check_libtag_c). */
 static int st_find_props(st_prop_t *p) {
     static const unsigned off[4] = {TAGC_NEW_OFF, TAGC_KEYS_OFF, TAGC_GET_OFF, TAGC_FREE_OFF};
     static const unsigned words[4][TAGC_WORDS] = {TAGC_NEW_WORDS, TAGC_KEYS_WORDS, TAGC_GET_WORDS, TAGC_FREE_WORDS};
@@ -271,26 +272,27 @@ static unsigned st_count(char **v) {
     return n;
 }
 
-/* The open file's sort tags. A file whose names are all known asks TagLib for nothing; one with no sort tag costs one property map. A field of several values (ARTIST twice, ARTISTSORT twice) also
+/* The open file's sort tags. A file whose artist, album and title are all already seen asks TagLib for nothing; otherwise one property map is read. A field of several values (ARTIST twice, ARTISTSORT twice) also
  * gives each name its own sort name, for Split Artists; the joined field sorts by the first. */
 static void st_tags(void *file) {
-    static const char *const tag[3] = {"ARTISTSORT", "ALBUMARTISTSORT", "ALBUMSORT"};
+    static const char *const tag[4] = {"ARTISTSORT", "ALBUMARTISTSORT", "ALBUMSORT", "TITLESORT"};
     static const char *const field[2] = {"ARTIST", "ALBUMARTIST"};
-    const char *name[3];
+    static const unsigned kind[4] = {ST_PERSON, ST_PERSON, ST_ALBUM, ST_TITLE};
+    const char *name[4];
     unsigned want = 0, have = 0, i, k, n;
     const st_prop_t *p;
     char **v, **names;
     name[0] = st_new.info + TAGINFO_ARTIST, name[1] = st_new.info + TAGINFO_ALBUM_ARTIST,
-    name[2] = st_new.info + TAGINFO_ALBUM;
+    name[2] = st_new.info + TAGINFO_ALBUM, name[3] = st_new.info + TAGINFO_TITLE;
     if (st_new.bad || !(p = st_props())) return;
-    for (k = 0; k < 3; ++k)
-        if (*name[k] && sc_want(k == 2 ? ST_ALBUM : ST_PERSON, name[k])) want |= 1u << k;
+    for (k = 0; k < 4; ++k)
+        if (*name[k] && sc_want(kind[k], name[k])) want |= 1u << k;
     if (!want || st_new.bad || !(v = p->keys(file))) return;
     for (i = 0; v[i]; ++i)
-        for (k = 0; k < 3; ++k)
+        for (k = 0; k < 4; ++k)
             if (!strcmp(v[i], tag[k])) have |= 1u << k;
     p->free(v);
-    for (k = 0; k < 3; ++k) {
+    for (k = 0; k < 4; ++k) {
         if (!(want & have & 1u << k) || !(v = p->get(file, tag[k]))) continue;
         n = st_count(v);
         if (k < 2 && n > 1 && (names = p->get(file, field[k]))) {
@@ -298,7 +300,7 @@ static void st_tags(void *file) {
                 for (i = 0; i < n; ++i) sc_name(ST_PERSON, names[i], v[i]);
             p->free(names);
         }
-        if (n) sc_name(k == 2 ? ST_ALBUM : ST_PERSON, name[k], v[0]);
+        if (n) sc_name(kind[k], name[k], v[0]);
         p->free(v);
     }
 }
@@ -314,9 +316,28 @@ int st_scan_info(int props, void *info, const char *path) {
     return r;
 }
 
-/* toolsGetMusicInfo's taglib_file_free (0x5f0dcc), for every caller: one comparison, then stock's call, unless this is the scan's. */
+static struct {
+    volatile unsigned frame; /* st_look's frame while it runs, else 0; any thread's st_tag_close reads it */
+    void (*seen)(void *file, const st_prop_t *p, void *arg);
+    void *arg;
+} st_ui __attribute__((section(".scratch")));
+
+void st_look(const char *path, void *info, void (*seen)(void *file, const st_prop_t *p, void *arg), void *arg) {
+    st_ui.seen = seen, st_ui.arg = arg;
+    st_ui.frame = (unsigned)__builtin_frame_address(0);
+    toolsGetMusicInfo(1, info, path);
+    st_ui.frame = 0;
+}
+
+/* toolsGetMusicInfo's taglib_file_free (0x5f0dcc), for every caller: two comparisons, then stock's call, unless this is the
+ * scan's or st_look's. */
 void st_tag_close(void *file) {
-    if (st_new.frame - (unsigned)__builtin_frame_address(0) - 1u < ST_FRAME) st_tags(file);
+    unsigned at = (unsigned)__builtin_frame_address(0);
+    if (st_new.frame - at - 1u < ST_FRAME) st_tags(file);
+    if (st_ui.frame - at - 1u < ST_FRAME) {
+        st_prop_t p;
+        st_ui.seen(file, st_find_props(&p) ? &p : (const st_prop_t *)0, st_ui.arg);
+    }
     taglib_file_free(file);
 }
 

@@ -66,7 +66,7 @@ stock's own behaviour.
 | 13 | `mclSetPlayMode` | `sh_set_mode` | [shuffle](shuffle.md) | stock function (boot) |
 | 14 | `mclLoadPlayList` | `sh_load_playlist` | [shuffle](shuffle.md) | queue as loaded (boot) |
 | 15 | `dialog_dropdown_dialog_init` | `m1plus_pulldown_init` | [pulldown](pulldown.md) | stock runs first; stock tiles |
-| 16 | `mclStartPlayer` | `rd_start_player` | [radio](radio.md), [queue](queue.md) | one comparison and a store, then stock (boot) |
+| 16 | `mclStartPlayer` | `rd_start_player` | [radio](radio.md), [queue](queue.md), [podcasts](podcasts.md) | flag and prefix checks for music; spoken paths also read the speed table and send `mclSetPlaySpeed`, skipped on kill switch (boot) |
 | 17 | `on_backtoplayer_onclick` | `rn_backtoplayer` | [radio](radio.md), [lvgl-player](lvgl-player.md) | stock handler |
 | 18 | `save_stop_player` / `save_start_player` | `rd_save_stop`, `rd_save_start` | [radio](radio.md) | one comparison, then stock |
 | 19 | `toolsGetFileCreateTime` | `ft_created` | [songs](songs.md) | stock date (boot) |
@@ -77,8 +77,7 @@ stock's own behaviour.
 | 24 | timed open in Now Playing's timer | `bc_timed_open` | [bigcover](bigcover.md) | stock `navigator_to` |
 | 25 | `screensaver_page_init` | `m1plus_lockscreen_init` | [lockscreen](lockscreen.md) | stock lock screen |
 | 26 | `mclNextSong` List-play end branch (mid-function) | `pod_na_site` | [nextalbum](nextalbum.md) | stock's end |
-| 27 | Tidal search page focus call | `tidal_kb_focus` | [tidalkb](tidalkb.md) | stock `edit_set_focus` |
-| 28 | play-history call in `on_wm_idle_status` | `sbs_play_record` | [subsonic](subsonic.md) | stock `add_playrecord` |
+| 28 | play-history call in `on_wm_idle_status` | `sbs_play_record` | [subsonic](subsonic.md), [tidal](tidal.md) | stock `add_playrecord` |
 | 29 | `loadLocalClassList` and its tail `deque_assign` | `ll_load`, `ll_assign` | [libload](libload.md) | stock copy (boot) |
 | 30 | `on_wm_tsdown_fun` (every touch down) | `m1plus_tsdown` | [pulldown](pulldown.md) | a few loads, then stock; only clears a stale word or asks again for a lost USB page |
 | 31 | play-status call in `on_wm_idle_status` | `tl_play_status` | [display](display.md) | stock `mclGetPlayStatus` |
@@ -100,7 +99,7 @@ stock's own behaviour.
 | 47 | `set_devicevolume` | `btsync_devicevolume` | [btsync](btsync.md) | stock function (boot) |
 | 48 | power-off page's `img_shutdown` lookup | `pwr_shutdown_image` | [boot](boot.md) | stock lookup and picture |
 | 49 | .lrc reader's `access` of `<track>.LRC` | `ly_lrc_access` | [lyrics](lyrics.md#embedded-lyrics) | stock `access` (boot, as 43); one bounded tag read after it fails |
-| 50 | Tidal Genres timer's `parseTidalGenresJson` | `tidal_genres_parse` | [tidalkb](tidalkb.md#genres-guard) | stock parse |
+| 50 | Tidal Genres timer's `parseTidalGenresJson` | `tidal_genres_parse` | [tidal](tidal.md) | stock parse |
 | 51 | `memeory_startplayer` (boot resume) | `qsave_restore` | [queue restore](queue-restore.md) | stock resume (boot); its bounded boot work is listed there |
 | 52 | `save_memoryplay_info` | `qsave_poweroff` | [queue restore](queue-restore.md) | always continues into stock |
 | 53 | `device_reboot` (also factory reset and update reboots) | `qsave_reboot` | [queue restore](queue-restore.md) | always continues into stock |
@@ -108,7 +107,8 @@ stock's own behaviour.
 | 55 | `sendBtHeadsetPlayInfo` | `btavrcp_play_info` | [btavrcp](btavrcp.md) | stock function (boot) |
 | 56 | `sendBtHeadsetPlayStatus` | `btavrcp_play_status` | [btavrcp](btavrcp.md) | stock function (boot), run first |
 | 57 | `dialog_confirminfo_dialog_init` | `lvconfirm_init` | [overlays](overlays.md) | stock confirm dialog (not boot) |
-| 58 | the scan's tag read and the `taglib_file_free` in it | `st_scan_info`, `st_tag_close` | [sorttags](sorttags.md) | stock's calls (the second also at boot: one comparison) |
+| 58 | the scan's tag read and the `taglib_file_free` in it | `st_scan_info`, `st_tag_close` | [sorttags](sorttags.md) | stock's calls (the second also at boot: two comparisons) |
+| 59 | `parseplaycover_thd` local cover calls (`toolsGetAlbumCover`, `toolsGetExternCover`) | `cc_play_embedded`, `cc_play_folder` | [covercache](covercache.md) | stock calls (boot: `platform_init` spawns the thread); passes through before `home_ready()` or on kill switch |
 
 Sites without a number:
 

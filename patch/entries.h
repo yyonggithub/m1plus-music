@@ -48,8 +48,9 @@ const char *
 np_cover_file(int *busy); /* demo's cover file of the playing track, NULL for none; busy while demo makes it */
 const char *np_cover_resolve(int *busy, const char *server_cover); /* with the server lookup already done */
 int np_cover_parsed(const char *path); /* demo is done with the playing track's cover; path: that track's */
+int np_cover_ready(void *rec); /* the same for the playing track's record, and no server cover of it is on its way */
 unsigned np_cover_sig(const char *path,
-                      int src); /* a cheap look at it: source, length and track; 0 when it cannot be opened */
+                      int src); /* a cheap look at it: name, source, length and track; 0 when it cannot be opened */
 /* the book's cover file of the playing audiobook part (a plain path), NULL for another track or a book with none; np_cover_file answers it when stock has no picture */
 const char *np_book_cover(void);
 unsigned np_file_key(const char *path); /* a hash of the picture file, 0 if unreadable */
@@ -70,6 +71,7 @@ int np_speed_step(void);
 /* patch/playmore.c */
 int pm_goto(
     int artist); /* the Control Center's Go to Artist (1) / Go to Album (0) for the playing track: 1 once a page was opened or the Subsonic miss was told, 0 nothing opened */
+int pm_goto_rec(void *rec, int artist); /* the same for a song of the play queue, a server's or the card's */
 int pm_goto_names(const char *album, const char *artist_name,
                   int go_artist); /* Go to Artist (1) / Album (0) for any local track by album/artist name */
 
@@ -132,7 +134,8 @@ unsigned ip_fit(void *canvas, unsigned *s, int maxw); /* the wide string cut wit
 /* patch/ipod_cf.c */
 int ipcf_open(void *win), ipcf_busy(void), ipcf_tick(void *list, unsigned count);
 int ipcf_start(void *list, unsigned count);
-void ipcf_order_load(void), ipcf_arrange(void *list);
+int ipcf_order_load(void *albums);
+void ipcf_arrange(void *list);
 int ipcf_flipping(void), ipcf_flip_tick(void), ipcf_going(void), ipcf_gone(void), ipcf_go_tick(void);
 void ipcf_go_open(void *list, unsigned count, int sel), ipcf_go_close(int quiet), ipcf_rush(void),
     ipcf_go_card(int row), ipcf_paint_go(void *canvas, void *list, unsigned count, void *style);
@@ -184,9 +187,6 @@ int cardrun_log(
     char *buf,
     int n); /* the log's tail for the page: ASCII, from a line start, at most n - 1 bytes; its length, 0 when none */
 
-/* patch/update.c */
-int update_open(void); /* Software Update, our page; -1 when it did not open */
-
 /* patch/wifipage.c */
 int wifipage_open(void); /* Settings > Wi-Fi, our page; -1 when it did not open (the stock page then opens) */
 void wk_subst(char *out, unsigned size, const char *tpl,
@@ -203,9 +203,9 @@ int nd_root_open(void); /* the Navidrome root page; -1 when it did not open */
 int lvnd_root_open(void); /* LVGL Subsonic root page; -1 fallback */
 void nd_synced_line(char *out, unsigned size); /* "Synced 5m ago" / "Synced just now" / "Not synced yet" */
 
-/* patch/ndfolders.c */
-int nd_folders_open(void); /* the Subsonic Folders browser (the root's Folders row); -1 when it did not open */
+/* patch/lvnd.c */
 int lvnd_folders_open(void); /* LVGL Subsonic Folders page; -1 fallback */
+int lvnd_genres_open(void); /* LVGL Subsonic Genres page */
 
 /* patch/ndserver.c */
 int nd_server_open(void);
@@ -244,9 +244,9 @@ void *pwr_shutdown_image(void *win, const char *name,
                          int recursive); /* payload hook 48: poweroff_page_init's widget_lookup of img_shutdown */
 
 /* patch/tidalgen.c */
-int tidal_genres_parse(const char *path); /* payload hook 50: the Tidal Genres timer's parse; -1 for a bad record */
+int tidal_genres_parse(const char *path); /* payload hook 50: stock Tidal Genres timer's parse; -1 for a bad record */
 int ne_start_playqueue(
-    int idx); /* payload hook 51: stock start_playqueue (patch/neplay.c): a stale NetEase row defers its jump, else stock's trampoline */
+    int idx); /* stock start_playqueue (patch/neplay.c): a stale NetEase row defers its jump, else stock's trampoline */
 int nemusic_open(void); /* patch/lvne.c: the LVGL NetEase Cloud Music browse page */
 int nemusic_active(void);
 
@@ -261,6 +261,12 @@ int btavrcp_play_status(void); /* payload hook 56: sendBtHeadsetPlayStatus's pro
 
 /* patch/lvconfirm.c */
 int lvconfirm_init(void *dlg, void *info); /* payload hook 57: dialog_confirminfo_dialog_init's prologue */
+
+/* patch/covercache.c */
+int cc_play_embedded(const char *track, const char *dst, int w,
+                     int h); /* payload hook 59: parseplaycover_thd's toolsGetAlbumCover call */
+int cc_play_folder(const char *track, const char *dst, int w,
+                   int h); /* payload hook 59: parseplaycover_thd's toolsGetExternCover call */
 
 /* patch/lineout.c */
 int lo_link_show(
@@ -437,6 +443,9 @@ int lsp_art(void *win, const struct ls_rank *r, int k, const char *path, unsigne
 int lvfolders_open(const char *pin); /* at the root, or walked to the pinned path; -1: not open, nothing changed */
 int lvfolders_play_pin(int shuffle); /* 1: it is in front, at the pin, and has done it */
 void lvfolders_relisted(void); /* the stock folder deque was used: the level is read again */
+/* patch/lvstorage.c, patch/lvfiles.c (docs/modules/storage.md): 0 once the page is up, -1. */
+int lvstorage_open(void);
+int lvfiles_open(const char *path); /* at that folder of the card, which Back leaves */
 /* patch/lvpods.c (docs/modules/lvgl.md). */
 int lvpods_open(unsigned show); /* at the shows, or at the show with that folder hash (a Home pin); -1: not open */
 void *lvpods_up(void); /* its window, NULL: not open */
@@ -458,7 +467,8 @@ int lvalbum_open_src(const lib_src_t *src, void *row);
 int lvalbums_open_src(const lib_src_t *src);
 int lvalbums_artist_open_src(const lib_src_t *src, void *artist_row);
 int lvartists_open_src(const lib_src_t *src);
-int lvplaylists_open_src(const lib_src_t *src);
+int lvartists_open_src_in(const lib_src_t *src, void *scope, const char *title);
+int lvplaylists_open_src(const lib_src_t *src, void *scope);
 int lvsongs_open_src(const lib_src_t *src, int which, void *scope, const char *title);
 int lvh_player(void); /* patch/lvhost.c: LVGL Now Playing over the front LVGL page (1 opened, 0 fall back) */
 /* patch/lvcover.c (docs/modules/coverflow.md): LVGL Cover Flow (main and per-artist); -1: fall back to AWTK. */

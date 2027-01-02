@@ -1,5 +1,5 @@
-/* M1+ Music Search (patch/search.c, docs/modules/search.md): the entry point and the page's geometry, which tools/pod_search.py repeats (the builder, the preview and the tests read
- * both: test/pod/search.py parses the #defines of this file).
+/* M1+ Music Search (patch/search.c, docs/modules/search.md): the entry point and the page's geometry (test/pod/search.py
+ * parses the #defines of this file).
  */
 #pragma once
 #include "libsrc.h"
@@ -96,11 +96,28 @@ int search_titles_hanzi(const char *title);
 int search_titles_query(const char *text);
 int search_titles_match(const char *title);
 
+/* Reentrant record filter for in-list search (patch/lvsongs.c, patch/lvlists.c): same folding, keys and Pinyin initials
+ * as library search, without touching global Search state so it works even over a parked Search page. */
+typedef struct {
+    unsigned q[66];
+    unsigned toff[8], tlen[8];
+    int nterms, py;
+} search_filter_t;
+void search_filter_hold(search_filter_t *f);
+void search_filter_close(search_filter_t *f);
+int search_filter_query(search_filter_t *f, const char *text);
+int search_filter_song(const search_filter_t *f, void *rec);
+int search_filter_album(const search_filter_t *f, void *rec);
+int search_filter_name(const search_filter_t *f, void *rec);
+
 /* Shared search engine state for patch/lvsearch.c (no duplicate folding/initials/history logic). */
-static inline int se_chip_count(const lib_src_t *src) { return src ? SEARCH_PLAYLISTS : SE_CHIPS; }
+int se_chip_count(const lib_src_t *src);
 int lvsearch_open(int scope, const lib_src_t *src);
 int se_eng_open(int scope, const lib_src_t *src);
 void se_eng_close(void);
+int se_eng_loaded(void);
+int se_eng_warm_step(void);
+void se_eng_invalidate(void);
 void se_eng_apply(const char *typed);
 int se_eng_poll(void);
 void se_eng_chip(int k);

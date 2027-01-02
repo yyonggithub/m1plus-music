@@ -57,9 +57,9 @@ class PM(ListMachine):
         ret = None
         if name == 'opendir':
             path = self.read_cstr(a0); self.calls.append(('opendir', path))
-            if path in self.dirs:
+            if path in self.dirs and ('opendir', path) not in self.fail:
                 ret = self.alloc(8); self.dh[ret] = [self.kids(path), 0]
-            else: ret = 0
+            else: ret = 0; self.set_errno(5 if ('opendir', path) in self.fail else 2)
         elif name == 'readdir':
             d = self.dh[a0]
             if d[1] < len(d[0]):
@@ -72,7 +72,7 @@ class PM(ListMachine):
             path = self.fsname(self.read_cstr(a1))   # (the file the path names: with m.nocase, whatever its case)
             if ('__xstat', path) in self.fail or not (path in self.fs or path in self.dirs or path in self.files): ret = 0xffffffff
             else:
-                self.u.mem_write(a2, bytes(144)); self.setword(a2 + 0x40, self.mtime.get(path, 0)); self.setword(a2 + 0x30, self.sizes.get(path, len(self.fs.get(path, b'')))); ret = 0
+                self.u.mem_write(a2, bytes(144)); self.setword(a2 + 0x40, self.mtime.get(path, 0)); self.setword(a2 + 0x30, self.sizes.get(path, self.files.get(path, len(self.fs.get(path, b''))))); ret = 0
                 self.setword(a2, 1); self.setword(a2 + 0x10, 1000 + sorted(set(self.fs) | set(self.dirs) | set(self.files)).index(path))   # st_dev, st_ino: each file its own
             self.calls.append(('__xstat', a0, path))
         elif name == 'memmove':
@@ -706,33 +706,41 @@ def speed_tests(ctx):
     expect(m.speeds == [2], 'again: nothing to change')
     m = PM(); m.call(PSYMS['pc_speed_apply'], a0=SH, count=3000000)
     expect(m.speeds == [] and m.word(PLAYSPEED_MODE) == 0, 'a show at 1x with the player at 1x: nothing is sent')
-    # pc_note: an episode starting takes its show's speed; music takes the old one back (after the page's grace)
+    # pc_note: an episode starting takes its show's speed; music takes the old one back right away
     m = PM(); m.call(PSYMS['pc_speed_set'], a0=SH, a1=3, count=30000000); m.setword(PLAYSPEED_MODE, 1); m.clock = 100000
     rec = m.track(ep); m.pt = (5, 3000, 1); m.note(rec)
     expect(m.speeds == [3] and m.word(PLAYSPEED_MODE) == 3, 'an episode of the show started by another page takes the show\'s speed (3 over the stock 1)')
     music = m.record(path='/mnt/mmc/Music/a.flac'); m.play([music], 0)
-    m.clock += 5000; m.note(music)
-    expect(m.speeds == [3], 'music right after (within 15 s of the speed being set): nothing yet, the episode may be about to start')
-    m.clock += 20000; m.note(music)
-    expect(m.speeds == [3, 1] and m.word(PLAYSPEED_MODE) == 1, 'music a while later: the speed of before is back (stock mode 1)')
+    m.clock += 1000; m.note(music)
+    expect(m.speeds == [3, 1] and m.word(PLAYSPEED_MODE) == 1, 'music right after: the speed of before is back immediately (stock mode 1)')
     m.note(music)
     expect(m.speeds == [3, 1], 'once')
-    # the page sets the speed before the episode: the music still playing is not taken for the end of it
+    # two episodes of one show, then another show, then music
     m = PM(); m.call(PSYMS['pc_speed_set'], a0=SH, a1=1, count=30000000); m.clock = 100000
-    music = m.record(path='/mnt/mmc/Music/a.flac'); m.play([music], 0)
-    m.call(PSYMS['pc_speed_apply'], a0=SH, count=3000000); m.note(music); m.clock += 2000; m.note(music)
-    expect(m.speeds == [1] and m.word(PLAYSPEED_MODE) == 1, 'the speed set by the page stays while the music of before is seen playing')
     rec = m.track(ep); m.pt = (5, 3000, 1); m.note(rec)
-    expect(m.speeds == [1], 'and the episode finds it set')
-    # two episodes of one show: no change between them
+    expect(m.speeds == [1] and m.word(PLAYSPEED_MODE) == 1, 'first episode takes its show\'s speed')
     rec2 = m.track(f'{ROOT}/Alpha Show/ep2.mp3'); m.note(rec2)
     expect(m.speeds == [1], 'the next episode of the show: the speed stays')
     # another show with another speed
     m.call(PSYMS['pc_speed_set'], a0=pc_hash('bravo'), a1=2, count=30000000)
     rec3 = m.track(f'{ROOT}/bravo/b1.mp3'); m.note(rec3)
     expect(m.speeds == [1, 2] and m.word(PLAYSPEED_MODE) == 2, 'an episode of another show: its own speed')
-    m.clock += 100000; m.note(m.record(path='/mnt/mmc/Music/a.flac'))
+    m.clock += 1000; m.note(m.record(path='/mnt/mmc/Music/a.flac'))
     expect(m.speeds == [1, 2, 0] and m.word(PLAYSPEED_MODE) == 0, 'and then music: back to the very first (1x), not to the first show\'s')
+    # pg_speed_next: saves without disturbing music; applies live only when that show is playing
+    m = PM(); music = m.record(path='/mnt/mmc/Music/a.flac'); m.play([music], 0)
+    r = m.call(PSYMS['pg_speed_next'], a0=SH, count=30000000)
+    expect(r == 1 and m.call(PSYMS['pc_speed_get'], a0=SH, count=2000000) == 1 and m.speeds == [] and m.word(PLAYSPEED_MODE) == 0,
+           'pg_speed_next while music plays: saves show speed without changing player speed')
+    m.track(ep)
+    r = m.call(PSYMS['pg_speed_next'], a0=SH, count=30000000)
+    expect(r == 2 and m.speeds == [2] and m.word(PLAYSPEED_MODE) == 2,
+           'pg_speed_next while that show plays: applies the new speed')
+    # pc_speed_sync on normal music with no override: zero file/access/speed calls
+    m = PM(); music = m.record(path='/mnt/mmc/Music/a.flac'); m.play([music], 0); m.calls = []; m.speeds = []
+    m.call(PSYMS['pc_speed_sync'], count=4000000)
+    expect(m.speeds == [] and not any(c[0] in ('access', 'open') for c in m.calls),
+           f'pc_speed_sync on normal music: no file or kill-switch checks ({m.calls})')
 
 
 def strip_tests(ctx):
@@ -795,10 +803,7 @@ def cover_tests(ctx):
 
 
 # ---- the page
-SHEET_ROWS = [r[0] for r in pod_ui.PS_SHEET_ROWS]
-PG_WIDGETS = (['podcasts_listview', 'view_grid', 'label_status', 'label_title', 'img_nb_fade', 'label_row_title', 'label_row_sub', 'pg_big', 'img_ah_tint',
-               'btn_return', 'btn_backtoplayer', 'btn_more', 'btn_globe', 'btn_search', 'ps_field', 'ps_hint', 'ps_text', 'ps_clear', 'ps_mag', 'btn_selall', 'pg_bar', 'pg_del', 'pg_unsubp', 'pod_pd_scrim', 'pod_pd_card', 'pod_pd_title', 'pod_pd_name', 'pod_pd_track', 'pod_pd_fill', 'pod_pd_count', 'pod_pd_cancel',
-               'pg_sh_scrim', 'pg_sh_card', 'pg_sh_speed_vl', 'pg_sh_refresh_vl', 'pg_sh_order_vl', 'pg_sh_filter_vl'] + [n for n, *_ in pod_ui.PS_STYLES] + [f'pg_sh_{r}{s}' for r in SHEET_ROWS for s in ('', '_tx', '_hr')] + ['pg_sh_pin_ic'])
+PG_WIDGETS = ('podcasts_listview', 'view_grid', 'label_title', 'pg_big')
 T0 = 1700000000   # 2023-11-14 22:13:20 UTC
 DAY = 86400
 
@@ -823,7 +828,6 @@ def atlas_image(name='pc_atlas'):
 
 def page_machine(card=page_card, cls=None):
     m = (cls or PM)()
-    m.nav_asset = ui_asset('m1plus_podcasts')
     m.handlers[PSYMS['lvpods_open']] = 'lvpods_open'   # (the AWTK page: what Light Mode and a failed LVGL open; test/pod/lvpods.py has the LVGL one)
     if card: card(m)
     for n in PG_WIDGETS: m.widget(n)
@@ -1017,6 +1021,13 @@ def when_tests(ctx):
         for pub in (NOW - 10, NOW - 600, NOW - 7200, NOW - 3 * DAY, NOW - 20 * DAY, NOW - 200 * DAY, NOW + 100 * DAY):
             expect(when(pub, loc=loc) == when_model(pub, NOW, 0, tr), f'{loc}: {when_model(pub, NOW, 0, tr)!r}')
     m.set_language(None)
+    # Dates past 2038-01-19 (32-bit signed time_t overflow) format cleanly without wrapping to 190x
+    import calendar
+    d2040 = calendar.timegm((2040, 5, 10, 12, 0, 0))
+    d2100 = calendar.timegm((2100, 12, 31, 23, 59, 59))
+    expect(when(d2040) == 'May 10, 2040' and when(d2100) == 'Dec 31, 2100'
+           and when(d2040 - 2 * DAY, d2040) == '2d ago' and when(d2040 - 10 * DAY, d2040) == 'Apr 30',
+           f'post-2038 dates format without signed time_t wrap ({when(d2040)!r}, {when(d2100)!r})')
     # no localtime: nothing, no crash; a short buffer cuts
     m.tz = 0
     m.call(PSYMS['pc_when'], a0=NOW - 3 * DAY, a1=NOW, a2=out, a3=4, count=2000000)
@@ -1024,18 +1035,15 @@ def when_tests(ctx):
 
 
 def width_tests(ctx):
-    """The date line of a cell in every language, measured in the real font (the label_ps_date 15 px style): the room is the cell's text width less the two badges (a check and the disc), so the longest date fits."""
+    """The date line of a cell in every language, measured in the real font at 15 px: the room is the cell's text width less the two badges (a check and the disc), so the longest date fits."""
     expect = ctx.expect
-    from awtk_text import Ttf, StbText
-    font = Ttf(os.path.join(WORK, 'rootfs', 'release', 'assets', 'default', 'raw', 'fonts', 'default.ttf'))
-    st = StbText(font, dict((n, px) for n, px, *_ in pod_ui.PS_STYLES)['label_ps_date'])
     room = O['PS_CELL_W'] - O['PS_BADGE_CHECK_W'] - O['PS_BADGE_DISC_W']
     worst = []
     for loc in pod_i18n.LOCALES:
         t = pod_i18n.table_for(loc)
         tr = lambda key, n=None, t=t: (pod_i18n.TEXT[key][t].replace('%d', str(n)) if n is not None else pod_i18n.TEXT[key][t])
         dates = [when_model(NOW - d, NOW, 0, tr) for d in (10, 600, 7200, 3 * DAY, 20 * DAY, 200 * DAY)] + [when_model(NOW - (d + 45) * DAY, NOW, 0, tr) for d in range(0, 365, 30)]
-        w = max(st.layout(d)[1] for d in dates)
+        w = max(font_width(d, 15) for d in dates)
         worst.append((loc, round(w)))
     print(f'  widest date a language needs (px, room {room}):', worst)
     expect(all(w <= room for _, w in worst), f'the longest date line (a date with a year) fits {room} px in every language, with the two badges ({[x for x in worst if x[1] > room]})')

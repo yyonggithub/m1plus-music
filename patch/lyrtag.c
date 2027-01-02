@@ -9,6 +9,9 @@
 #include "covercache.h"
 #include "common.h"
 #include "lyrtag.h"
+#include "tdapi.h"
+#include "sbapi.h"
+#include "sbcache.h"
 
 #define LT_HEADS 512 /* frame, block, comment and atom headers read in one file */
 #define LT_IN (2 * LT_CAP + 64) /* the bytes of one lyrics text read: UTF-16 takes two a character */
@@ -429,10 +432,49 @@ char *lt_read(const char *path, unsigned *n, int *raw) {
     return r;
 }
 
+char *lt_beside(const char *path, unsigned *n, int *raw) {
+    char p[1100], *r = (char *)0;
+    unsigned char *b;
+    unsigned k, dot = 0, len;
+    int enc, more;
+    long size;
+    lt_file f;
+    *raw = 0;
+    for (k = 0; path[k]; ++k)
+        if (path[k] == '.' || path[k] == '/') dot = path[k] == '.' ? k : 0;
+    if (!dot) dot = k;
+    if (!k || dot + 5 > sizeof p) return r;
+    memcpy(p, path, dot), memcpy(p + dot, ".lrc", 5);
+    f.fd = open(p, O_RDONLY, 0);
+    if (f.fd < 0) memcpy(p + dot, ".LRC", 5), f.fd = open(p, O_RDONLY, 0);
+    if (f.fd < 0) return r;
+    size = lseek(f.fd, 0, 2);
+    f.size = size > 0 ? (unsigned)size : 0;
+    more = f.size > LT_IN, len = more ? LT_IN : f.size;
+    b = len ? calloc(len, 1) : (unsigned char *)0;
+    if (b && lt_pread(&f, 0, b, len)) {
+        enc = len > 1 && ((b[0] == 0xff && b[1] == 0xfe) || (b[0] == 0xfe && b[1] == 0xff)) ? 1 : lt_enc0(b, len, more);
+        *raw = enc == 0;
+        r = lt_text(b, len, enc, 0, more, n);
+    }
+    free(b);
+    close(f.fd);
+    return r;
+}
+
 char *lt_track(void *rec, unsigned *n, int *raw) {
     const char *p;
     if (!rec || I(rec, REC_CUE_START) > 0 || I(rec, REC_CUE_END) > 0) return (char *)0;
     p = cc_str(rec, REC_PATH);
+    if (td_is_path(p)) {
+        *raw = 0;
+        return tda_lyrics(p + 5, n);
+    }
+    if (sbc_is_path(p)) { /* the server's, else the cached file's own */
+        char *t = sba_lyrics(sbc_path_id(p), n), file[512];
+        *raw = 0;
+        return t ? t : sbc_file(rec, file, sizeof file) ? lt_read(file, n, raw) : (char *)0;
+    }
     return p[0] == '/' ? lt_read(p, n, raw) : (char *)0;
 }
 

@@ -25,7 +25,10 @@
     8 /* the main loop sleeps in steps of up to 8 ms: a longer period misses its step and drops frames */
 #define LVH_REST_MS 20 /* nothing moves and no finger is down */
 #define LVH_REST_AFTER 30 /* ticks */
+#define LVH_DARK_IDLE_MS 4000u /* screen off, idle (not playing, no A-B Repeat): wake runs lvh_on_wake */
 #define LVH_PICS 128
+#define LVH_PIC_NAME 48
+#define LVH_PIC_KEEP 96 /* trim oldest cached UI icons between pages above this count */
 #define LVH_LOG_FRAMES 60 /* fewer new ones are not worth a block of Home's log */
 #define LVH_UNDER 8 /* the pages that can wait under the one in front */
 #define LVH_LSTACK 3 /* parent snapshots kept for interactive internal left-edge swipe back */
@@ -72,9 +75,8 @@ static struct {
     const lvh_page *page;
     void *win, *view, *bitmap;
     unsigned timer, period, opened, open_us;
-    int quiet, down, away, dark, covered, npics;
+    int quiet, down, away, dark, covered;
     int wake_play; /* lit_ok wake before backlight_status: retime playback once lit */
-    lvu_pic pic[LVH_PICS];
     int panel, contact, x, y, pressed, seen, drop; /* the descriptor + 1; LVH_UP ..; frame; skipping SYN_DROPPED tail */
     unsigned contacts, others; /* since the page opened; those that began on the status bar */
     unsigned skew; /* ms: CLOCK_MONOTONIC less time_now_ms, which counts from the UI's start */
@@ -97,8 +99,9 @@ static struct {
     int sheet; /* 1: modal sheet (slides up from bottom on open, drops down on close) */
     int full; /* 1: 320 x 480 fullscreen window (m1plus_lvgl_fs, no status bar) */
     struct {
-        int on, open, x, y, side, w, h; /* hero cover morph from the parked page below */
-    } morph;
+        int on, open;
+        lvu_morph from; /* (its under and start_open are lvh_draw's) */
+    } morph; /* hero cover morph from the parked page below */
     unsigned look; /* the palette and the font LVGL started with */
     unsigned said; /* lvh_bar's explicit page colour, a scrim apart */
     unsigned over_bar; /* temporary overlay colour (Now Playing / Queue); never overwrites said or bar_px */
@@ -145,7 +148,8 @@ static struct {
         const unsigned *over_strip;
         unsigned opened, bar_said, over_bar, look, drawn; /* drawn: the look its bitmap has (lvh_under_relight) */
         int direct, bar_px_on, over_bar_on, sheet, full;
-        int morph_on, morph_x, morph_y, morph_side, morph_w, morph_h;
+        int morph_on;
+        lvu_morph morph_from;
         int bare; /* it was asked for itself, and its frame is not what it comes back as (lvh_bare) */
         void *own, *over; /* the page's data while it is open again above; its album's and its player's */
     } under[LVH_UNDER];
@@ -154,9 +158,48 @@ static struct {
     int acting; /* inside a tick, whose timer ends with the tick and must not be removed */
     void *leave_bar_bmp; /* parked under-page's bar strip while a fullscreen page is leaving (before EVT_DESTROY) */
     struct {
-        int armed, x, y, side, w, h;
+        int armed;
+        lvu_morph from;
     } morph_req;
 } lvhs __attribute__((section(".scratch")));
+
+/* UI icon cache persisted across LVGL window stack switches; flushed on theme/language change or full exit. */
+static struct {
+    unsigned look;
+    int n, have_look;
+    struct {
+        char name[LVH_PIC_NAME];
+        unsigned turn;
+        lvu_pic pic;
+    } ent[LVH_PICS];
+} lvh_pics __attribute__((section(".scratch")));
+
+static void lvh_pics_clear(void) {
+    int i;
+    for (i = 0; i < lvh_pics.n; ++i) free((void *)lvh_pics.ent[i].pic.px);
+    lvh_pics.n = 0;
+}
+
+static void lvh_pics_trim(void) {
+    int i, w = 0;
+    unsigned keep;
+    if (lvh_pics.n <= LVH_PIC_KEEP) return;
+    keep = (unsigned)lvhs.turn > 1u ? (unsigned)lvhs.turn - 1u : 0u;
+    for (i = 0; i < lvh_pics.n; ++i) {
+        if (lvh_pics.ent[i].turn >= keep)
+            lvh_pics.ent[w++] = lvh_pics.ent[i];
+        else
+            free((void *)lvh_pics.ent[i].pic.px);
+    }
+    lvh_pics.n = w;
+    if (lvh_pics.n > LVH_PIC_KEEP) lvh_pics_clear();
+}
+
+static void lvh_caches_drop(void) {
+    lvh_pics_clear();
+    lvh_pics.have_look = 0;
+    lvu_cache_drop();
+}
 
 static void lvh_slide(int on, int from);
 static int lvh_can_pull(void);
@@ -282,11 +325,18 @@ static const lvu_pic *lvh_pic(const char *name) {
     unsigned bitmap[32]; /* bitmap_t is 0x48 bytes */
     unsigned w, h, x, y, line, format, *px = (unsigned *)0;
     const unsigned char *data, *p, *o;
-    lvu_pic *out = &lvh.pic[lvh.npics];
+    const char *raw = name;
+    lvu_pic *out;
     void *made = (void *)0, *bmp = bitmap;
-    int dark = *name == '!', glyph = *name == '%', premul;
+    int dark = *name == '!', glyph = *name == '%', premul, i;
+    for (i = 0; i < lvh_pics.n; ++i)
+        if (!strcmp(lvh_pics.ent[i].name, raw)) {
+            lvh_pics.ent[i].turn = (unsigned)lvhs.turn;
+            return &lvh_pics.ent[i].pic;
+        }
     if (dark || glyph) ++name;
-    if (lvh.npics == LVH_PICS) return (const lvu_pic *)0;
+    if (lvh_pics.n == LVH_PICS || strlen(raw) >= LVH_PIC_NAME) return (const lvu_pic *)0;
+    out = &lvh_pics.ent[lvh_pics.n].pic;
     memset(bitmap, 0, sizeof bitmap);
     if (*name == '@') { /* one the stock side draws */
         made = bmp = lvh_made(name + 1);
@@ -353,8 +403,10 @@ static const lvu_pic *lvh_pic(const char *name) {
     }
     if (made) bitmap_destroy(made);
     if (!px) return (const lvu_pic *)0;
+    snprintf(lvh_pics.ent[lvh_pics.n].name, LVH_PIC_NAME, "%s", raw);
+    lvh_pics.ent[lvh_pics.n].turn = (unsigned)lvhs.turn;
     out->w = (int)w, out->h = (int)h, out->px = px;
-    ++lvh.npics;
+    ++lvh_pics.n;
     return out;
 }
 
@@ -640,10 +692,16 @@ void lvh_bar_px_dim(const unsigned *px, int dim) { lvh_bar_px_set(px, 0, dim, 0)
 
 void lvh_seed(const unsigned *px) { lvh.seed = px; }
 
+void lvh_morph_arm_from(const lvu_morph *from) {
+    lvhs.morph_req.armed = from->side > 0;
+    lvhs.morph_req.from = *from;
+}
+
 void lvh_morph_arm(int x, int y, int side) {
-    lvhs.morph_req.armed = side > 0;
-    lvhs.morph_req.x = x, lvhs.morph_req.y = y, lvhs.morph_req.side = side;
-    lvhs.morph_req.w = side, lvhs.morph_req.h = side;
+    lvu_morph from;
+    memset(&from, 0, sizeof from);
+    from.x = x, from.y = y, from.side = side;
+    lvh_morph_arm_from(&from);
 }
 
 void lvh_morph_clear(void) { lvhs.morph_req.armed = 0; }
@@ -773,15 +831,25 @@ static void lvh_bar_off(void) { /* another window is in front: never let a closi
 }
 
 void lvh_round(unsigned *px, int side, int r) {
-    unsigned char tab[24 * 24]; /* r: NP_ART_R, or the full-screen cover's */
+    const unsigned char *tab;
+    unsigned char *heap = (unsigned char *)0;
     int k, x, y;
-    m1_corner_fill(tab, (unsigned)r);
+    if (!px || side <= 0 || r <= 0) return;
+    if (r > side / 2) r = side / 2;
+    tab = m1_corner_tab((unsigned)r);
+    if (!tab) {
+        heap = (unsigned char *)calloc((unsigned)(r * r), 1);
+        if (!heap) return;
+        m1_corner_fill(heap, (unsigned)r);
+        tab = heap;
+    }
     for (k = 0; k < 4; ++k)
         for (y = 0; y < r; ++y)
             for (x = 0; x < r; ++x) {
                 unsigned *p = px + (k & 2 ? side - 1 - y : y) * side + (k & 1 ? side - 1 - x : x);
                 *p = (*p & 0xffffff) | (255u - tab[y * r + x]) << 24;
             }
+    free(heap);
 }
 
 unsigned lvh_tone(unsigned key, const unsigned *px, int n) {
@@ -1188,8 +1256,8 @@ static void lvh_put_v(void *canvas, void *bitmap, int y, int to, int h) {
     if (h > 0) canvas_draw_image(canvas, bitmap, src, dst);
 }
 
-/* How far the page in front covers the one under it. */
-static int lvh_cover(void) { return lvh.slide.on ? lvh.slide.at : 1024; }
+/* How far the page in front covers the one under it (cross-window slides only; local/ghost slides cover 100%). */
+static int lvh_cover(void) { return lvh.slide.on && !lvh.slide.ghost && !lvh.slide.ledge ? lvh.slide.at : 1024; }
 
 static void lvh_paint_two(void *canvas, void *upper, void *lower, int at, int vert) {
     if (vert) {
@@ -1442,13 +1510,18 @@ static int lvh_draw(void) {
         if (lvh_under_stale(lvhs.n - 1)) {
             lvh.morph.on = 0;
         } else {
-            p.morph.x = lvh.morph.x, p.morph.y = lvh.morph.y, p.morph.side = lvh.morph.side;
-            p.morph.w = lvh.morph.w, p.morph.h = lvh.morph.h;
+            p.morph = lvh.morph.from;
             p.morph.under = lvh_pixels(lvhs.under[lvhs.n - 1].bitmap);
             p.morph.start_open = lvh.morph.open;
         }
     }
     lvh.look = lvh_look();
+    if (!lvh_pics.have_look || lvh_pics.look != lvh.look) {
+        lvh_pics_clear();
+        lvu_glyph_clear();
+        lvh_pics.look = lvh.look;
+        lvh_pics.have_look = 1;
+    }
     lvh.bar_rgb = lvh_bar_eff(lvh.said);
     r = p.fb ? lvu_open(&p) : -1;
     if (!r) lvu_bold_font(lvh_bold_glyph), lvh_toast_sync(), lvh_volhud_sync();
@@ -1460,13 +1533,11 @@ static int lvh_draw(void) {
 /* Release only the view when lending LVGL to the page underneath for a frame.
  * The foreground timer stays live and the panel keeps queuing input. */
 static void lvh_drop_view(void) {
-    int i;
     lvh_async(0);
     lvh_lstack_clear();
     lvu_close();
     lvkb_release();
-    for (i = 0; i < lvh.npics; ++i) free((void *)lvh.pic[i].px);
-    lvh.npics = 0;
+    lvh_pics_trim();
 }
 
 static void lvh_undraw(void) {
@@ -1497,9 +1568,7 @@ static void lvh_park(int i, int overlay) {
     lvhs.under[i].over_strip = over_strip, lvhs.under[i].over_strip_bmp = over_strip_bmp;
     lvhs.under[i].look = lvhs.under[i].drawn = lvh.look;
     lvhs.under[i].sheet = lvh.sheet, lvhs.under[i].full = lvh.full;
-    lvhs.under[i].morph_on = lvh.morph.on, lvhs.under[i].morph_x = lvh.morph.x;
-    lvhs.under[i].morph_y = lvh.morph.y, lvhs.under[i].morph_side = lvh.morph.side;
-    lvhs.under[i].morph_w = lvh.morph.w, lvhs.under[i].morph_h = lvh.morph.h;
+    lvhs.under[i].morph_on = lvh.morph.on, lvhs.under[i].morph_from = lvh.morph.from;
     lvh_swap_over(i);
     memset(&lvh, 0, sizeof lvh);
 }
@@ -1513,9 +1582,7 @@ static void lvh_unpark(int i) {
     lvh.bar_bmp = lvhs.under[i].bar_bmp, lvh.said = lvhs.under[i].bar_said, lvh.bar_px_on = lvhs.under[i].bar_px_on;
     lvh.over_bar = lvhs.under[i].over_bar, lvh.over_bar_on = lvhs.under[i].over_bar_on;
     lvh.sheet = lvhs.under[i].sheet, lvh.full = lvhs.under[i].full;
-    lvh.morph.on = lvhs.under[i].morph_on, lvh.morph.open = 1;
-    lvh.morph.x = lvhs.under[i].morph_x, lvh.morph.y = lvhs.under[i].morph_y, lvh.morph.side = lvhs.under[i].morph_side;
-    lvh.morph.w = lvhs.under[i].morph_w, lvh.morph.h = lvhs.under[i].morph_h;
+    lvh.morph.on = lvhs.under[i].morph_on, lvh.morph.open = 1, lvh.morph.from = lvhs.under[i].morph_from;
     lvh.look = lvhs.under[i].look;
     lvh.bar_px_auto = lvh.bar_px_on;
     lvh.asleep = lvh.away = 1, lvh.bar = ~0u;
@@ -1599,12 +1666,13 @@ static void lvh_wake(void *ghost, int at, int from_overlay, int from_sheet, int 
 }
 
 void lvh_relight(void) {
-    int i;
     if (!lvh.win || lvh.asleep) return;
     lvh_lstack_clear();
-    for (i = 0; i < lvh.npics; ++i) free((void *)lvh.pic[i].px);
-    lvh.npics = 0;
+    lvh_pics_clear();
+    lvu_glyph_clear();
     lvh.look = lvh_look();
+    lvh_pics.look = lvh.look;
+    lvh_pics.have_look = 1;
     lvu_relight(pal_light(), pal_tinted(), pal_accent(), pal_accent() ? lvh_rgb(pal_fill()) & 0xffffff : 0);
     widget_invalidate_force(lvh.view, (void *)0);
 }
@@ -1734,7 +1802,10 @@ void lvh_on_dark(void) {
     if (lvh.win) lvh.dark = 1;
 }
 
-void lvh_on_wake(void) { lvh_front_now(1); }
+void lvh_on_wake(void) {
+    lvh_front_now(1);
+    if (lvh.win && lvh.period > LVH_REST_MS) lvh_retime(LVH_TICK_MS);
+}
 
 static int lvh_on_fg(void *ctx, void *e) {
     (void)e;
@@ -1748,6 +1819,7 @@ static int lvh_tick(const void *unused) {
     (void)unused;
     if (!lvh.win) return RET_REMOVE;
     if (!m1_screen_lit() || !m1_is_top(lvh.win)) {
+        unsigned dark_ms = POD_DARK_MS / 4;
         if (lvh_vhud.on) lvh_volhud_clear();
         if (m1_screen_lit()) {
             if (!lvh.away && !lvh.asleep) {
@@ -1761,6 +1833,7 @@ static int lvh_tick(const void *unused) {
             lvh.away = 1;
             lvh_fade_end();
             if (!lvh_top_is_lock()) lvh_bar_off();
+            lvh_panel(0);
         } else {
             lvh.dark = 1;
             if (m1_is_top(lvh.win)) {
@@ -1768,13 +1841,19 @@ static int lvh_tick(const void *unused) {
                     lvh.page->dark();
                 else if (lvh.page->player)
                     lvp_dark();
+                if (!lvp_ab_active())
+                    dark_ms = lvh_playing() || (lvh.page->dark && lvh.page->dark != lvp_dark) ? POD_DARK_MS
+                                                                                              : LVH_DARK_IDLE_MS;
+            } else {
+                dark_ms = LVH_DARK_IDLE_MS;
             }
+            if (lvh.contact == LVH_FIRST || lvh.contact == LVH_ON || lvh.nap.on)
+                lvh_panel_abort(lvh.pressed ? LVH_OTHER : LVH_UP);
         }
         lvh_async(0);
         lvh.nap.tap = 0;
-        lvh_panel(0);
         lvh.part.paint_end = 0;
-        lvh_retime(POD_DARK_MS);
+        lvh_retime(dark_ms);
         return RET_REPEAT;
     }
     if (lvh.wake_play) {
@@ -1957,8 +2036,10 @@ static int lvh_on_touch(void *ctx, void *e) {
     }
     lvh.quiet = 0;
     lvh_retime(LVH_TICK_MS);
-    if (lvp_on() && *(int *)e == EVT_POINTER_MOVE)
-        *(volatile int *)PRESSDOWN_Y = 480; /* a pull from its grabber is not the Control Center's (patch/pulldown.c) */
+    /* A pull from its grabber is not the Control Center's (patch/pulldown.c). One that began on the status bar is: its
+     * moves come here too once the finger is over the page, before stock reads the press point. */
+    if (lvp_on() && *(int *)e == EVT_POINTER_MOVE && *(volatile int *)PRESSDOWN_Y >= LVU_FS_H - LVU_H)
+        *(volatile int *)PRESSDOWN_Y = 480;
     if (lvkb_tracking()) *(volatile int *)BEFORE_PRESS_Y = 0;
     if (lvh.panel) return RET_OK; /* (the next tick reads it) */
     type = *(int *)e;
@@ -1988,6 +2069,7 @@ static void lvh_free(void **frame, int keep_bar) {
     lvh_fade_end();
     if (lvh.win && !keep_bar) lvh_bar_off();
     lvh_undraw();
+    if (!lvhs.n) lvh_caches_drop();
     if (lvh.bar_bmp) bitmap_destroy(lvh.bar_bmp);
     if (frame)
         *frame = lvh.bitmap;
@@ -2129,7 +2211,10 @@ void lvh_under_bar(unsigned *rgb, const unsigned **bar_px) {
 static int lvh_draw_under(int i, int overlay) {
     lvh_swap_over(i);
     lvh_unpark(i);
-    if (lvh_under_stale(i)) lvh.said = 0;
+    if (lvh_under_stale(i)) {
+        lvh.said = 0;
+        if (!overlay) lvh.over_bar = 0, lvh.over_bar_on = lvh.bar_px_on = lvh.bar_px_auto = 0; /* (as lvh_wake) */
+    }
     lvh.asleep = lvh.away = 0;
     if (lvh.page->wake) lvh.page->wake();
     if (lvh_draw()) {
@@ -2169,6 +2254,15 @@ static int lvh_lend(int i, int overlay) {
     if (lvh_draw()) lvh.asleep = lvh.away = 1; /* the next tick tries again */
     lvhs.acting = acting;
     return result;
+}
+
+int lvh_under_aged(void) { return lvhs.n > 0 && lvh.direct && lvh_under_old(lvhs.n - 1); }
+
+int lvh_under_shows(void *rec) {
+    int i = lvhs.n - 1, shows;
+    if (i < 0 || !lvh.direct || lvhs.under[i].own) return 1;
+    lvh_swap_over(i), shows = lvp_shows(rec), lvh_swap_over(i);
+    return shows;
 }
 
 /* Lend LVGL to Now Playing underneath. 1 drawn, 0 busy, -1 unavailable. */
@@ -2267,8 +2361,7 @@ static void lvh_bare(int i, int moves) {
 static int lvh_open_impl(const lvh_page *page, int overlay, int sheet, int full) {
     void *win, *over = (void *)0, *own = (void *)0;
     int i, direct = 0, same = -1;
-    int m_armed = lvhs.morph_req.armed, m_x = lvhs.morph_req.x, m_y = lvhs.morph_req.y, m_side = lvhs.morph_req.side;
-    int m_w = lvhs.morph_req.w, m_h = lvhs.morph_req.h;
+    int m_armed = lvhs.morph_req.armed;
     lvhs.morph_req.armed = 0;
     if (lvh.win && lvh.leaving) return -1;
     if (lvh.win && overlay && (lvhs.acting || (m1_is_top(lvh.win) && lvh_covered())))
@@ -2306,9 +2399,7 @@ static int lvh_open_impl(const lvh_page *page, int overlay, int sheet, int full)
     memset(&lvh, 0, sizeof lvh);
     lvh.opened = time_now_ms(), lvh.bar = ~0u;
     lvh.win = win, lvh.page = page, lvh.direct = direct, lvh.overlay = overlay, lvh.sheet = sheet, lvh.full = full;
-    if (direct && !overlay && !full && m_armed)
-        lvh.morph.on = 1, lvh.morph.x = m_x, lvh.morph.y = m_y, lvh.morph.side = m_side, lvh.morph.w = m_w,
-        lvh.morph.h = m_h;
+    if (direct && !overlay && !full && m_armed) lvh.morph.on = 1, lvh.morph.from = lvhs.morph_req.from;
     lvh.view = widget_lookup(lvh.win, "lv_view", 1);
     if (!lvh.view || !widget_on(lvh.win, EVT_DESTROY, lvh_on_destroy, lvh.win) || lvh_begin() || lvh_run()) {
         lvh_free((void **)0, overlay && direct && lvhs.n > 0 && !lvhs.under[lvhs.n - 1].full);
